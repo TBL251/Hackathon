@@ -1196,8 +1196,7 @@ fn assign_worker_kind(
         2
     } else if num_workers >= 6 {
         1
-    } else if num_workers >= 4 && prev_len > sheet_l * 0.945 {
-        // On 4-5 vCPU cloud VMs, skip Compress when `prev_layout` already has > 330 mm of open right-tail slack!
+    } else if num_workers >= 4 && prev_len > sheet_l * 0.88 {
         1
     } else {
         0
@@ -1329,7 +1328,7 @@ fn run_single_worker(
                 .hard_deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis() as u64;
-            let slice_ms = ((rem_ms * 32) / 100).clamp(900, 11_000);
+            let slice_ms = ((rem_ms * 26) / 100).clamp(900, 8_200);
             Some((Instant::now() + Duration::from_millis(slice_ms)).min(shared.hard_deadline))
         } else {
             None

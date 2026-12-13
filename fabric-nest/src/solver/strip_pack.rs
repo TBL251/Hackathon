@@ -495,6 +495,7 @@ fn build_self_pair_brick(
     let margin = 1e-4;
     let mut base_members: Option<Vec<PlacedInstance>> = None;
     let mut best_fill = 0.0_f64;
+    let mut chosen_guest: Option<usize> = None;
 
     if spec_idx < cells.len() {
         for c in cells[spec_idx].iter().take(6) {
@@ -504,6 +505,7 @@ fn build_self_pair_brick(
                 && !instances_violate_gap(&c.members[0], &c.members[1], prep, safe_gap)
             {
                 let mut m = c.members.clone();
+                let mut cand_guest: Option<usize> = None;
                 if allow_co_guest {
                     for slot in &c.co_guests {
                         let gs = slot.guest_spec;
@@ -516,7 +518,7 @@ fn build_self_pair_brick(
                                     && m.iter().all(|h| !instances_violate_gap(h, gp, prep, safe_gap))
                                 {
                                     m.push(gp.clone());
-                                    rem[gs] -= 1;
+                                    cand_guest = Some(gs);
                                     break;
                                 }
                             }
@@ -525,38 +527,48 @@ fn build_self_pair_brick(
                 }
                 let box_a = m.iter().fold(m[0].aabb, |acc, x| acc.union(x.aabb));
                 let solid: f64 = m.iter().map(|x| prep.pieces[x.spec_idx].area).sum();
-                let fill = solid / (box_a.width() * box_a.height()).max(1.0);
+                let fill = solid / (box_a.width() * box_a.height()).max(1.0)
+                    + if cand_guest.is_some() { 0.02 } else { 0.0 };
                 if fill > best_fill {
                     best_fill = fill;
                     base_members = Some(m);
+                    chosen_guest = cand_guest;
                 }
-                if allow_co_guest && base_members.as_ref().is_some_and(|bm| bm.len() > 2) {
+                if allow_co_guest && cand_guest.is_some() {
                     break;
                 }
             }
         }
     }
 
-    if base_members.is_none() {
-        if let Some(sp) = &prep.pieces[spec_idx].self_pair {
-            let piv = prep.pieces[spec_idx].pivot;
-            let ia = build_instance(
-                prep,
-                spec_idx,
-                0,
-                RigidTransform::around_pivot(sp.base_theta, piv, Vec2::ZERO),
-            );
-            let ib = build_instance(
-                prep,
-                spec_idx,
-                0,
-                RigidTransform::around_pivot(sp.partner_theta, piv, sp.rel_offset),
-            );
-            if !instances_violate_gap(&ia, &ib, prep, safe_gap) {
+    // Always evaluate `pp.self_pair` alongside periodic 2-member cells because `pp.self_pair`
+    // directly minimizes isolated 2-piece bounding-box area (`0.82..0.89` fill vs staggered periodic cells)!
+    if let Some(sp) = &prep.pieces[spec_idx].self_pair {
+        let piv = prep.pieces[spec_idx].pivot;
+        let ia = build_instance(
+            prep,
+            spec_idx,
+            0,
+            RigidTransform::around_pivot(sp.base_theta, piv, Vec2::ZERO),
+        );
+        let ib = build_instance(
+            prep,
+            spec_idx,
+            0,
+            RigidTransform::around_pivot(sp.partner_theta, piv, sp.rel_offset),
+        );
+        if !instances_violate_gap(&ia, &ib, prep, safe_gap) {
+            let box_sp = ia.aabb.union(ib.aabb);
+            let sp_fill = (2.0 * prep.pieces[spec_idx].area)
+                / (box_sp.width() * box_sp.height()).max(1.0);
+            if sp_fill > best_fill {
+                best_fill = sp_fill;
                 base_members = Some(vec![ia, ib]);
+                chosen_guest = None;
             }
         }
     }
+    let _ = best_fill;
 
     let base = base_members?;
     let mut orients = Vec::with_capacity(4);
@@ -566,7 +578,11 @@ fn build_self_pair_brick(
             orients.push(o);
         }
     }
-    finalize_macro_brick(prep, orients)
+    let brick = finalize_macro_brick(prep, orients)?;
+    if let Some(gs) = chosen_guest {
+        rem[gs] = rem[gs].saturating_sub(1);
+    }
+    Some(brick)
 }
 
 fn build_singleton_brick(
@@ -597,8 +613,21 @@ fn build_singleton_brick(
     if is_circle {
         push_a(&mut angles, 0.0);
     } else {
+        // Always include all 4 orthogonal MBR angles `(a0, a0+PI, a0+PI/2, a0+3*PI/2)` first so consecutive
+        // singletons in a column can alternate `0°` and `180°` and slide deep into concave sleeve/crotch valleys!
+        if let Some(&a0) = pp.candidate_angles.first() {
+            push_a(&mut angles, a0);
+            if continuous {
+                push_a(&mut angles, a0 + PI);
+                push_a(&mut angles, a0 + FRAC_PI_2);
+                push_a(&mut angles, a0 + PI + FRAC_PI_2);
+            }
+        }
         for &a in pp.candidate_angles.iter().take(6) {
             push_a(&mut angles, a);
+            if continuous && angles.len() < 8 {
+                push_a(&mut angles, a + PI);
+            }
         }
         if spec_idx < cells.len() {
             for c in cells[spec_idx].iter().take(4) {
@@ -606,6 +635,7 @@ fn build_singleton_brick(
                     if m.spec_idx == spec_idx {
                         push_a(&mut angles, m.tf.theta);
                         if continuous {
+                            push_a(&mut angles, m.tf.theta + PI);
                             push_a(&mut angles, m.tf.theta + FRAC_PI_2);
                         }
                     }
@@ -1097,11 +1127,12 @@ fn place_brick_left_gravity(
                 }
             }
 
-            // Corner settle (`±y` then `-x` micro-tuck)
+            // Deep NFP-like contour settle (`±y` up to 126 mm into concave sleeve/waist valleys,
+            // then `-x` up to 62 mm into adjacent column seams, then final `±y` 3 mm lock)
             let mut fy = y0;
             let y_sgn = if flip_y { 1.0 } else { -1.0 };
             let max_py = (sheet_w - margin - orient.h).max(margin);
-            for step in [8.0_f64, 2.0, 0.4] {
+            for step in [64.0_f64, 32.0, 16.0, 8.0, 4.0, 1.5, 0.4] {
                 let try_y = (fy + y_sgn * step).clamp(margin, max_py);
                 if (try_y - fy).abs() > 1e-4
                     && orient_clear_at(
@@ -1120,7 +1151,7 @@ fn place_brick_left_gravity(
                     fy = try_y;
                 }
             }
-            for step in [4.0_f64, 1.0, 0.25] {
+            for step in [32.0_f64, 16.0, 8.0, 4.0, 1.5, 0.3] {
                 let try_x = (fx - step).max(x_floor).max(margin);
                 if fx - try_x > 1e-4
                     && orient_clear_at(
@@ -1139,6 +1170,25 @@ fn place_brick_left_gravity(
                     fx = try_x;
                 }
             }
+            for step in [2.5_f64, 0.5] {
+                let try_y = (fy + y_sgn * step).clamp(margin, max_py);
+                if (try_y - fy).abs() > 1e-4
+                    && orient_clear_at(
+                        prep,
+                        orient,
+                        Vec2::new(fx, try_y),
+                        placed,
+                        grid,
+                        cands,
+                        max_len,
+                        margin,
+                        safe_gap,
+                    )
+                    .is_ok()
+                {
+                    fy = try_y;
+                }
+            }
 
             let brick_max_x = fx + orient.w;
             let new_global_max = cur_max_x.max(brick_max_x);
@@ -1152,20 +1202,30 @@ fn place_brick_left_gravity(
             }
             let mean_void = void_sum / (PROF_BINS as f64);
 
+            // Monotonic Y-gravity prevents placing piece #1 on the ceiling and piece #2 on the floor
+            // (which shattered columns in the middle!), awarding the column-seal bonus only when sealing the far wall!
             let top_rem = (sheet_w - margin) - (fy + orient.h);
             let bot_rem = fy - margin;
+            let (base_wall, rem_wall, gravity_y) = if flip_y {
+                (top_rem, bot_rem, sheet_w - fy)
+            } else {
+                (bot_rem, top_rem, fy + orient.h)
+            };
             let mut flush_bonus = 0.0_f64;
-            if bot_rem <= 2.0 || top_rem <= 2.0 {
-                flush_bonus += 18.0;
+            if base_wall <= 2.0 {
+                flush_bonus += 16.0;
             }
-            let rem_wall = if flip_y { bot_rem } else { top_rem };
-            if rem_wall <= 3.5 {
-                flush_bonus += 22.0; // Cleanly seals column to sheet edge!
+            if rem_wall <= 4.0 && gravity_y > sheet_w * 0.58 {
+                flush_bonus += 24.0; // Cleanly seals an occupied column to the opposite sheet edge!
             } else if !brick.is_small && rem_wall > 28.0 && rem_wall < 105.0 {
-                flush_bonus -= 24.0; // Avoid leaving unusable 30..105 mm edge slivers
+                flush_bonus -= 22.0; // Avoid leaving unusable 30..105 mm edge slivers
             }
 
-            let score = 0.62 * new_global_max + 0.38 * brick_max_x + 0.24 * mean_void + orient_pen
+            let score = 0.62 * new_global_max
+                + 0.38 * brick_max_x
+                + 0.22 * mean_void
+                + 0.042 * gravity_y
+                + orient_pen
                 - flush_bonus;
             if best_choice.as_ref().is_none_or(|(bs, _, _)| score < *bs) {
                 best_choice = Some((score, oi, Vec2::new(fx, fy)));
@@ -1409,8 +1469,10 @@ pub fn pack_remainders_skyline(
 
     let base_len = placed.len();
     let total_cap = base_len + total_rem + 16;
-    let max_tries = if total_rem > 36 { 1usize } else { 2usize };
-    let modes = [variant_hint % 2, (variant_hint + 1) % 2];
+    let max_tries = if total_rem > 52 { 2usize } else { 3usize };
+    // Always include `decomp_mode = 2` (singletons) alongside paired bricks so narrow right-tail corridors
+    // (e.g. `203 mm` on `set_000119` at `n = 16`) can stack upright singletons instead of `371 mm`-wide SelfPairs!
+    let modes = [variant_hint % 2, 2usize, (variant_hint + 1) % 2];
     let mut best_attempt: Option<(f64, Vec<PlacedInstance>)> = None;
     let mut cands = Vec::with_capacity(64);
     let mut ys_buf = Vec::with_capacity(28);

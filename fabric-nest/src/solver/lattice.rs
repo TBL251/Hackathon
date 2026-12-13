@@ -1470,6 +1470,28 @@ pub fn best_cells_for_spec(
         }
     }
 
+    // Also ensure both a horizontal (`comb_w >= comb_h`) and a vertical (`comb_h > comb_w`) 2-member pair cell
+    // are retained within `0..k` so `find_self_orthogonal_lane_split` can cap upright 2-pair bands with horizontal 2-pair ribbons!
+    if k >= 6 {
+        for want_upright in [true, false] {
+            if selected.len() >= k - 1 {
+                break;
+            }
+            let has_orient_pair = selected.iter().any(|p| {
+                p.members.len() == 2 && (p.comb_h > p.comb_w) == want_upright
+            });
+            if !has_orient_pair {
+                if let Some(pair_c) = all_cells.iter().find(|c| {
+                    c.members.len() == 2
+                        && (c.comb_h > c.comb_w) == want_upright
+                        && is_distinct(c, &selected)
+                }) {
+                    selected.push(pair_c.clone());
+                }
+            }
+        }
+    }
+
     let strip_quota = ((k * 3) / 4).max(selected.len()).min(k);
     for c in &all_cells {
         if selected.len() >= strip_quota {
@@ -2700,7 +2722,7 @@ fn find_best_horizontal_lane_split(
     Some((ia, ib, split_y, fill))
 }
 
-pub const NUM_LATTICE_VARIANTS: usize = 22;
+pub const NUM_LATTICE_VARIANTS: usize = 24;
 
 #[inline]
 fn est_lane_band_x(cell: &LatticeCell, need: usize, lane_h: f64) -> f64 {
@@ -3108,6 +3130,97 @@ fn pour_band_co_guests(
     }
 }
 
+/// Discovers a 2-tier Self-Orthogonal Horizontal Split for a single `spec_idx` (`need` copies):
+/// Pours `quota_lo` copies using `spec_cells[ia]` in `[y_lo, split_y]` and `need - quota_lo` copies
+/// using `spec_cells[ib]` directly on top in `[split_y + safe_gap, y_hi]` across the same X-span,
+/// sealing the `180..490 mm` dead roof corridor above upright garment bands when it saves `> 32 mm` of X.
+fn find_self_orthogonal_lane_split(
+    spec_cells: &[LatticeCell],
+    need: usize,
+    y_lo: f64,
+    y_hi: f64,
+    safe_gap: f64,
+    pure_orthogonal_only: bool,
+) -> Option<(usize, usize, f64, usize)> {
+    if need < 6 || spec_cells.len() < 2 || y_hi - y_lo < 400.0 {
+        return None;
+    }
+    let mut best_solo_x = f64::INFINITY;
+    for c in spec_cells {
+        if pure_orthogonal_only && !c.is_flat_orthogonal() {
+            continue;
+        }
+        let (sx, _, _) = simulate_exact_finite_band(c, need, y_lo, y_hi);
+        if sx < best_solo_x {
+            best_solo_x = sx;
+        }
+    }
+    if !best_solo_x.is_finite() {
+        return None;
+    }
+
+    let mut best_mix: Option<(f64, usize, usize, f64, usize)> = None;
+    let n_c = spec_cells.len().min(7);
+    for ia in 0..n_c {
+        let ca = &spec_cells[ia];
+        if (pure_orthogonal_only && !ca.is_flat_orthogonal())
+            || ca.v.y <= 1e-3
+            || ca.u.x <= 1e-3
+            || ca.comb_h > y_hi - y_lo - 80.0
+        {
+            continue;
+        }
+        let max_ra = (((y_hi - y_lo - ca.comb_h) / ca.v.y).floor() as usize) + 1;
+        for ra in 1..=max_ra.min(6) {
+            let h_a = ca.comb_h + ((ra - 1) as f64) * ca.v.y + 0.5;
+            let split_y = y_lo + h_a;
+            let rem_h = y_hi - (split_y + safe_gap);
+            if rem_h < 75.0 {
+                break;
+            }
+            let (_, _, per_col_a_f) = simulate_exact_finite_band(ca, need, y_lo, split_y);
+            let per_col_a = (per_col_a_f.round() as usize).max(1);
+            let max_cols_a = need.div_ceil(per_col_a).max(1);
+            if max_cols_a > 42 {
+                continue;
+            }
+
+            for ib in 0..n_c {
+                if ib == ia {
+                    continue;
+                }
+                let cb = &spec_cells[ib];
+                if (pure_orthogonal_only && !cb.is_flat_orthogonal())
+                    || cb.comb_h > rem_h
+                    || cb.u.x <= 1e-3
+                {
+                    continue;
+                }
+                let (_, _, per_col_b_f) =
+                    simulate_exact_finite_band(cb, need, split_y + safe_gap, y_hi);
+                if per_col_b_f < 0.95 {
+                    continue;
+                }
+
+                for cols_a in 1..max_cols_a {
+                    let quota_a = (cols_a * per_col_a).min(need - 1);
+                    let quota_b = need - quota_a;
+                    let (xa, _, _) = simulate_exact_finite_band(ca, quota_a, y_lo, split_y);
+                    let (xb, _, _) =
+                        simulate_exact_finite_band(cb, quota_b, split_y + safe_gap, y_hi);
+                    let mix_x = xa.max(xb);
+                    if mix_x + 32.0 < best_solo_x
+                        && best_mix.as_ref().is_none_or(|(bx, _, _, _, _)| mix_x + 0.5 < *bx)
+                    {
+                        best_mix = Some((mix_x, ia, ib, split_y, quota_a));
+                    }
+                }
+            }
+        }
+    }
+    best_mix.map(|(_, ia, ib, sy, qa)| (ia, ib, sy, qa))
+}
+
 /// Packs `n_sets` complete sets on `[0, max_sheet_len] x [0, W]` using Lattice Site Masking for major types
 /// followed by free-angle shelf/pocket/tail tucking for minor types and end-of-band stragglers.
 pub fn pack_lattice_for_n(
@@ -3132,10 +3245,12 @@ pub fn pack_lattice_for_n(
         0..=15 => raw_var,
         16 => 2,
         17 => 4,
-        18 => 7,
-        19 => 9,
-        20 => 11,
-        _ => 15,
+        18 => 5,
+        19 => 6,
+        20 => 7,
+        21 => 9,
+        22 => 11,
+        _ => 14,
     };
     let total_pieces = n_sets * prep.pieces_per_set;
     let set_area = prep.problem.set_area().max(1.0);
@@ -3165,6 +3280,7 @@ pub fn pack_lattice_for_n(
     // Orientation-invariant horizontal ribbon cell detection for Continuous Roof Corridor
     // (catches waistbands/plackets even when `cells[s][0]` is upright or `q >= 2`!)
     let mut roof_cell_idx: Vec<Option<(usize, f64)>> = vec![None; prep.pieces.len()];
+    let mut harvest_cell_idx: Vec<Option<(usize, f64)>> = vec![None; prep.pieces.len()];
     let mut is_arc_spec = vec![false; prep.pieces.len()];
     let mut lattice_specs = Vec::new();
     let mut arc_specs = Vec::new();
@@ -3177,17 +3293,24 @@ pub fn pack_lattice_for_n(
         is_arc_spec[s] = curved;
         if !cells[s].is_empty() {
             let mut best_rc: Option<(usize, f64)> = None;
+            let mut best_hc: Option<(usize, f64)> = None;
             for (ci, c) in cells[s].iter().enumerate() {
                 if c.u.y.abs() <= 1e-9
-                    && c.comb_h <= 205.0
-                    && c.comb_w >= c.comb_h * (if curved { 2.0 } else { 2.25 })
                     && (!pure_orthogonal_only || c.is_flat_orthogonal() || curved)
-                    && best_rc.is_none_or(|(_, bh)| c.comb_h < bh)
                 {
-                    best_rc = Some((ci, c.comb_h));
+                    if c.comb_h <= 205.0
+                        && c.comb_w >= c.comb_h * (if curved { 2.0 } else { 2.25 })
+                        && best_rc.is_none_or(|(_, bh)| c.comb_h < bh)
+                    {
+                        best_rc = Some((ci, c.comb_h));
+                    }
+                    if c.comb_h <= 245.0 && best_hc.is_none_or(|(_, bh)| c.comb_h < bh) {
+                        best_hc = Some((ci, c.comb_h));
+                    }
                 }
             }
             roof_cell_idx[s] = best_rc;
+            harvest_cell_idx[s] = best_hc;
         }
 
         let is_lat = !cells[s].is_empty()
@@ -3346,6 +3469,8 @@ pub fn pack_lattice_for_n(
     // while `16..22` run V9 CrystalCore full-column truncation + chiral PeerPair bands + Skyline completion!
     let crystal_core_mode = is_v9_crystal_regime;
     let use_peer_pair_bands = is_v9_crystal_regime;
+    let use_wide_roof_harvest = is_v9_crystal_regime || matches!(v_mod, 2 | 5 | 8..=11 | 14 | 15);
+    let use_self_orth_cap = is_v9_crystal_regime || matches!(v_mod, 4 | 5 | 8..=11 | 14 | 15);
     let use_dual_lanes = matches!(v_mod, 8..=11 | 14)
         || (low_n_fragmented && matches!(v_mod, 4 | 7 | 15));
     let use_hetero_pairs = matches!(v_mod, 6 | 10 | 15);
@@ -3392,7 +3517,12 @@ pub fn pack_lattice_for_n(
         // Before pouring a slender/arc spec as a new vertical X-band past `prev_max_x`, harvest any open
         // horizontal corridor `[0, prev_max_x] x [y_corridor, y_body_hi]` above floor-anchored major bands!
         if prev_max_x > 360.0 {
-            if let Some((rc_idx, rh)) = roof_cell_idx[spec_idx] {
+            let roof_cand = roof_cell_idx[spec_idx].or(if use_wide_roof_harvest {
+                harvest_cell_idx[spec_idx]
+            } else {
+                None
+            });
+            if let Some((rc_idx, rh)) = roof_cand {
                 let rem_now = full_need - placed_by_spec[spec_idx];
                 let corridor_lo = (y_body_hi - (rh * 3.2 + 24.0)).max(w * 0.58);
                 if y_body_hi - corridor_lo >= rh + 1.0 {
@@ -3709,6 +3839,202 @@ pub fn pack_lattice_for_n(
                         }
                         continue;
                     }
+                }
+            }
+        }
+
+        // Option B0: V9 Self-Orthogonal 2-Lane Roof Cap (`spec_idx` upright lower body + `spec_idx` horizontal roof cap!)
+        if use_self_orth_cap && !is_arc_spec[spec_idx] && need >= 6 {
+            if let Some((ia, ib, split_y, quota_lo)) = find_self_orthogonal_lane_split(
+                &cells[spec_idx],
+                need,
+                margin,
+                y_body_hi,
+                safe_gap,
+                pure_orthogonal_only,
+            ) {
+                let cell_lo = &cells[spec_idx][ia];
+                let cell_hi = &cells[spec_idx][ib];
+                let ox_lo = if prev_max_x > 1.0 {
+                    (prev_max_x + safe_gap + 0.5).rem_euclid(cell_lo.u.x.max(1.0))
+                } else {
+                    margin
+                };
+                let ox_hi = if prev_max_x > 1.0 {
+                    (prev_max_x + safe_gap + 0.5).rem_euclid(cell_hi.u.x.max(1.0))
+                } else {
+                    margin
+                };
+                let mut batch_lo = Vec::new();
+                collect_lattice_sites_in_y_window(
+                    prep,
+                    cell_lo,
+                    ox_lo,
+                    margin + 1e-4,
+                    margin,
+                    split_y,
+                    quota_lo,
+                    max_sheet_len,
+                    margin,
+                    safe_gap,
+                    &placed,
+                    &mut grid,
+                    &mut cands,
+                    &mut batch_lo,
+                    deadline,
+                );
+                let quota_hi = need.saturating_sub(batch_lo.len());
+                let mut batch_hi = Vec::new();
+                if !batch_lo.is_empty() && quota_hi > 0 {
+                    collect_lattice_sites_in_y_window(
+                        prep,
+                        cell_hi,
+                        ox_hi,
+                        split_y + safe_gap + 1e-4,
+                        split_y + safe_gap,
+                        y_body_hi,
+                        quota_hi,
+                        max_sheet_len,
+                        margin,
+                        safe_gap,
+                        &placed,
+                        &mut grid,
+                        &mut cands,
+                        &mut batch_hi,
+                        deadline,
+                    );
+                }
+                if !batch_lo.is_empty()
+                    && !batch_hi.is_empty()
+                    && batch_lo.len() + batch_hi.len() + 3 >= need
+                {
+                    slide_band_left(
+                        prep,
+                        &mut batch_lo,
+                        &placed,
+                        &batch_hi,
+                        &mut grid,
+                        &mut cands,
+                        cell_lo.u.x * 1.25,
+                        margin,
+                        safe_gap,
+                        deadline,
+                    );
+                    let s_lo = placed.len();
+                    for mut inst in batch_lo {
+                        if placed_by_spec[spec_idx] >= full_need {
+                            break;
+                        }
+                        inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
+                        placed_by_spec[spec_idx] += 1;
+                        let id = placed.len();
+                        grid.upsert(id, inst.aabb);
+                        placed.push(inst);
+                    }
+                    let e_lo = placed.len();
+                    slide_band_left(
+                        prep,
+                        &mut batch_hi,
+                        &placed,
+                        &[],
+                        &mut grid,
+                        &mut cands,
+                        cell_hi.u.x * 1.25,
+                        margin,
+                        safe_gap,
+                        deadline,
+                    );
+                    let s_hi = placed.len();
+                    for mut inst in batch_hi {
+                        if placed_by_spec[spec_idx] >= full_need {
+                            break;
+                        }
+                        inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
+                        placed_by_spec[spec_idx] += 1;
+                        let id = placed.len();
+                        grid.upsert(id, inst.aabb);
+                        placed.push(inst);
+                    }
+                    let e_hi = placed.len();
+                    pour_band_co_guests(
+                        prep,
+                        cell_lo,
+                        s_lo,
+                        e_lo,
+                        n_sets,
+                        max_sheet_len,
+                        margin,
+                        safe_gap,
+                        &consumed,
+                        &mut placed_by_spec,
+                        &mut placed,
+                        &mut grid,
+                        &mut cands,
+                        deadline,
+                    );
+                    pour_band_co_guests(
+                        prep,
+                        cell_hi,
+                        s_hi,
+                        e_hi,
+                        n_sets,
+                        max_sheet_len,
+                        margin,
+                        safe_gap,
+                        &consumed,
+                        &mut placed_by_spec,
+                        &mut placed,
+                        &mut grid,
+                        &mut cands,
+                        deadline,
+                    );
+                    if !crystal_core_mode && placed_by_spec[spec_idx] < full_need {
+                        let rem_s = full_need - placed_by_spec[spec_idx];
+                        let cur_mx = layout_used_max_x(&placed);
+                        let ox_s = (cur_mx + safe_gap + 0.5).rem_euclid(cell_lo.u.x.max(1.0));
+                        collect_lattice_sites_in_y_window(
+                            prep,
+                            cell_lo,
+                            ox_s,
+                            margin + 1e-5,
+                            margin,
+                            y_body_hi,
+                            rem_s,
+                            max_sheet_len,
+                            margin,
+                            safe_gap,
+                            &placed,
+                            &mut grid,
+                            &mut cands,
+                            &mut trial_sites,
+                            deadline,
+                        );
+                        let mut spill = std::mem::take(&mut trial_sites);
+                        slide_band_left(
+                            prep,
+                            &mut spill,
+                            &placed,
+                            &[],
+                            &mut grid,
+                            &mut cands,
+                            cell_lo.u.x * 1.25,
+                            margin,
+                            safe_gap,
+                            deadline,
+                        );
+                        for mut inst in spill {
+                            if placed_by_spec[spec_idx] >= full_need {
+                                break;
+                            }
+                            inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
+                            placed_by_spec[spec_idx] += 1;
+                            let id = placed.len();
+                            grid.upsert(id, inst.aabb);
+                            placed.push(inst);
+                        }
+                    }
+                    consumed[spec_idx] = true;
+                    continue;
                 }
             }
         }
@@ -4494,10 +4820,10 @@ fn try_variants_for_n(
         None
     };
 
-    // Representative 10-probe portfolio spans all 8 classic regimes PLUS 2 V9 CrystalCore+PeerPair regimes (`17, 20`)!
-    const PROBES_10: [usize; 10] = [0, 1, 4, 6, 8, 11, 12, 15, 17, 20];
-    let variant_list: Vec<usize> = if num_variants == PROBES_10.len() {
-        PROBES_10.to_vec()
+    // Representative 12-probe portfolio spans all 8 classic regimes PLUS 4 V9 CrystalCore+PeerPair+SelfOrthCap regimes!
+    const PROBES_12: [usize; 12] = [0, 1, 4, 6, 8, 11, 12, 15, 16, 17, 21, 23];
+    let variant_list: Vec<usize> = if num_variants == PROBES_12.len() {
+        PROBES_12.to_vec()
     } else {
         (0..num_variants).collect()
     };
@@ -4551,7 +4877,7 @@ pub fn solve_from_cells(
         .clamp(1, prep.n_max_strict);
 
     let sheet_l = prep.problem.length;
-    let probe_vars = 10usize;
+    let probe_vars = 12usize;
     let full_vars = NUM_LATTICE_VARIANTS;
     let mut best_n = 0usize;
     let mut best_layout = Vec::new();
@@ -5137,6 +5463,38 @@ mod tests {
         assert!(
             x_flat + 300.0 < x_shear && d_flat > d_shear + 0.08,
             "flat 4-col span ({x_flat:.1}, dens={d_flat:.3}) must beat uy-clipped 5-col span ({x_shear:.1}, dens={d_shear:.3})"
+        );
+    }
+
+    #[test]
+    fn self_orthogonal_roof_cap_shrinks_upright_band_x_span() {
+        // 505 x 190 panel (`W / hi = 2.97`): solo upright fits 2 rows (1010/1500 -> 16 cols = 3064 mm),
+        // solo horizontal fits 7 rows (1339/1500 -> 5 cols = 2532 mm), whereas 2 upright rows + 2 horizontal
+        // roof-cap rows (1395/1500 = 93% height fill!) packs all 32 copies in ~2300 mm!
+        let json = r#"{
+            "L": 6000, "W": 1500,
+            "pieces": [
+                {"id": "SLEEVE", "quantity": 4, "vertices": [[0,0],[505,0],[505,190],[0,190]]}
+            ]
+        }"#;
+        let prob = read_problem_str(json).unwrap();
+        let prep = PreparedProblem::new(prob.clone());
+        let dl = Instant::now() + Duration::from_secs(4);
+        let cells = compute_all_lattice_cells(&prep, dl);
+        assert!(
+            find_self_orthogonal_lane_split(&cells[0], 32, 1e-4, 1500.0 - 1e-4, 1.001, false)
+                .is_some(),
+            "must discover 2-upright + 2-horizontal self-orthogonal split for 505x190 panel"
+        );
+        let packed = pack_lattice_for_n(&prep, &cells, 8, 6000.0, 17, None, dl)
+            .expect("variant 17 must pack 8 sets with self-orthogonal roof cap");
+        let sol = instances_to_solution(&prep, &packed);
+        let rep = verify_solution(&prob, &sol);
+        assert!(rep.valid && rep.n == 8, "errs={:?}", rep.errors);
+        let mx = layout_used_max_x(&packed);
+        assert!(
+            mx < 2360.0,
+            "expected self-orthogonal cap X-span < 2360 mm (vs 2532 mm solo), got {mx:.1}"
         );
     }
 }

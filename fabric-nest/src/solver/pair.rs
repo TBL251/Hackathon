@@ -1313,15 +1313,20 @@ pub fn discover_peer_panel_pair(
         thetas_a.push(angles_a[4]);
     }
 
-    let mut thetas_b: Vec<f64> = Vec::with_capacity(12);
+    let mut thetas_b: Vec<f64> = Vec::with_capacity(14);
     for &b in angles_b.iter().take(if heavy { 4 } else { 6 }) {
         if !thetas_b.iter().any(|&x| angle_near(x, b, 0.015)) {
             thetas_b.push(b);
         }
     }
-    if continuous_rot && !heavy {
+    if continuous_rot {
         let b0 = angles_b[0];
-        for deg in [-4.0_f64, 4.0, 176.0, 184.0] {
+        let extra_degs: &[f64] = if heavy {
+            &[90.0, 180.0, 270.0]
+        } else {
+            &[90.0, 180.0, 270.0, -4.0, 4.0, 176.0, 184.0]
+        };
+        for &deg in extra_degs {
             let cand = (b0 + deg.to_radians()).rem_euclid(std::f64::consts::TAU);
             if !thetas_b.iter().any(|&x| angle_near(x, cand, 0.015)) {
                 thetas_b.push(cand);
@@ -1367,9 +1372,9 @@ pub fn discover_peer_panel_pair(
                 0.5 * (box_a.min_y + box_a.max_y - box_b0.min_y - box_b0.max_y),
             );
 
-            // 1) Vertical docking (`dy` slide across X-alignment offsets + X snug)
-            // Wide `±0.58` range ensures off-center crotch spikes (`35%..55%` width) step past each other into valleys!
+            // 1) Vertical docking (`dy` inward scan + bisection across X-alignment offsets + X snug)
             let max_dy = 0.5 * (ha + hb) + safe_gap + 2.0;
+            let min_dy = -0.36 * ha.min(hb);
             let v_fracs: &[f64] = if heavy {
                 &[-0.48, -0.24, 0.0, 0.24, 0.48]
             } else {
@@ -1378,27 +1383,47 @@ pub fn discover_peer_panel_pair(
             let span_x = wa.max(wb);
             for &fx in v_fracs {
                 for sgn in [1.0_f64, -1.0_f64] {
-                    let mut hi = max_dy;
                     RigidTransform::around_pivot(
                         th_b,
                         pivot_b,
-                        base_align + Vec2::new(fx * span_x, sgn * hi),
+                        base_align + Vec2::new(fx * span_x, sgn * max_dy),
                     )
                     .apply_into(poly_b, &mut rot_b);
                     if !poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
                         continue;
                     }
-                    let mut lo = 0.0_f64;
-                    let b_steps = if heavy { 9 } else { 12 };
-                    for _ in 0..b_steps {
-                        let mid = 0.5 * (lo + hi);
-                        let off = base_align + Vec2::new(fx * span_x, sgn * mid);
-                        RigidTransform::around_pivot(th_b, pivot_b, off)
-                            .apply_into(poly_b, &mut rot_b);
+                    let mut last_good = max_dy;
+                    let mut first_bad: Option<f64> = None;
+                    let scan_steps = if heavy { 12usize } else { 18usize };
+                    for step in 1..=scan_steps {
+                        let t = (step as f64) / (scan_steps as f64);
+                        let d_try = max_dy - t * (max_dy - min_dy);
+                        RigidTransform::around_pivot(
+                            th_b,
+                            pivot_b,
+                            base_align + Vec2::new(fx * span_x, sgn * d_try),
+                        )
+                        .apply_into(poly_b, &mut rot_b);
                         if poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
-                            hi = mid;
+                            last_good = d_try;
                         } else {
-                            lo = mid;
+                            first_bad = Some(d_try);
+                            break;
+                        }
+                    }
+                    let mut hi = last_good;
+                    if let Some(mut lo) = first_bad {
+                        let b_steps = if heavy { 6 } else { 8 };
+                        for _ in 0..b_steps {
+                            let mid = 0.5 * (lo + hi);
+                            let off = base_align + Vec2::new(fx * span_x, sgn * mid);
+                            RigidTransform::around_pivot(th_b, pivot_b, off)
+                                .apply_into(poly_b, &mut rot_b);
+                            if poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
+                                hi = mid;
+                            } else {
+                                lo = mid;
+                            }
                         }
                     }
                     let mut off = base_align + Vec2::new(fx * span_x, sgn * hi);
@@ -1462,8 +1487,9 @@ pub fn discover_peer_panel_pair(
                 }
             }
 
-            // 2) Horizontal docking (`dx` slide across Y-alignment offsets + Y snug)
+            // 2) Horizontal docking (`dx` inward scan + bisection across Y-alignment offsets + Y snug)
             let max_dx = 0.5 * (wa + wb) + safe_gap + 2.0;
+            let min_dx = -0.36 * wa.min(wb);
             let h_fracs: &[f64] = if heavy {
                 &[-0.44, -0.22, 0.0, 0.22, 0.44]
             } else {
@@ -1472,27 +1498,47 @@ pub fn discover_peer_panel_pair(
             let span_y = ha.max(hb);
             for &fy in h_fracs {
                 for sgn in [1.0_f64, -1.0_f64] {
-                    let mut hi = max_dx;
                     RigidTransform::around_pivot(
                         th_b,
                         pivot_b,
-                        base_align + Vec2::new(sgn * hi, fy * span_y),
+                        base_align + Vec2::new(sgn * max_dx, fy * span_y),
                     )
                     .apply_into(poly_b, &mut rot_b);
                     if !poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
                         continue;
                     }
-                    let mut lo = 0.0_f64;
-                    let b_steps = if heavy { 9 } else { 12 };
-                    for _ in 0..b_steps {
-                        let mid = 0.5 * (lo + hi);
-                        let off = base_align + Vec2::new(sgn * mid, fy * span_y);
-                        RigidTransform::around_pivot(th_b, pivot_b, off)
-                            .apply_into(poly_b, &mut rot_b);
+                    let mut last_good = max_dx;
+                    let mut first_bad: Option<f64> = None;
+                    let scan_steps = if heavy { 12usize } else { 18usize };
+                    for step in 1..=scan_steps {
+                        let t = (step as f64) / (scan_steps as f64);
+                        let d_try = max_dx - t * (max_dx - min_dx);
+                        RigidTransform::around_pivot(
+                            th_b,
+                            pivot_b,
+                            base_align + Vec2::new(sgn * d_try, fy * span_y),
+                        )
+                        .apply_into(poly_b, &mut rot_b);
                         if poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
-                            hi = mid;
+                            last_good = d_try;
                         } else {
-                            lo = mid;
+                            first_bad = Some(d_try);
+                            break;
+                        }
+                    }
+                    let mut hi = last_good;
+                    if let Some(mut lo) = first_bad {
+                        let b_steps = if heavy { 6 } else { 8 };
+                        for _ in 0..b_steps {
+                            let mid = 0.5 * (lo + hi);
+                            let off = base_align + Vec2::new(sgn * mid, fy * span_y);
+                            RigidTransform::around_pivot(th_b, pivot_b, off)
+                                .apply_into(poly_b, &mut rot_b);
+                            if poly_pair_clear(&rot_a, ca, &rot_b, safe_gap) {
+                                hi = mid;
+                            } else {
+                                lo = mid;
+                            }
                         }
                     }
                     let mut off = base_align + Vec2::new(sgn * hi, fy * span_y);
@@ -1703,23 +1749,20 @@ mod tests {
 
     #[test]
     fn peer_pair_docks_chiral_left_and_right_trouser_legs_without_flipping() {
-        // Asymmetric chiral Left Leg (`fill ~ 0.67`) with an off-center crotch hook that
-        // clashes at 180 deg with itself, plus its mirror Right Leg supplied as a separate piece spec
-        // (matching `set_000948` `piece1` + `piece13` and `set_000659` `piece8` + `piece10`).
+        // Asymmetric chiral Left Leg (`320 x 300`, `solo_fill ~ 0.617`) plus its mirror Right Leg
+        // supplied as a separate piece spec in JSON (matching chiral left/right panels in real sets).
         let left_leg = vec![
             Vec2::new(0.0, 0.0),
-            Vec2::new(480.0, 0.0),
-            Vec2::new(480.0, 120.0),
-            Vec2::new(290.0, 120.0),
-            Vec2::new(260.0, 210.0),
-            Vec2::new(150.0, 210.0),
-            Vec2::new(120.0, 120.0),
-            Vec2::new(0.0, 120.0),
+            Vec2::new(320.0, 0.0),
+            Vec2::new(320.0, 114.0),
+            Vec2::new(122.0, 122.0),
+            Vec2::new(114.0, 300.0),
+            Vec2::new(0.0, 300.0),
         ];
-        // Mirror around Y = 210 in CCW winding (representing the separate right-leg pattern piece in JSON)
+        // Mirror around Y = 300 in CCW winding (representing the separate right-leg pattern piece in JSON)
         let mut right_leg: Vec<Vec2> = left_leg
             .iter()
-            .map(|v| Vec2::new(v.x, 210.0 - v.y))
+            .map(|v| Vec2::new(v.x, 300.0 - v.y))
             .collect();
         right_leg.reverse();
 

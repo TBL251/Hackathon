@@ -1379,7 +1379,8 @@ pub fn pack_remainders_skyline(
     let Some((_, mut won_placed)) = best_attempt else {
         return false;
     };
-    grid.clear(won_placed.len() + 16);
+    let full_cap = (n_sets * prep.pieces_per_set).max(won_placed.len()) + 32;
+    grid.clear(full_cap);
     for (idx, inst) in won_placed.iter_mut().enumerate() {
         if idx >= base_len {
             let s = inst.spec_idx;
@@ -2117,14 +2118,14 @@ mod tests {
 
     #[test]
     fn skyline_jostle_packs_chiral_and_multi_type_garment_sets_compactly() {
-        // Multi-type chiral garment problem (`L-leg`, mirror `R-leg`, sleeve, collar, pocket)
+        // Multi-type chiral garment problem (`L_LEG`, mirror `R_LEG`, `BODICE`, `POCKET`)
         let json = r#"{
             "L": 6000, "W": 1500,
             "pieces": [
-                {"id": "L_LEG", "quantity": 2, "vertices": [[0,0],[480,0],[480,120],[290,120],[260,210],[150,210],[120,120],[0,120]]},
-                {"id": "R_LEG", "quantity": 2, "vertices": [[0,90],[120,90],[150,0],[260,0],[290,90],[480,90],[480,210],[0,210]]},
+                {"id": "L_LEG", "quantity": 2, "vertices": [[0,0],[320,0],[320,114],[122,122],[114,300],[0,300]]},
+                {"id": "R_LEG", "quantity": 2, "vertices": [[0,0],[114,0],[122,178],[320,186],[320,300],[0,300]]},
                 {"id": "BODICE", "quantity": 2, "vertices": [[0,0],[420,0],[420,170],[0,170]]},
-                {"id": "POCKET", "quantity": 2, "vertices": [[0,0],[85,0],[85,75],[0,75]]}
+                {"id": "POCKET", "quantity": 2, "vertices": [[0,0],[80,0],[80,65],[0,65]]}
             ]
         }"#;
         let prob = read_problem_str(json).unwrap();

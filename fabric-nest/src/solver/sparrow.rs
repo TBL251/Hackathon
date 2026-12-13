@@ -3914,9 +3914,8 @@ fn run_jostle_lns_worker(
             }
 
             let mut is_ruined = vec![false; n_all];
-            let mut x_scan_lo = 0.0_f64;
 
-            if lns_it % 2 == 0 {
+            let x_scan_lo = if lns_it % 2 == 0 {
                 // Right-tail evacuation + interior-cavity Skyline harvest
                 let win_w = rng.gen_range(400.0..860.0);
                 let mut by_right: Vec<usize> = (0..n_all)
@@ -3933,7 +3932,7 @@ fn run_jostle_lns_worker(
                 for &idx in by_right.iter().take(cap) {
                     is_ruined[idx] = true;
                 }
-                x_scan_lo = 0.0;
+                0.0
             } else {
                 // Interior seam slice + rightmost frontier stragglers
                 let hi_lim = (cur_len - 240.0).max(280.0);
@@ -3966,8 +3965,8 @@ fn run_jostle_lns_worker(
                 for &idx in tail_cands.iter().take(rng.gen_range(3..=6)) {
                     is_ruined[idx] = true;
                 }
-                x_scan_lo = (seam_x - half_w - 80.0).max(0.0);
-            }
+                (seam_x - half_w - 80.0).max(0.0)
+            };
 
             let mut fixed_obs = Vec::with_capacity(n_all);
             let mut ruined_items = Vec::new();

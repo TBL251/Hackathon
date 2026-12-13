@@ -287,7 +287,7 @@ Bật `FABRIC_NEST_TRACE=1` để in ra stderr số bộ và `used_max_x` của 
 ## Hướng phát triển tiếp theo (Lộ trình V8 và Vòng Chung kết)
 
 ### 1. Lộ trình V8 từ phân tích 19,90% vải thừa còn lại của V7
-Giải phẫu hình học và ảnh layout trên 1.000 test V7 cho thấy 19,90% vải thừa gồm 1,28% khe dao cắt 1 mm bắt buộc (không thể giảm), 11,52% khe khí giữa các hàng chi tiết eo thắt, 3,23% hốc liên thông lớn (`>= 35.000 mm²`), 2,02% đuôi phải trống và 1,85% hao hụt mép biên (riêng dải nóc `y = 1400..1500` tụt còn 67,2% so với 83,4% ở giữa). Năm hạng mục ưu tiên cho V8 (mục tiêu đẩy trung bình lên 83% đến 85,5%):
+Xem báo cáo giải phẫu chi tiết kèm đầy đủ biểu đồ và ảnh soi trực tiếp tại [docs/v7_waste_report_1000.md](docs/v7_waste_report_1000.md). Giải phẫu hình học và ảnh layout trên 1.000 test V7 cho thấy 19,90% vải thừa gồm 1,28% khe dao cắt 1 mm bắt buộc (không thể giảm), 11,52% khe khí giữa các hàng chi tiết eo thắt, 3,23% hốc liên thông lớn (`>= 35.000 mm²`), 2,02% đuôi phải trống và 1,85% hao hụt mép biên (riêng dải nóc `y = 1400..1500` tụt còn 67,2% so với 83,4% ở giữa). Năm hạng mục ưu tiên cho V8 (mục tiêu đẩy trung bình lên 83% đến 85,5%):
 - Chèn mảnh nhỏ đồng bộ vào hốc bầu dục giữa hai hàng mảnh eo thắt ngay trong ô mạng cơ sở (co-tiling đa loại).
 - Chế độ đóng siêu khối hỗn hợp cho nhóm ít bộ, nhiều loại (`97` test `n <= 9, >= 12` loại đang có trung bình 75,54% và chiếm trọn toàn bộ 8 test dưới 70%).
 - Xếp gói 1 bộ hỗn hợp (mọi loại xoay tự do) vào khung chữ nhật đuôi phải trống cho 44 test đang dư `>= 1,0x` diện tích 1 bộ (217 test dư `>= 0,7x`).

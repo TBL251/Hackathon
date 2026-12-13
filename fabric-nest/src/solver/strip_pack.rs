@@ -1202,21 +1202,27 @@ fn place_brick_left_gravity(
             }
             let mean_void = void_sum / (PROF_BINS as f64);
 
-            // Monotonic Y-gravity prevents placing piece #1 on the ceiling and piece #2 on the floor
-            // (which shattered columns in the middle!), awarding the column-seal bonus only when sealing the far wall!
+            // Gentle Y-gravity anchors empty columns to their starting wall (`y = 0` or `y = max_py`),
+            // while awarding a graduated column-seal bonus (`<= 26 mm` slack, e.g. `1494/1500 mm`) whenever
+            // the column already has supporting pieces underneath!
             let top_rem = (sheet_w - margin) - (fy + orient.h);
             let bot_rem = fy - margin;
-            let (base_wall, rem_wall, gravity_y) = if flip_y {
-                (top_rem, bot_rem, sheet_w - fy)
+            let fb0 = ((fy / bin_h).floor() as isize).clamp(0, SKY_BINS as isize - 1) as usize;
+            let fb1 = (((fy + orient.h) / bin_h).floor() as isize).clamp(0, SKY_BINS as isize - 1)
+                as usize;
+            let (base_wall, rem_wall, gravity_y, has_col_support) = if flip_y {
+                let sup = ((fb1 + 1)..SKY_BINS).any(|b| skyline_x[b] >= fx + 15.0);
+                (top_rem, bot_rem, sheet_w - fy, sup)
             } else {
-                (bot_rem, top_rem, fy + orient.h)
+                let sup = (0..fb0).any(|b| skyline_x[b] >= fx + 15.0);
+                (bot_rem, top_rem, fy + orient.h, sup)
             };
             let mut flush_bonus = 0.0_f64;
-            if base_wall <= 2.0 {
-                flush_bonus += 16.0;
+            if base_wall <= 2.5 {
+                flush_bonus += 18.0;
             }
-            if rem_wall <= 4.0 && gravity_y > sheet_w * 0.58 {
-                flush_bonus += 24.0; // Cleanly seals an occupied column to the opposite sheet edge!
+            if has_col_support && rem_wall <= 26.0 {
+                flush_bonus += 28.0 - 0.5 * rem_wall; // Seals occupied column to 98.3%-100% height!
             } else if !brick.is_small && rem_wall > 28.0 && rem_wall < 105.0 {
                 flush_bonus -= 22.0; // Avoid leaving unusable 30..105 mm edge slivers
             }
@@ -1224,7 +1230,7 @@ fn place_brick_left_gravity(
             let score = 0.62 * new_global_max
                 + 0.38 * brick_max_x
                 + 0.22 * mean_void
-                + 0.042 * gravity_y
+                + 0.006 * gravity_y
                 + orient_pen
                 - flush_bonus;
             if best_choice.as_ref().is_none_or(|(bs, _, _)| score < *bs) {

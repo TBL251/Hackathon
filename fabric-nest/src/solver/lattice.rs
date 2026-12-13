@@ -1470,28 +1470,6 @@ pub fn best_cells_for_spec(
         }
     }
 
-    // Also ensure both a horizontal (`comb_w >= comb_h`) and a vertical (`comb_h > comb_w`) 2-member pair cell
-    // are retained within `0..k` so `find_self_orthogonal_lane_split` can cap upright 2-pair bands with horizontal 2-pair ribbons!
-    if k >= 6 {
-        for want_upright in [true, false] {
-            if selected.len() >= k - 1 {
-                break;
-            }
-            let has_orient_pair = selected.iter().any(|p| {
-                p.members.len() == 2 && (p.comb_h > p.comb_w) == want_upright
-            });
-            if !has_orient_pair {
-                if let Some(pair_c) = all_cells.iter().find(|c| {
-                    c.members.len() == 2
-                        && (c.comb_h > c.comb_w) == want_upright
-                        && is_distinct(c, &selected)
-                }) {
-                    selected.push(pair_c.clone());
-                }
-            }
-        }
-    }
-
     let strip_quota = ((k * 3) / 4).max(selected.len()).min(k);
     for c in &all_cells {
         if selected.len() >= strip_quota {
@@ -1510,6 +1488,26 @@ pub fn best_cells_for_spec(
         }
         if is_distinct(c, &selected) {
             selected.push(c.clone());
+        }
+    }
+
+    // Ensure the tail slot (`k - 1`) retains the complementary 2-member pair orientation when `selected[0..k-1]`
+    // only has horizontal or only has vertical 2-member cells, without disturbing top-7 classic slots (`set_000020`).
+    if k >= 6 && selected.len() >= k {
+        for want_upright in [true, false] {
+            let has_orient_pair = selected
+                .iter()
+                .any(|p| p.members.len() == 2 && (p.comb_h > p.comb_w) == want_upright);
+            if !has_orient_pair {
+                if let Some(pair_c) = all_cells.iter().find(|c| {
+                    c.members.len() == 2
+                        && (c.comb_h > c.comb_w) == want_upright
+                        && is_distinct(c, &selected)
+                }) {
+                    selected[k - 1] = pair_c.clone();
+                    break;
+                }
+            }
         }
     }
     selected
@@ -2722,7 +2720,7 @@ fn find_best_horizontal_lane_split(
     Some((ia, ib, split_y, fill))
 }
 
-pub const NUM_LATTICE_VARIANTS: usize = 24;
+pub const NUM_LATTICE_VARIANTS: usize = 22;
 
 #[inline]
 fn est_lane_band_x(cell: &LatticeCell, need: usize, lane_h: f64) -> f64 {
@@ -3245,11 +3243,9 @@ pub fn pack_lattice_for_n(
         0..=15 => raw_var,
         16 => 2,
         17 => 4,
-        18 => 5,
-        19 => 6,
-        20 => 7,
-        21 => 9,
-        22 => 11,
+        18 => 6,
+        19 => 9,
+        20 => 11,
         _ => 14,
     };
     let total_pieces = n_sets * prep.pieces_per_set;
@@ -3467,10 +3463,12 @@ pub fn pack_lattice_for_n(
     let prefer_bulk_cell = v_mod == 5;
     // Variants `0..16` preserve 100% of classic V7 lattice regimes (protecting high-n crystal sets),
     // while `16..22` run V9 CrystalCore full-column truncation + chiral PeerPair bands + Skyline completion!
+    // Keep `0..16` 100% pure untouched V7 classic regimes (`set_000020`, `set_000000`, `set_000134`, `set_000347`),
+    // while `16..22` activate the full V9 CrystalCore + PeerPair + WideRoofHarvest + SelfOrthCap pipeline!
     let crystal_core_mode = is_v9_crystal_regime;
     let use_peer_pair_bands = is_v9_crystal_regime;
-    let use_wide_roof_harvest = is_v9_crystal_regime || matches!(v_mod, 2 | 5 | 8..=11 | 14 | 15);
-    let use_self_orth_cap = is_v9_crystal_regime || matches!(v_mod, 4 | 5 | 8..=11 | 14 | 15);
+    let use_wide_roof_harvest = is_v9_crystal_regime;
+    let use_self_orth_cap = is_v9_crystal_regime;
     let use_dual_lanes = matches!(v_mod, 8..=11 | 14)
         || (low_n_fragmented && matches!(v_mod, 4 | 7 | 15));
     let use_hetero_pairs = matches!(v_mod, 6 | 10 | 15);
@@ -4820,10 +4818,10 @@ fn try_variants_for_n(
         None
     };
 
-    // Representative 12-probe portfolio spans all 8 classic regimes PLUS 4 V9 CrystalCore+PeerPair+SelfOrthCap regimes!
-    const PROBES_12: [usize; 12] = [0, 1, 4, 6, 8, 11, 12, 15, 16, 17, 21, 23];
-    let variant_list: Vec<usize> = if num_variants == PROBES_12.len() {
-        PROBES_12.to_vec()
+    // Representative 10-probe portfolio spans all 8 classic regimes PLUS 2 V9 CrystalCore+SelfOrthCap regimes (`17, 21`)!
+    const PROBES_10: [usize; 10] = [0, 1, 4, 6, 8, 11, 12, 15, 17, 21];
+    let variant_list: Vec<usize> = if num_variants == PROBES_10.len() {
+        PROBES_10.to_vec()
     } else {
         (0..num_variants).collect()
     };
@@ -4877,7 +4875,7 @@ pub fn solve_from_cells(
         .clamp(1, prep.n_max_strict);
 
     let sheet_l = prep.problem.length;
-    let probe_vars = 12usize;
+    let probe_vars = 10usize;
     let full_vars = NUM_LATTICE_VARIANTS;
     let mut best_n = 0usize;
     let mut best_layout = Vec::new();

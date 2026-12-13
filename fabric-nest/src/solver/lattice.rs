@@ -253,7 +253,9 @@ fn simulate_finite_band_impl(
         } else {
             ((need as f64) / best_avg_col).max(1.0)
         };
-        let x_span = (cols_f - 1.0).max(0.0) * cell.u.x + cell.comb_w;
+        let avg_rows = (best_avg_col / (m_cnt as f64)).max(1.0);
+        let shear_overhang = (avg_rows - 1.0).max(0.0) * cell.v.x.abs();
+        let x_span = (cols_f - 1.0).max(0.0) * cell.u.x + cell.comb_w + shear_overhang;
         let dens = ((need as f64) * avg_member_area) / (x_span * h_avail).max(1.0);
         (x_span, dens, best_avg_col)
     }
@@ -1050,23 +1052,47 @@ pub(crate) fn detect_curved_arc_chord(prep: &PreparedProblem, spec_idx: usize) -
     }
     let solidity = pp.area / hull_area;
 
-    // Longest hull diameter = chord axis
+    // Prefer the single longest convex-hull edge when it dominates all other hull edges (`> 2.6x`):
+    // on every curved collar / horseshoe, that bridge edge is the exact symmetric mouth chord between
+    // the two tips (`0.0 deg` skew), whereas longest diameter skews ~7 deg diagonally to the outer corner.
+    let mut top_edge_len = 0.0_f64;
+    let mut second_edge_len = 0.0_f64;
+    let mut top_edge_vec = Vec2::new(1.0, 0.0);
+    for i in 0..hull.len() {
+        let e = hull[(i + 1) % hull.len()] - hull[i];
+        let elen = e.norm_sq().sqrt();
+        if elen > top_edge_len {
+            second_edge_len = top_edge_len;
+            top_edge_len = elen;
+            top_edge_vec = e;
+        } else if elen > second_edge_len {
+            second_edge_len = elen;
+        }
+    }
+
+    // Longest hull diameter = span & fallback chord axis
     let mut best_d2 = 0.0_f64;
-    let mut chord_vec = Vec2::new(1.0, 0.0);
+    let mut diam_vec = Vec2::new(1.0, 0.0);
     for i in 0..hull.len() {
         for j in (i + 1)..hull.len() {
             let d = hull[j] - hull[i];
             let d2 = d.norm_sq();
             if d2 > best_d2 {
                 best_d2 = d2;
-                chord_vec = d;
+                diam_vec = d;
             }
         }
     }
-    let chord_len = best_d2.sqrt();
-    if chord_len <= 1e-3 {
+    let diam_len = best_d2.sqrt();
+    if diam_len <= 1e-3 {
         return None;
     }
+    let chord_vec = if top_edge_len > second_edge_len * 2.6 && top_edge_len > 1e-3 {
+        top_edge_vec
+    } else {
+        diam_vec
+    };
+    let chord_len = chord_vec.norm_sq().sqrt().max(1e-3);
     let ux = chord_vec.x / chord_len;
     let uy = chord_vec.y / chord_len;
     let mut min_p = f64::INFINITY;
@@ -1077,8 +1103,8 @@ pub(crate) fn detect_curved_arc_chord(prep: &PreparedProblem, spec_idx: usize) -
         max_p = max_p.max(proj);
     }
     let chord_thick = (max_p - min_p).max(1e-3);
-    let aspect = chord_len / chord_thick;
-    let bbox_fill = pp.area / (chord_len * chord_thick).max(1.0);
+    let aspect = diam_len / chord_thick;
+    let bbox_fill = pp.area / (diam_len * chord_thick).max(1.0);
 
     let is_0deg_self_pair = pp.self_pair.as_ref().is_some_and(|sp| {
         let d = (sp.partner_theta - sp.base_theta).abs().rem_euclid(TAU);
@@ -2674,7 +2700,7 @@ fn find_best_horizontal_lane_split(
     Some((ia, ib, split_y, fill))
 }
 
-pub const NUM_LATTICE_VARIANTS: usize = 16;
+pub const NUM_LATTICE_VARIANTS: usize = 22;
 
 #[inline]
 fn est_lane_band_x(cell: &LatticeCell, need: usize, lane_h: f64) -> f64 {
@@ -3100,7 +3126,17 @@ pub fn pack_lattice_for_n(
         return None;
     }
 
-    let v_mod = variant % NUM_LATTICE_VARIANTS;
+    let raw_var = variant % NUM_LATTICE_VARIANTS;
+    let is_v9_crystal_regime = raw_var >= 16;
+    let v_mod = match raw_var {
+        0..=15 => raw_var,
+        16 => 2,
+        17 => 4,
+        18 => 7,
+        19 => 9,
+        20 => 11,
+        _ => 15,
+    };
     let total_pieces = n_sets * prep.pieces_per_set;
     let set_area = prep.problem.set_area().max(1.0);
     let max_piece_area = prep
@@ -3306,8 +3342,10 @@ pub fn pack_lattice_for_n(
 
     let trim_stragglers = v_mod % 2 == 1 || v_mod >= 9;
     let prefer_bulk_cell = v_mod == 5;
-    let crystal_core_mode = matches!(v_mod, 2 | 4 | 5 | 7 | 9 | 11 | 14 | 15);
-    let use_peer_pair_bands = matches!(v_mod, 2 | 4 | 6 | 9 | 11 | 14 | 15);
+    // Variants `0..16` preserve 100% of classic V7 lattice regimes (protecting high-n crystal sets),
+    // while `16..22` run V9 CrystalCore full-column truncation + chiral PeerPair bands + Skyline completion!
+    let crystal_core_mode = is_v9_crystal_regime;
+    let use_peer_pair_bands = is_v9_crystal_regime;
     let use_dual_lanes = matches!(v_mod, 8..=11 | 14)
         || (low_n_fragmented && matches!(v_mod, 4 | 7 | 15));
     let use_hetero_pairs = matches!(v_mod, 6 | 10 | 15);
@@ -4456,11 +4494,10 @@ fn try_variants_for_n(
         None
     };
 
-    // Representative 8-probe portfolio spans Classic, Pure-Orthogonal, Finite-Density, Composite/Hetero,
-    // Dual-Lane, Low-n 3-Lane Superband, Pre-Reserved Roof Corridor, and Co-Tile-First right inside binary search!
-    const PROBES_8: [usize; 8] = [0, 1, 4, 6, 8, 11, 12, 15];
-    let variant_list: Vec<usize> = if num_variants == PROBES_8.len() {
-        PROBES_8.to_vec()
+    // Representative 10-probe portfolio spans all 8 classic regimes PLUS 2 V9 CrystalCore+PeerPair regimes (`17, 20`)!
+    const PROBES_10: [usize; 10] = [0, 1, 4, 6, 8, 11, 12, 15, 17, 20];
+    let variant_list: Vec<usize> = if num_variants == PROBES_10.len() {
+        PROBES_10.to_vec()
     } else {
         (0..num_variants).collect()
     };
@@ -4514,7 +4551,7 @@ pub fn solve_from_cells(
         .clamp(1, prep.n_max_strict);
 
     let sheet_l = prep.problem.length;
-    let probe_vars = 8usize;
+    let probe_vars = 10usize;
     let full_vars = NUM_LATTICE_VARIANTS;
     let mut best_n = 0usize;
     let mut best_layout = Vec::new();

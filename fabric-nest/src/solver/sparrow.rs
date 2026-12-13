@@ -72,7 +72,19 @@ impl LevelShared {
         let rem_ms = hard_deadline
             .saturating_duration_since(level_start)
             .as_millis() as u64;
-        let window_ms = ((rem_ms * 42) / 100).max(if total_pieces > 600 { 22_000 } else { 16_000 });
+        let next_util = if prev_utilization > 0.0 && n_target >= 2 {
+            prev_utilization * (n_target as f64) / ((n_target - 1) as f64)
+        } else {
+            prev_utilization
+        };
+        // Never kill Stage 2 after 12-18s on sub-87.5% levels (`next_util <= 0.875`), where `+1` set
+        // is physically achievable and StripShrink / JostleLns / LatticeSeed need sustained time to compact!
+        // Only apply fast `hopeless_min_ms` cutoff when `next_util > 0.915` (theoretical packing wall).
+        let window_ms = if next_util > 0.0 && next_util <= 0.875 {
+            ((rem_ms * 70) / 100).max(if total_pieces > 600 { 30_000 } else { 24_000 })
+        } else {
+            ((rem_ms * 46) / 100).max(if total_pieces > 600 { 22_000 } else { 16_000 })
+        };
         let hopeless_min_ms = ((rem_ms * 20) / 100).clamp(10_000, 18_000);
         let hopeless_window_ms = ((rem_ms * 22) / 100).clamp(9_000, 15_000);
         let mid_min_ms = ((rem_ms * 36) / 100).clamp(18_000, 32_000);
@@ -87,7 +99,7 @@ impl LevelShared {
             best_shrink_len_bits: AtomicU64::new(f64::INFINITY.to_bits()),
             level_start,
             hard_deadline,
-            high_util: prev_utilization >= 0.78,
+            high_util: next_util <= 0.915,
             stagnation_window_ms: window_ms,
             hopeless_min_ms,
             hopeless_window_ms,
@@ -173,7 +185,7 @@ impl LevelShared {
 
     #[inline]
     fn report_shrink_progress(&self, valid_len: f64, sheet_l: f64) {
-        if !valid_len.is_finite() || valid_len > sheet_l * 1.12 {
+        if !valid_len.is_finite() || valid_len > sheet_l * 1.18 {
             return;
         }
         let mut prev_bits = self.best_shrink_len_bits.load(Ordering::Relaxed);
@@ -1066,14 +1078,14 @@ pub fn run_stage2_portfolio(
                             break;
                         }
                     }
-                } else if !tried_repair && *mx <= sheet_l + 36.0 {
-                    // Slight right-edge overhang (<= 36 mm): try fast local Sparrow repair before full Stage 2
+                } else if !tried_repair && *mx <= sheet_l + 58.0 {
+                    // Slight right-edge overhang (<= 58 mm, e.g. `6021 mm` on `set_000119`!): try local Sparrow repair before full Stage 2
                     tried_repair = true;
                     if let Some(repaired) = repair_near_valid_layout(
                         prep,
                         insts,
                         n_target,
-                        Duration::from_millis(420),
+                        Duration::from_millis(950),
                         deadline,
                     ) {
                         instant_win = Some(repaired);
@@ -1182,7 +1194,10 @@ fn assign_worker_kind(
     }
     let n_compress = if num_workers >= 16 && prev_len > sheet_l * 0.975 {
         2
-    } else if num_workers >= 4 {
+    } else if num_workers >= 6 {
+        1
+    } else if num_workers >= 4 && prev_len > sheet_l * 0.945 {
+        // On 4-5 vCPU cloud VMs, skip Compress when `prev_layout` already has > 330 mm of open right-tail slack!
         1
     } else {
         0
@@ -1198,8 +1213,9 @@ fn assign_worker_kind(
             0 if use_lat => WorkerKind::LatticeSeed,
             0 => WorkerKind::StripShrink,
             1 => WorkerKind::StripShrink,
-            2 if can_jostle_lns => WorkerKind::JostleLns,
+            2 if can_jostle_lns && total_pieces <= 480 => WorkerKind::JostleLns,
             2 if low_n_fragmented => WorkerKind::PeriodicBlock,
+            2 if use_lat => WorkerKind::LatticeSeed,
             _ => WorkerKind::TailFrontier,
         };
     }
@@ -1849,7 +1865,7 @@ fn run_compress_worker_until(
             {
                 break;
             }
-            let var = (v * 2 + rng.gen_range(0..3)) % 20;
+            let var = (v * 2 + rng.gen_range(0..3)) % crate::solver::lattice::NUM_LATTICE_VARIANTS;
             if let Some(cand) = crate::solver::lattice::pack_lattice_for_n(
                 prep,
                 lattice_cells,
@@ -4018,13 +4034,18 @@ fn run_jostle_lns_worker(
             return;
         }
 
-        // Continuous Sparrow polish on the LNS-compacted layout inside `[0, sheet_l]`
+        // Smoothly StripShrink-polish the LNS-compacted layout down into `[0, sheet_l]`
+        let start_active = if cur_len <= sheet_l * 1.07 {
+            (cur_len - (cur_len * 0.005).clamp(8.0, 22.0)).max(sheet_l)
+        } else {
+            sheet_l
+        };
         for inst in &mut insts {
-            if inst.aabb.max_x > sheet_l - STAGE2_SHEET_MARGIN {
+            if inst.aabb.max_x > start_active - STAGE2_SHEET_MARGIN {
                 let pp = &prep.pieces[inst.spec_idx];
                 let piv = inst.tf.apply(pp.pivot);
                 if let Some((lx, hx, ly, hy)) =
-                    valid_pivot_bounds(prep, inst.spec_idx, inst.tf.theta, sheet_l)
+                    valid_pivot_bounds(prep, inst.spec_idx, inst.tf.theta, start_active)
                 {
                     let clamped = Vec2::new(piv.x.clamp(lx, hx), piv.y.clamp(ly, hy));
                     *inst = build_instance(
@@ -4036,8 +4057,8 @@ fn run_jostle_lns_worker(
                 }
             }
         }
-        let mut state = LayoutState::new(prep, insts, sheet_l);
-        let polish_until = (Instant::now() + Duration::from_millis(1900)).min(shared.hard_deadline);
+        let mut state = LayoutState::new(prep, insts, start_active);
+        let polish_until = (Instant::now() + Duration::from_millis(3600)).min(shared.hard_deadline);
         separate_loop(
             prep,
             lattice_cells,
@@ -4049,6 +4070,22 @@ fn run_jostle_lns_worker(
             shared,
             Some(polish_until),
         );
+        if !shared.should_stop()
+            && (state.active_length <= sheet_l * 1.018 || state.total_raw_loss <= 28.0)
+        {
+            let ext_until = (Instant::now() + Duration::from_millis(3800)).min(shared.hard_deadline);
+            separate_loop(
+                prep,
+                lattice_cells,
+                prev_layout,
+                &mut state,
+                n_target,
+                worker_id,
+                rng,
+                shared,
+                Some(ext_until),
+            );
+        }
         shared.flush_evals(&mut state);
         round += 1;
     }

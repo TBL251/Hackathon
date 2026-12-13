@@ -868,7 +868,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let cur_util_after_1c = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1e = Instant::now();
     if best_n < prep.n_max_strict
-        && (best_n <= 20 || cur_util_after_1c < 0.83)
+        && best_n * prep.pieces_per_set <= 520
+        && (best_n <= 18 || cur_util_after_1c < 0.80)
         && now_s1e + Duration::from_millis(160) < deadline
     {
         let jostle_frac = if best_n <= 10 && problem.pieces.len() >= 10 {

@@ -1110,15 +1110,32 @@ pub fn run_stage2_portfolio(
                 && !already_won_lat
                 && Instant::now() + Duration::from_millis(120) < seed_deadline
             {
-                let js_seeds = crate::solver::strip_pack::solve_extended_jostle_seeds(
+                // V9-exact jostle seeds (V9 strip-pack on V9 cells and the V9 seed deadline): V10's rewritten
+                // brick decomposition lost seeds V9 relied on (e.g. `set_000768` n=15 via a 6020 mm repair seed).
+                let js_seeds = crate::solver::strip_pack_v9::solve_extended_jostle_seeds(
                     prep,
-                    lattice_cells.for_aux(total_pieces),
+                    &lattice_cells.classic,
                     n_target,
                     sheet_l * 1.16,
                     seed_deadline,
                 );
                 already_won_lat |= js_seeds.iter().any(|(mx, _)| *mx <= sheet_l);
                 cands.extend(js_seeds);
+                // V10 jostle seeds on an EXTRA slice after the V9 seed deadline (superset, never instead of V9).
+                if !already_won_lat {
+                    let v10_dl = (Instant::now().max(seed_deadline)
+                        + Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.30).max(0.15)))
+                    .min(deadline);
+                    let js10 = crate::solver::strip_pack::solve_extended_jostle_seeds(
+                        prep,
+                        lattice_cells.for_aux(total_pieces),
+                        n_target,
+                        sheet_l * 1.16,
+                        v10_dl,
+                    );
+                    already_won_lat |= js10.iter().any(|(mx, _)| *mx <= sheet_l);
+                    cands.extend(js10);
+                }
             }
             let extras_ok = total_pieces <= 650;
             if extras_ok && !already_won_lat {
@@ -4858,5 +4875,39 @@ mod tests {
             "expected windowed skyline recreate to drop jam loss ({init_loss:.1} -> {:.1})",
             state.total_raw_loss
         );
+    }
+
+    /// V11.2 superset regression: on `set_000768` V9 reaches `n = 15` through a V9 jostle seed that overhangs
+    /// `L` by only ~20 mm (then repaired); V10's rewritten strip-pack never produces it. Stage 2 therefore runs
+    /// the verbatim V9 strip-pack first, and it must keep producing a repairable (`<= L + 58 mm`) seed.
+    #[test]
+    fn v9_jostle_seeds_keep_repairable_seed_on_set_000768() {
+        let train_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("train")
+            .join("set_000768.json");
+        if !train_file.exists() {
+            return;
+        }
+        let prob = crate::io::read_problem(&train_file).unwrap();
+        let prep = PreparedProblem::new(prob.clone());
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let best = pool.install(|| {
+            let cells = crate::solver::lattice::compute_all_lattice_cells(
+                &prep,
+                Instant::now() + Duration::from_secs(20),
+            );
+            let seeds = crate::solver::strip_pack_v9::solve_extended_jostle_seeds(
+                &prep,
+                &cells.classic,
+                15,
+                prep.problem.length * 1.16,
+                Instant::now() + Duration::from_secs(12),
+            );
+            seeds.iter().map(|s| s.0).fold(f64::INFINITY, f64::min)
+        });
+        eprintln!("set_000768 n=15 best V9 jostle seed: {best:.1} mm");
+        assert!(best <= prep.problem.length + 58.0, "best V9 jostle seed {best:.1} mm is not repairable");
     }
 }

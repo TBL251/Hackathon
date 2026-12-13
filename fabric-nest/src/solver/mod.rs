@@ -10,6 +10,7 @@ pub mod loss;
 pub mod pair;
 pub mod sparrow;
 pub mod strip_pack;
+pub mod strip_pack_v9;
 pub mod tiling;
 
 use std::time::{Duration, Instant};

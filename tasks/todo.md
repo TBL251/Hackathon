@@ -717,3 +717,42 @@ Xem tài liệu kiến trúc tổng thể tại [tasks/plan.md](file:///e:/Hacka
 - [x] Trên 25 bộ đối chứng phân tầng CI (`--time-limit 105 --seed 42`, `25/25` hợp lệ trên VM 4 vCPU đối chiếu với V7 chạy 16 luồng): đạt `523` bộ so với `520` của V7 và `486` của V6 (`+3` bộ so với V7, `+37` bộ so với V6). Hiệu suất trung bình vượt ngưỡng `80%`, đạt `80,06%` (so với `79,11%` của V7), số bộ `>= 80%` tăng từ `8/25` lên `11/25`.
 - [x] Tổng hợp toàn bộ 45 bộ chạy chuẩn thi `105s` (`45/45` hợp lệ): đạt `810` bộ so với `796` của V7 và `762` của V6 (`+14` bộ so với V7, `+48` bộ so với V6, `17` thắng / `3` thua), hiệu suất trung bình tăng từ `76,69%` lên `78,69%` (`+2,00%`), số bộ đạt `>= 80%` tăng gần gấp đôi từ `9/45` lên `16/45`.
 - [ ] Bước mở rộng tùy chọn: kích hoạt ma trận 20 shard chạy trọn 1.000 file `train/` ở mốc `105s` trực tiếp trên nhánh `feat/v9-hybrid-skyline-pack` trước khi gộp nhánh.
+
+---
+
+## Giai đoạn 11: V11 Superset Portfolio + Variant Ladder trên nhánh `feat/v11-superset-portfolio`
+
+Kế hoạch chi tiết: `docs/superpowers/plans/2026-12-13-v11-superset-portfolio.md`. Xuất phát từ báo cáo kiểm toán V10 (V10 thua V9 `-119` bộ trên 1.000 test, nặng nhất ở nhóm `pcs > 650` và `u7 >= 85%`).
+
+### Task 30: Hạ tầng đo lường công bằng (oracle baseline, strat120, cổng hồi quy theo tầng)
+
+- [x] `tools/build_oracle_baseline.py` -> `tools/oracle_baseline.csv` (n của V7 / V9 / V10 / Oracle cho từng test + 5 tầng `low75`, `mid75_80`, `mid80_85`, `pcs650`, `dense85`).
+- [x] Tập đại diện `strat120` (24 test/tầng) trong `tools/floor_report.py`, mặc định cho CI khi `push`.
+- [x] `tools/regression_gate.py`: Win/Tie/Loss và `dn` theo tầng; fail khi có bài không hợp lệ, tầng nghiêm ngặt âm, hoặc tổng âm.
+- [x] Phát hiện quan trọng: số `v9_n` trong báo cáo kiểm toán được đo trên phần cứng mạnh hơn runner 4 vCPU (chạy lại V9 `64be715` trên chính runner CI, run `49141407088`: `2.489` bộ trên strat120 so với `2.513` của báo cáo). Cổng nghiêm ngặt vì vậy so với V9 đo trên **cùng runner** (`tools/ci_reference_strat120.csv`, cột `v9ci_n`); bảng so với `v9_n` kiểm toán và Oracle chỉ để tham khảo.
+
+### Task 31: V11.0 Superset Portfolio (V9 chính xác từng bit + V10 chỉ bổ sung)
+
+- [x] Một lần tổng hợp ô mạng, hai cách chọn: `classic` (V9 chính xác) cho biến thể `0..22`, `extended` (V10) cho `22..28`; mọi tính năng V10 bị khóa sau cờ `ext` nên không thể làm hỏng nhánh V9.
+- [x] Test vàng `classic_variants_match_v9_golden`: 4 bộ x 22 biến thể khớp V9 tuyệt đối (chạy trong CI).
+- [x] Stage 2 không dừng sớm: khi một mức `n` bế tắc thì khởi động lại với RNG/seed xoay vòng cho tới hết ngân sách (xếp hạng chỉ theo tổng WA). Cờ `--early-stop` giữ hành vi cũ.
+- [x] Sửa `build_excavated_frontier_seed` thiếu kiểm tra deadline (stress test vượt `15 s` trên ngân sách `3 s`).
+- [x] CI strat120 (run `49138867826`): `2.493` bộ = **`+4`** so với V9 cùng runner (`6` thắng / `112` hòa / `2` thua).
+
+### Task 32: V11.1 Variant Ladder (đột phá cho bài lớn)
+
+- [x] Đo đạc: một biến thể mạng ở `n` lớn cần `5..15 s` (`90%` thời gian nằm trong `tuck_piece_leftmost`), trong khi ngân sách seed Stage 2 chỉ `<= 5,4 s` cho cả 22 biến thể -> các layout mạng vừa khít `L` không bao giờ được hoàn tất (ví dụ `set_000247`: biến thể 4 xếp `n = 33` trong `5.957 mm` nhưng V9/V11.0 chỉ đạt `32`).
+- [x] Stage 2: chạy trước `k` biến thể chặt nhất của mức trước (xếp hạng lại theo `used_max_x` đo được sau mỗi mức) với ngân sách đủ để hoàn tất (`22%` thời gian còn lại, `0,2..20 s`); biến thể đầu tiên vừa `L` thắng mức ngay và dừng các biến thể còn lại, nếu không thì tất cả thành seed đã xếp hạng.
+- [x] `translate_instance_into` không cấp phát trong vòng quét `tuck` (số học y hệt, test vàng vẫn khớp, nhanh hơn ~14%).
+- [x] Test phụ thuộc thời gian chạy trong rayon pool riêng (pool toàn cục dùng chung giữa các test gây trễ deadline trên CI).
+- [x] CI strat120 (run `49147009381`, `120/120` hợp lệ): `2.505` bộ = **`+16`** so với V9 cùng runner (`17` thắng / `102` hòa / `1` thua), **`+12`** so với V11.0; mọi tầng đều dương: `low75 +3`, `mid75_80 +1`, `mid80_85 +2`, `pcs650 +4`, `dense85 +6`.
+- [x] Holdout 150 test (run `49149532375`): `150/150` hợp lệ, `2.118` bộ, thời gian tối đa `105,22 s`.
+- [x] Toàn tập 1.000 test (`1000/1000` hợp lệ): V11.1 (run `49149542913`) đạt **`18.740`** bộ so với **`18.701`** của V9 chạy lại trên cùng runner (run `49149553345`) = **`+39`** bộ (`53` thắng / `933` hòa / `14` thua), mọi tầng đều dương: `low75 +4`, `mid75_80 +13`, `mid80_85 +9`, `pcs650 +8`, `dense85 +5`. Số test `>= 80%` tăng `574 -> 591`, WA giảm `1.756,1 -> 1.741,8` triệu mm². Lưu tại `tools/ci_reference_full.csv` (`v9ci_n`, `v11_1ci_n`), cổng CI của tập `full` từ nay so với file này.
+
+### Task 33: V11.2 khôi phục seed jostle V9 (sửa nguồn thua có hệ thống)
+
+- [x] Phân tích 14 test thua: `set_000768` thua ổn định ở mọi seed (`42`, `1`, `7`: V9 `15`, V11.1 `14`). Truy vết: V9 thắng `n = 15` nhờ một seed jostle dài `6.020 mm` (lố `L` `20 mm`, được `repair_near_valid_layout` sửa) và một seed `6.149 mm`; bản strip-pack viết lại của V10 không còn tạo ra hai seed này (tốt nhất `6.152,7 mm`). Tắt ladder hay tắt extras đều không đổi kết quả -> nguyên nhân nằm ở strip-pack, không phải ladder.
+- [x] `strip_pack_v9.rs` = strip-pack V9 (`64be715`) nguyên văn (các hàm phụ thuộc `build_instance`, `instances_violate_gap`, `detect_curved_arc_chord`, geom, spatial đã đối chiếu không đổi). Stage 2 chạy jostle V9 trên ô `classic` với đúng deadline seed của V9, sau đó jostle V10 chạy trên một lát thời gian **bổ sung** (`30%` ngân sách seed) -> superset thật sự.
+- [x] Test `v9_jostle_seeds_keep_repairable_seed_on_set_000768` (seed tốt nhất phải `<= L + 58 mm`; đã xác nhận test FAIL với strip-pack V10: `6.152,7 mm`).
+- [x] Cục bộ (4 luồng): `set_000768` `14 -> 15`; trong 14 test thua CI, `5` test về lại bằng V9 (`000023`, `000085`, `000768`, `000907`, `000966`); `7` test V9 chạy cục bộ cũng chỉ bằng V11.2 (chênh lệch do phần cứng/thời gian của runner); còn `000787` (V9 giải `n = 17` ở giây `103`) và `000850` (layout Stage 1 khác) là do Stage 1 V11 tốn thêm ~4 s cho ô mở rộng.
+- [ ] CI strat120 + toàn tập 1.000 test cho V11.2 so với `tools/ci_reference_full.csv`.

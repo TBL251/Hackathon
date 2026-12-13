@@ -260,13 +260,19 @@ jobs:
           cat "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
           # V11 per-stratum non-regression gate. STRICT: vs V9 (64be715) measured on these same 4-vCPU runners
-          # (tools/ci_reference_strat120.csv, run 49141407088). The audit's v9_n came from faster hardware, so the
-          # v9_n / oracle_n / V11.0 tables below are informational only.
+          # (strat120: tools/ci_reference_strat120.csv, run 49141407088; full: tools/ci_reference_full.csv,
+          # run 49149553345). The audit's v9_n came from faster hardware, so the v9_n / oracle_n / previous-version
+          # tables below are informational only.
+          if [ "$SUBSET" = "strat120" ]; then
+            REF_CSV=tools/ci_reference_strat120.csv; PREV_COL=v11_0ci_n
+          else
+            REF_CSV=tools/ci_reference_full.csv; PREV_COL=v11_1ci_n
+          fi
           set +e
           python3 tools/regression_gate.py \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
             --baseline tools/oracle_baseline.csv \
-            --ref-csv tools/ci_reference_strat120.csv \
+            --ref-csv "$REF_CSV" \
             --ref v9ci_n \
             --strict-strata pcs650,dense85 \
             --require-total-nonneg \
@@ -275,8 +281,8 @@ jobs:
           python3 tools/regression_gate.py \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
             --baseline tools/oracle_baseline.csv \
-            --ref-csv tools/ci_reference_strat120.csv \
-            --ref v11_0ci_n \
+            --ref-csv "$REF_CSV" \
+            --ref "$PREV_COL" \
             --markdown "$MERGED/gate_v110.md"
           python3 tools/regression_gate.py \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \

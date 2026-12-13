@@ -81,6 +81,32 @@ def load_baseline(path: Path) -> dict:
     return out
 
 
+ORACLE_BASELINE = Path(__file__).resolve().parent / "oracle_baseline.csv"
+STRAT120_STRATA = ["low75", "mid75_80", "mid80_85", "pcs650", "dense85"]
+
+
+def select_strat120(oracle_path: Path, per_stratum: int = 24) -> list:
+    """Deterministic stratified 120-test subset: 24 tests per stratum of `oracle_baseline.csv`.
+
+    Inside each stratum tests are ordered by `(v10_n - v9_n, file)` and picked at evenly spaced ranks, so the
+    subset always contains the worst V10 regressions, the ties, and the best V10 wins.
+    """
+    rows = list(csv.DictReader(oracle_path.open(newline="", encoding="utf-8")))
+    names = []
+    for s in STRAT120_STRATA:
+        sub = sorted(
+            (r for r in rows if r["strat"] == s),
+            key=lambda r: (int(r["v10_n"]) - int(r["v9_n"]), r["file"]),
+        )
+        if len(sub) <= per_stratum:
+            names += [r["file"] for r in sub]
+            continue
+        step = (len(sub) - 1) / (per_stratum - 1)
+        idxs = sorted({round(i * step) for i in range(per_stratum)})
+        names += [sub[i]["file"] for i in idxs]
+    return sorted(names)
+
+
 def select_subset(mode: str, baseline_path: Path, train_dir: Path, holdout_dir: Path, out_dir: Path):
     base = load_baseline(baseline_path)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -108,6 +134,8 @@ def select_subset(mode: str, baseline_path: Path, train_dir: Path, holdout_dir: 
         for _, fn in extra_cands[: max(0, 100 - len(selected_names))]:
             selected_names.add(fn)
         chosen = [train_dir / fn for fn in sorted(selected_names) if (train_dir / fn).exists()]
+    elif mode == "strat120":
+        chosen = [train_dir / fn for fn in select_strat120(ORACLE_BASELINE) if (train_dir / fn).exists()]
     else:
         raise ValueError(f"unknown --select mode '{mode}'")
 
@@ -335,7 +363,7 @@ def run_report(args) -> int:
 def main():
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Floor-80% classifier, subset selector & CI benchmark reporter")
-    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full"], default=None)
+    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120"], default=None)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--baseline", type=Path, default=root / "tools" / "baseline.csv")
     ap.add_argument("--train-dir", type=Path, default=root / "train")

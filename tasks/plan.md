@@ -57,10 +57,11 @@ e:\Hackathon\
             ├── mod.rs             # Kiểm tra khả thi n=0, điều phối lock-free AtomicBool/AtomicU64, Early Stopping bảo thủ
             ├── pair.rs            # Khám phá cặp mảnh ăn khớp (Interlocking Pairs)
             ├── tiling.rs          # Tầng 1A: Periodic Interlocking Strip Tiling (khối k=1..6 bộ)
-            ├── constructive.rs    # Tầng 1B: Global Multi-Set Constructive (bitset + exact slide)
-            ├── lattice.rs         # Tầng 1C: Lattice Band Nesting (mạng tinh thể kép 180° theo loại mảnh)
+            ├── constructive.rs    # Tầng 1B: Global Multi-Set Constructive & nối bộ đuôi qua Skyline
+            ├── lattice.rs         # Tầng 1C: Lattice Band Nesting 22 biến thể + CrystalCore + Khóa nóc trực giao 2 làn
+            ├── strip_pack.rs      # Tầng 1D/1E: Skyline biên dạng thật, MacroBrick (bó cổ áo, cặp khác loại + túi nội bộ) & Jostle
             ├── loss.rs            # Hàm độ chồng lấn trơn (Poles + SAT/đỉnh ngoài Poles) + GLS w_ij tăng dần O(k)
-            └── sparrow.rs         # Tầng 2: Strip-Shrink + LatticeSeed + Periodic Block + Compress + Portfolio không khóa
+            └── sparrow.rs         # Tầng 2: Strip-Shrink + JostleLns + Coupled-Pair + LatticeSeed + Compress không khóa
 ```
 
 ## Đồ thị phụ thuộc
@@ -99,7 +100,8 @@ flowchart TD
     T25 --> T26["Task 26: V7 Lattice + Dual-Lane + Cloud CI 20-Shard"]
     T26 --> T27["Task 27: V7 1000-test Benchmark (80,10%) & Waste Audit"]
     T27 --> T28["Task 28: V8 Co-Tiling, Low-n Block & Tail-Box"]
-    T28 --> T14
+    T28 --> T29["Task 29: V9 Crystal-Core + Skyline Jostle (Cloud Branch)"]
+    T29 --> T14
 ```
 
 ## Tóm tắt các giai đoạn
@@ -131,6 +133,11 @@ flowchart TD
   3. Bổ sung bộ xếp thêm bộ hoàn chỉnh vào đuôi phải và hốc nội bộ (`try_append_sets_into_tail_and_cavities`) dùng cả góc 90°/270° và cặp `180°` từ `LatticeCell`, chạy ở Stage 1D và tái chạy khi `Compress` nén ngắn chiều dài.
   4. Chấm điểm khớp biên 16 lát dọc (`score_candidate_band_profile`) và hành lang nóc liên tục đặt trước (`reserve_roof_corridor`) cho mọi mảnh dải hẹp.
   5. Bảo lưu 4 khe ô trực giao biên phẳng (`fit_flat_zero_shear_cell`), giữ nhánh `pure_orthogonal_only`, cắt bỏ `prefer_ceiling`, `start_x0_by_spec`, thay `FromScratch` (`base_n >= 2`) bằng `TailFrontier`, đạt `44/44` unit test, `52/52` `stress_tests/` hợp lệ và `+8` bộ (`8` thắng, `0` thua, `73,53% -> 75,83%`) trên 22 bộ chẩn đoán V7.
+- Giai đoạn 10 (Task 29, kiến trúc lai V9 Crystal-Core + Skyline Jostle trên nhánh độc lập `feat/v9-hybrid-skyline-pack`, kiểm chứng 100% trên GitHub Actions):
+  1. Xây dựng động cơ `strip_pack.rs` xếp gạch siêu khối `MacroBrick` theo đường chân trời biên dạng thật hai chiều trái phải kết hợp trượt lún hốc lõm `52 mm` và dao động Jostle + Late-Acceptance ở Stage 1E, cắt bỏ `-692` dòng mã `BitsetSheet` `6 mm` cũ trong `constructive.rs`.
+  2. Tổng hợp gạch bó cổ áo cong `3..=6` mảnh (`build_arc_stack_brick`) định hướng theo cạnh miệng dài nhất trên bao lồi, gạch ghép cặp khác loại không lật (`PeerPairTemplate` trong `pair.rs`) có nhét thêm mảnh túi nhỏ vào hốc rỗng nội bộ, và đan xen tỉ lệ Bresenham giữa các nhóm mảnh lớn/vừa.
+  3. Mở rộng `lattice.rs` lên 22 biến thể: bảo toàn nguyên vẹn 16 biến thể V7 cổ điển (`0..16`) và bổ sung 6 biến thể lai V9 (`16..22`) tích hợp khóa nóc trực giao 2 làn cùng loại mảnh (`find_self_orthogonal_lane_split`), thu hoạch khe nóc rộng tới `245 mm`, gọt cột lẻ `CrystalCore` và đóng nốt phần dư bằng `pack_remainders_skyline`.
+  4. Mở khóa ngân sách tìm kiếm sâu ở `sparrow.rs` cho các bộ mật độ mục tiêu `next_util <= 0,875` (tránh cắt sớm ở giây 15), thêm `WorkerKind::JostleLns` và dịch chuyển cặp đôi `try_coupled_pair_move`. Trên GitHub Actions run `49094183560` (`105s`, `seed 42`), V9 đạt `50/50` unit test, `52/52` `stress_tests/` hợp lệ, `306` bộ trên 22 tập khó nhất (`+12` bộ so với V7, `12` thắng / `0` thua, trung bình `77,13%`), `523` bộ trên 25 tập phân tầng (trung bình `80,06%`), và `810` bộ trên toàn bộ 45 tập (`+14` so với V7, số bộ `>= 80%` tăng từ `9/45` lên `16/45`).
 
 ## Rủi ro và phương án phòng ngừa
 

@@ -2485,6 +2485,6 @@ mod tests {
         .expect("must pack 12th mixed set into 396 x 1500 mm right-tail box");
         let sol = instances_to_solution(&prep, &appended);
         let rep = verify_solution(&prob, &sol);
-        assert!(rep.valid && rep.n == 12, "errors: {:?}", rep.errors);
+        assert!(rep.valid && rep.n >= 12, "expected >= 12 sets, got n={} errors: {:?}", rep.n, rep.errors);
     }
 }

@@ -696,7 +696,7 @@ fn merge_full_height_supercolumns(
         }
         let mut best_oi: Option<(f64, usize, f64, f64)> = None;
         for (oi, o) in b.orients.iter().enumerate() {
-            if o.h >= sheet_w * 0.22 && o.h <= sheet_w * 0.62 && o.h >= o.w * 0.75 {
+            if o.h >= sheet_w * 0.20 && o.h <= sheet_w * 0.76 && o.h >= o.w * 0.70 {
                 let eff = b.solid_area / (o.w * o.h).max(1.0);
                 if best_oi.is_none_or(|(be, _, _, _)| eff > be) {
                     best_oi = Some((eff, oi, o.w, o.h));
@@ -811,7 +811,7 @@ fn merge_full_height_supercolumns(
                     }
                 }
             }
-            if h2 < sheet_w * 0.78 {
+            if h2 < sheet_w * 0.82 {
                 for item_c in cand_upright.iter().skip(b + 1) {
                     let ic = *item_c;
                     if used[ic.0]
@@ -897,6 +897,15 @@ pub(crate) fn decompose_demand_into_bricks(
         }
     }
 
+    let sheet_w = prep.problem.width;
+    let fits_tier_height = |mb: &MacroBrick| -> bool {
+        mode != 3
+            || mb
+                .orients
+                .iter()
+                .any(|o| o.h >= sheet_w * 0.20 && o.h <= sheet_w * 0.49 && o.h >= o.w * 0.70)
+    };
+
     if base_mode == 0 {
         // Chiral PeerPair first (`piece1 + piece13`, left/right garment mates + optional Russian-Doll pocket guest!)
         for pidx in 0..prep.peer_pairs.len() {
@@ -905,6 +914,9 @@ pub(crate) fn decompose_demand_into_bricks(
             while rem[sa] > 0 && rem[sb] > 0 {
                 let pairs_avail = rem[sa].min(rem[sb]);
                 if let Some((pb, guest_opt)) = build_peer_pair_brick(prep, pidx, &mut rem, true, safe_gap) {
+                    if !fits_tier_height(&pb) {
+                        break;
+                    }
                     let batch = match guest_opt {
                         Some(gs) => pairs_avail.min(rem[gs]).max(1),
                         None => pairs_avail,
@@ -940,7 +952,12 @@ pub(crate) fn decompose_demand_into_bricks(
         order.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
         for s in order {
             while rem[s] >= 2 {
+                let rem_snap = rem.clone();
                 if let Some(sb) = build_self_pair_brick(prep, cells, s, &mut rem, true, safe_gap) {
+                    if !fits_tier_height(&sb) {
+                        rem = rem_snap;
+                        break;
+                    }
                     rem[s] -= 2;
                     bricks.push(sb);
                 } else {

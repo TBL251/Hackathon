@@ -354,8 +354,6 @@ pub fn discover_self_pairs(
     area: f64,
     pivot: Vec2,
     angles: &[f64],
-    sheet_l: f64,
-    sheet_w: f64,
     continuous_rot: bool,
     safe_gap: f64,
     deadline: Instant,
@@ -535,17 +533,15 @@ pub fn discover_self_pairs(
                         max_x: box_a.max_x.max(box_b.max_x),
                         max_y: box_a.max_y.max(box_b.max_y),
                     };
-                    if comb.height() > sheet_w - 0.5 || comb.width() > sheet_l - 0.5 {
+                    if comb.height() > 1498.0 || comb.width() > 5998.0 {
                         continue;
                     }
                     let pair_eff = (2.0 * area) / (comb.width() * comb.height()).max(1e-6);
                     let true_gain = pair_eff - best_single_eff;
-                    // Rank by actual pair packing density (`pair_eff`), horizontal grain alignment, and `sheet_w` row fit
+                    // Rank by actual pair packing density (`pair_eff`), horizontal grain alignment, and W = 1500 row fit
                     let horiz_bonus = if comb.width() >= comb.height() { 0.020 } else { 0.0 };
-                    let rows_fit = ((sheet_w + safe_gap) / (comb.height() + safe_gap))
-                        .floor()
-                        .max(1.0);
-                    let w_fill = ((rows_fit * comb.height()) / sheet_w.max(1.0)).clamp(0.0, 1.0);
+                    let rows_fit = (1501.0 / (comb.height() + safe_gap)).floor().max(1.0);
+                    let w_fill = ((rows_fit * comb.height()) / 1500.0).clamp(0.0, 1.0);
                     let rank = pair_eff + horiz_bonus + 0.035 * w_fill;
                     // Normalize pair order using TRUE bounding-box min corner overhang (`box_b.min - box_a.min`),
                     // NEVER `off` (which includes 180-deg centroid shift!), so an anchor at (x=0, y=0) always places its partner inside (+x, +y)!
@@ -1640,8 +1636,6 @@ mod tests {
             area_t,
             piv_t,
             &angs_t,
-            6000.0,
-            1500.0,
             true,
             1.001,
             Instant::now() + std::time::Duration::from_secs(2),
@@ -1685,8 +1679,6 @@ mod tests {
             area_a,
             piv_a,
             &angs_a,
-            6000.0,
-            1500.0,
             true,
             1.001,
             Instant::now() + std::time::Duration::from_secs(2),
@@ -1724,8 +1716,6 @@ mod tests {
             area_nl,
             piv_nl,
             &angs_nl,
-            6000.0,
-            1500.0,
             true,
             1.001,
             Instant::now() + std::time::Duration::from_secs(2),

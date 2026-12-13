@@ -21,7 +21,6 @@ struct CliArgs {
     threads: Option<usize>,
     verify_only: bool,
     seed: Option<u64>,
-    early_stop: bool,
 }
 
 const HELP_TEXT: &str = "\
@@ -37,7 +36,6 @@ OPTIONS:
     --threads <N>               Number of worker threads [default: all logical cores]
     --verify-only               Verify existing output JSON against input JSON
     --seed <u64>                Fixed RNG seed for reproducible runs
-    --early-stop                Stop Stage 2 on stagnation (V7-V10 behaviour) instead of using the full budget
     -h, --help                  Print this help message
     -V, --version               Print version
 ";
@@ -53,7 +51,6 @@ where
     let mut threads: Option<usize> = None;
     let mut verify_only = false;
     let mut seed: Option<u64> = None;
-    let mut early_stop = false;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -101,9 +98,6 @@ where
             "--verify-only" => {
                 verify_only = true;
             }
-            "--early-stop" => {
-                early_stop = true;
-            }
             "--seed" => {
                 let val = iter
                     .next()
@@ -143,7 +137,6 @@ where
         threads,
         verify_only,
         seed,
-        early_stop,
     }))
 }
 
@@ -174,7 +167,6 @@ fn main() -> ExitCode {
     let cfg = SolveConfig {
         time_limit_secs: cli.time_limit,
         seed: cli.seed.unwrap_or(2026_1211),
-        early_stop: cli.early_stop,
     };
     run_solve_mode(&cli.mode, &cfg)
 }
@@ -360,7 +352,6 @@ mod tests {
                 threads: Some(16),
                 verify_only: true,
                 seed: Some(42),
-                early_stop: false,
             }
         );
     }
@@ -382,7 +373,6 @@ mod tests {
                 threads: None,
                 verify_only: false,
                 seed: None,
-                early_stop: false,
             }
         );
     }

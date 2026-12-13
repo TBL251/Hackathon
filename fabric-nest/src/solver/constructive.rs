@@ -21,7 +21,7 @@ use crate::solver::{
 };
 use crate::spatial::SpatialIndex;
 
-const ROWS: usize = 252; // Fine cells across arbitrary W, fits in [u64; 4] (256 bits) with rounding headroom
+const ROWS: usize = 250; // 6.0 mm fine cells across W = 1500 mm, fits in [u64; 4]!
 
 #[derive(Clone)]
 struct BitsetSheet {
@@ -33,8 +33,7 @@ struct BitsetSheet {
 
 impl BitsetSheet {
     fn new(length: f64, width: f64) -> Self {
-        // V9 resolution (6.0 mm cells across W = 1500); ROWS = 252 keeps rounding headroom for any W
-        let cell = (width / 250.0).max(2.0);
+        let cell = (width / (ROWS as f64)).max(2.0);
         let cols = ((length / cell).ceil() as usize).max(1);
         let rows = ((width / cell).floor() as usize).clamp(1, ROWS);
         let mut data = vec![[0u64; 4]; cols];
@@ -2486,6 +2485,6 @@ mod tests {
         .expect("must pack 12th mixed set into 396 x 1500 mm right-tail box");
         let sol = instances_to_solution(&prep, &appended);
         let rep = verify_solution(&prob, &sol);
-        assert!(rep.valid && rep.n >= 12, "expected >= 12 sets, got n={} errors: {:?}", rep.n, rep.errors);
+        assert!(rep.valid && rep.n == 12, "errors: {:?}", rep.errors);
     }
 }

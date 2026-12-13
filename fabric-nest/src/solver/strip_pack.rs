@@ -215,35 +215,6 @@ fn rotate_cluster_orient(
     make_brick_orient(rotated, sheet_w, margin)
 }
 
-thread_local! {
-    static CLASSIC_BRICKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// RAII guard that switches brick finalization / placement on the current thread to the V9 (`64be715`) rules
-/// while a classic lattice variant runs `pack_remainders_skyline`.
-struct ClassicBrickGuard {
-    prev: bool,
-}
-
-impl ClassicBrickGuard {
-    fn set(on: bool) -> Self {
-        let prev = CLASSIC_BRICKS.with(|c| c.replace(on));
-        Self { prev }
-    }
-}
-
-impl Drop for ClassicBrickGuard {
-    fn drop(&mut self) {
-        let prev = self.prev;
-        CLASSIC_BRICKS.with(|c| c.set(prev));
-    }
-}
-
-#[inline]
-fn classic_bricks_active() -> bool {
-    CLASSIC_BRICKS.with(|c| c.get())
-}
-
 fn finalize_macro_brick(prep: &PreparedProblem, mut orients: Vec<BrickOrient>) -> Option<MacroBrick> {
     if orients.is_empty() {
         return None;
@@ -286,12 +257,7 @@ fn finalize_macro_brick(prep: &PreparedProblem, mut orients: Vec<BrickOrient>) -
         .iter()
         .map(|o| o.w)
         .fold(f64::INFINITY, f64::min);
-    let small_thresh = if classic_bricks_active() {
-        9_000.0
-    } else {
-        (prep.problem.set_area() * 0.02).clamp(1500.0, 9500.0)
-    };
-    let is_small = solid_area < small_thresh && uniq[0].members.len() == 1;
+    let is_small = solid_area < 9_000.0 && uniq[0].members.len() == 1;
     Some(MacroBrick {
         orients: uniq,
         solid_area,
@@ -712,185 +678,10 @@ fn build_singleton_brick(
     finalize_macro_brick(prep, orients)
 }
 
-/// W2 Heterogeneous Full-Height Column Superblock merger (`mode == 3`):
-/// Combines 2 or 3 compatible-width upright bricks (`h_1 + h_2 [+ h_3] ≈ 0.90..1.00 * W`) with exact `-y`
-/// contour contact so tall `> W/3` panels pair with `< W/3` panels instead of leaving 30% dead roof.
-fn merge_full_height_supercolumns(
-    prep: &PreparedProblem,
-    bricks: Vec<MacroBrick>,
-    safe_gap: f64,
-) -> Vec<MacroBrick> {
-    let sheet_w = prep.problem.width;
-    let margin = 1e-4;
-    let mut cand_upright: Vec<(usize, usize, f64, f64)> = Vec::new();
-    for (bi, b) in bricks.iter().enumerate() {
-        if b.is_small {
-            continue;
-        }
-        let mut best_oi: Option<(f64, usize, f64, f64)> = None;
-        for (oi, o) in b.orients.iter().enumerate() {
-            if o.h >= sheet_w * 0.20 && o.h <= sheet_w * 0.76 && o.h >= o.w * 0.70 {
-                let eff = b.solid_area / (o.w * o.h).max(1.0);
-                if best_oi.is_none_or(|(be, _, _, _)| eff > be) {
-                    best_oi = Some((eff, oi, o.w, o.h));
-                }
-            }
-        }
-        if let Some((_, oi, w, h)) = best_oi {
-            cand_upright.push((bi, oi, w, h));
-        }
-    }
-    if cand_upright.len() < 2 {
-        return bricks;
-    }
-    cand_upright.sort_by(|a, b| b.3.total_cmp(&a.3));
-
-    let dock_stack = |indices: &[(usize, usize, f64, f64)]| -> Option<MacroBrick> {
-        let first_o = &bricks[indices[0].0].orients[indices[0].1];
-        let mut acc: Vec<PlacedInstance> = first_o.members.clone();
-        let mut col_w = first_o.w;
-        let mut col_top = first_o.h;
-        for &(bi, oi, tw, th) in &indices[1..] {
-            let tier = &bricks[bi].orients[oi];
-            let base_dx = 0.5 * (col_w - tw);
-            let mut best_pos: Option<(f64, Vec2)> = None;
-            for &tweak_x in &[0.0_f64, -10.0, 10.0] {
-                let dx = (base_dx + tweak_x).max(-24.0);
-                let hi_y = col_top + safe_gap + 0.4;
-                if hi_y + th > sheet_w + 32.0 {
-                    continue;
-                }
-                let violates_at = |dy: f64| -> bool {
-                    let d = Vec2::new(dx, dy);
-                    tier.members.iter().any(|tm| {
-                        let shifted = translate_instance(tm, 0, d);
-                        acc.iter()
-                            .any(|am| instances_violate_gap(am, &shifted, prep, safe_gap))
-                    })
-                };
-                if violates_at(hi_y) {
-                    continue;
-                }
-                let mut good = hi_y;
-                let mut bad = (col_top - 0.38 * th).max(0.0);
-                if !violates_at(bad) {
-                    good = bad;
-                } else {
-                    for _ in 0..9 {
-                        let mid = 0.5 * (bad + good);
-                        if violates_at(mid) {
-                            bad = mid;
-                        } else {
-                            good = mid;
-                        }
-                    }
-                }
-                let cand_top = col_top.max(good + th);
-                let cand_min_x = 0.0_f64.min(dx);
-                let cand_max_x = col_w.max(dx + tw);
-                let box_a = (cand_max_x - cand_min_x) * cand_top;
-                if cand_top + 2.0 * margin <= sheet_w
-                    && best_pos.is_none_or(|(ba, _)| box_a < ba)
-                {
-                    best_pos = Some((box_a, Vec2::new(dx, good)));
-                }
-            }
-            let (_, win_d) = best_pos?;
-            for tm in &tier.members {
-                acc.push(translate_instance(tm, 0, win_d));
-            }
-            let min_x = acc.iter().map(|m| m.aabb.min_x).fold(f64::INFINITY, f64::min);
-            let max_x = acc.iter().map(|m| m.aabb.max_x).fold(f64::NEG_INFINITY, f64::max);
-            col_top = acc.iter().map(|m| m.aabb.max_y).fold(0.0_f64, f64::max)
-                - acc.iter().map(|m| m.aabb.min_y).fold(0.0_f64, f64::min);
-            col_w = (max_x - min_x).max(1.0);
-        }
-        if col_top < sheet_w * 0.87 {
-            return None;
-        }
-        let mut orients = Vec::with_capacity(2);
-        if let Some(o0) = make_brick_orient(acc.clone(), sheet_w, margin) {
-            orients.push(o0);
-        }
-        if let Some(o_pi) = rotate_cluster_orient(prep, &acc, PI, sheet_w, margin) {
-            orients.push(o_pi);
-        }
-        finalize_macro_brick(prep, orients)
-    };
-
-    let max_w_diff = (sheet_w * 0.065).clamp(55.0, 115.0);
-    let mut used = vec![false; bricks.len()];
-    let mut out: Vec<MacroBrick> = Vec::with_capacity(bricks.len());
-
-    for a in 0..cand_upright.len() {
-        let ia = cand_upright[a];
-        if used[ia.0] {
-            continue;
-        }
-        let mut best_group: Option<(f64, Vec<usize>, MacroBrick)> = None;
-
-        // Try 2-tier and 3-tier full-height column combinations
-        for b in (a + 1)..cand_upright.len() {
-            let ib = cand_upright[b];
-            if used[ib.0] || (ia.2 - ib.2).abs() > max_w_diff {
-                continue;
-            }
-            let h2 = ia.3 + ib.3;
-            if h2 >= sheet_w * 0.88 && h2 <= sheet_w * 1.07 {
-                if let Some(mb) = dock_stack(&[ia, ib]) {
-                    let sc = mb.fill + 0.25 * (mb.orients[0].h / sheet_w);
-                    if best_group.as_ref().is_none_or(|(bs, _, _)| sc > *bs) {
-                        best_group = Some((sc, vec![ia.0, ib.0], mb));
-                    }
-                }
-            }
-            if h2 < sheet_w * 0.82 {
-                for item_c in cand_upright.iter().skip(b + 1) {
-                    let ic = *item_c;
-                    if used[ic.0]
-                        || (ia.2 - ic.2).abs() > max_w_diff
-                        || (ib.2 - ic.2).abs() > max_w_diff
-                    {
-                        continue;
-                    }
-                    let h3 = h2 + ic.3;
-                    if h3 >= sheet_w * 0.89 && h3 <= sheet_w * 1.09 {
-                        if let Some(mb) = dock_stack(&[ia, ib, ic]) {
-                            let sc = mb.fill + 0.28 * (mb.orients[0].h / sheet_w);
-                            if best_group.as_ref().is_none_or(|(bs, _, _)| sc > *bs) {
-                                best_group = Some((sc, vec![ia.0, ib.0, ic.0], mb));
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-            if best_group.as_ref().is_some_and(|(bs, _, _)| *bs >= 1.02) {
-                break;
-            }
-        }
-
-        if let Some((_, members_bi, super_mb)) = best_group {
-            for bi in members_bi {
-                used[bi] = true;
-            }
-            out.push(super_mb);
-        }
-    }
-
-    for (bi, b) in bricks.into_iter().enumerate() {
-        if !used[bi] {
-            out.push(b);
-        }
-    }
-    out
-}
-
 /// Decomposes a per-spec demand vector `demand[0..M]` into high-density `MacroBrick`s:
 /// - `mode == 0`: `ArcStack` -> Chiral `PeerPair` -> `180° SelfPair` (+ oval guest) -> `Single`
 /// - `mode == 1`: `ArcStack` -> `180° SelfPair` -> Chiral `PeerPair` on odd remainders -> `Single`
 /// - `mode == 2`: `ArcStack` -> Pure `Single`s (maximum fine-grained pocket flexibility)
-/// - `mode == 3`: `ArcStack` -> `PeerPair` + `SelfPair` -> W2 Full-Height `SuperColumn` 2/3-tier blocks
 pub(crate) fn decompose_demand_into_bricks(
     prep: &PreparedProblem,
     cells: &[Vec<LatticeCell>],
@@ -898,7 +689,6 @@ pub(crate) fn decompose_demand_into_bricks(
     mode: usize,
     safe_gap: f64,
 ) -> Vec<MacroBrick> {
-    let base_mode = if mode == 3 { 0 } else { mode % 3 };
     let mut rem = demand.to_vec();
     let mut bricks: Vec<MacroBrick> = Vec::new();
     let singleton_cache: Vec<Option<MacroBrick>> = (0..prep.pieces.len())
@@ -930,16 +720,7 @@ pub(crate) fn decompose_demand_into_bricks(
         }
     }
 
-    let sheet_w = prep.problem.width;
-    let fits_tier_height = |mb: &MacroBrick| -> bool {
-        mode != 3
-            || mb
-                .orients
-                .iter()
-                .any(|o| o.h >= sheet_w * 0.20 && o.h <= sheet_w * 0.49 && o.h >= o.w * 0.70)
-    };
-
-    if base_mode == 0 {
+    if mode % 3 == 0 {
         // Chiral PeerPair first (`piece1 + piece13`, left/right garment mates + optional Russian-Doll pocket guest!)
         for pidx in 0..prep.peer_pairs.len() {
             let sa = prep.peer_pairs[pidx].spec_a;
@@ -947,9 +728,6 @@ pub(crate) fn decompose_demand_into_bricks(
             while rem[sa] > 0 && rem[sb] > 0 {
                 let pairs_avail = rem[sa].min(rem[sb]);
                 if let Some((pb, guest_opt)) = build_peer_pair_brick(prep, pidx, &mut rem, true, safe_gap) {
-                    if !fits_tier_height(&pb) {
-                        break;
-                    }
                     let batch = match guest_opt {
                         Some(gs) => pairs_avail.min(rem[gs]).max(1),
                         None => pairs_avail,
@@ -979,18 +757,13 @@ pub(crate) fn decompose_demand_into_bricks(
         }
     }
 
-    if base_mode != 2 {
+    if mode % 3 != 2 {
         // 180-deg SelfPair bricks (+ optional zero-period oval CoTileSlot guest)
         let mut order: Vec<usize> = (0..prep.pieces.len()).filter(|&s| rem[s] >= 2).collect();
         order.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
         for s in order {
             while rem[s] >= 2 {
-                let rem_snap = rem.clone();
                 if let Some(sb) = build_self_pair_brick(prep, cells, s, &mut rem, true, safe_gap) {
-                    if !fits_tier_height(&sb) {
-                        rem = rem_snap;
-                        break;
-                    }
                     rem[s] -= 2;
                     bricks.push(sb);
                 } else {
@@ -1000,7 +773,7 @@ pub(crate) fn decompose_demand_into_bricks(
         }
     }
 
-    if base_mode == 1 {
+    if mode % 3 == 1 {
         // Pair up odd `1` remainders across distinct chiral/complementary panels!
         for pidx in 0..prep.peer_pairs.len() {
             let sa = prep.peer_pairs[pidx].spec_a;
@@ -1034,11 +807,7 @@ pub(crate) fn decompose_demand_into_bricks(
         }
     }
 
-    if mode == 3 {
-        merge_full_height_supercolumns(prep, bricks, safe_gap)
-    } else {
-        bricks
-    }
+    bricks
 }
 
 fn update_skyline_left(skyline_x: &mut [f64; SKY_BINS], inst: &PlacedInstance, sheet_w: f64) {
@@ -1395,29 +1164,6 @@ fn place_brick_left_gravity(
                     fy = try_y;
                 }
             }
-            if brick.fill < 0.88 && !classic_bricks_active() {
-                for &(dx, dy) in &[(-14.0_f64, 11.0_f64), (-6.0, 5.0), (10.0, 9.0)] {
-                    let tx = (fx + dx).clamp(x_floor.max(margin), max_px);
-                    let ty = (fy + y_sgn * dy).clamp(margin, max_py);
-                    if ((tx - fx).abs() > 1e-4 || (ty - fy).abs() > 1e-4)
-                        && orient_clear_at(
-                            prep,
-                            orient,
-                            Vec2::new(tx, ty),
-                            placed,
-                            grid,
-                            cands,
-                            max_len,
-                            margin,
-                            safe_gap,
-                        )
-                        .is_ok()
-                    {
-                        fx = tx;
-                        fy = ty;
-                    }
-                }
-            }
             let x_steps: &[f64] = if brick.fill < 0.90 {
                 &[18.0, 5.0, 1.0, 0.25]
             } else {
@@ -1680,11 +1426,8 @@ pub fn pack_remainders_skyline(
     placed: &mut Vec<PlacedInstance>,
     grid: &mut SpatialIndex,
     variant_hint: usize,
-    classic: bool,
     deadline: Instant,
 ) -> bool {
-    // V11: classic lattice variants replay the V9 (`64be715`) brick rules on this thread
-    let _classic_guard = ClassicBrickGuard::set(classic);
     let mut demand = vec![0usize; prep.pieces.len()];
     let mut total_rem = 0usize;
     for s in 0..prep.pieces.len() {
@@ -1715,21 +1458,10 @@ pub fn pack_remainders_skyline(
 
     let base_len = placed.len();
     let total_cap = base_len + total_rem + 16;
-    let max_tries = if classic {
-        if total_rem > 52 { 2usize } else { 3usize }
-    } else if total_rem > 52 {
-        2usize
-    } else if total_rem >= 6 {
-        4usize
-    } else {
-        3usize
-    };
-    // Always include `decomp_mode = 2` (singletons) alongside paired & full-height SuperColumn (`3`) bricks
-    let modes: [usize; 4] = if classic {
-        [variant_hint % 2, 2usize, (variant_hint + 1) % 2, 2usize]
-    } else {
-        [variant_hint % 2, 2usize, 3usize, (variant_hint + 1) % 2]
-    };
+    let max_tries = if total_rem > 52 { 2usize } else { 3usize };
+    // Always include `decomp_mode = 2` (singletons) alongside paired bricks so narrow right-tail corridors
+    // (e.g. `203 mm` on `set_000119` at `n = 16`) can stack upright singletons instead of `371 mm`-wide SelfPairs!
+    let modes = [variant_hint % 2, 2usize, (variant_hint + 1) % 2];
     let mut best_attempt: Option<(f64, Vec<PlacedInstance>)> = None;
     let mut cands = Vec::with_capacity(64);
     let mut ys_buf = Vec::with_capacity(28);
@@ -1830,254 +1562,8 @@ pub fn pack_remainders_skyline(
     true
 }
 
-/// W3 Excavated Right-Frontier + Interior-Cavity Mixed-Set Subproblem Solver:
-/// Freezes `base_insts` strictly inside `x <= cut_x`, harvests left interior cavities (`x < cut_x`) with small
-/// pieces of `(excavated_tail + 1 new set)`, and repacks the remaining mixed frontier pool into `[0, ext_cap]`.
-pub(crate) fn build_excavated_frontier_seed(
-    prep: &PreparedProblem,
-    cells: &[Vec<LatticeCell>],
-    base_insts: &[PlacedInstance],
-    ext_cap: f64,
-    safe_gap: f64,
-    deadline: Instant,
-) -> Option<(f64, Vec<PlacedInstance>)> {
-    if base_insts.is_empty() || prep.pieces_per_set == 0 || Instant::now() >= deadline {
-        return None;
-    }
-    let cur_n = base_insts.len() / prep.pieces_per_set;
-    let n_target = cur_n + 1;
-    if cur_n == 0 || n_target > prep.n_max_strict {
-        return None;
-    }
-    let sheet_l = prep.problem.length;
-    let sheet_w = prep.problem.width;
-    let used_mx = layout_used_max_x(base_insts);
-    if used_mx <= sheet_l * 0.35 {
-        return None;
-    }
-
-    let found_in_sheet = AtomicBool::new(false);
-    let results: Vec<(f64, Vec<PlacedInstance>)> = (0..6usize)
-        .into_par_iter()
-        .filter_map(|cfg_id| {
-            if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
-                return None;
-            }
-            let depth_frac = match cfg_id / 2 {
-                0 => 0.14,
-                1 => 0.22,
-                _ => 0.32,
-            };
-            let cut_x = (used_mx - depth_frac * sheet_l)
-                .clamp(sheet_l * 0.28, (used_mx - 120.0).max(sheet_l * 0.28));
-            let mut fixed_left = Vec::with_capacity(base_insts.len());
-            let mut pool_demand: Vec<usize> =
-                prep.problem.pieces.iter().map(|p| p.quantity).collect();
-            for inst in base_insts {
-                if inst.aabb.max_x <= cut_x {
-                    fixed_left.push(inst.clone());
-                } else {
-                    pool_demand[inst.spec_idx] += 1;
-                }
-            }
-
-            let decomp_mode = match cfg_id % 4 {
-                0 => 0,
-                1 => 3,
-                2 => 2,
-                _ => 1,
-            };
-            let bricks =
-                decompose_demand_into_bricks(prep, cells, &pool_demand, decomp_mode, safe_gap);
-            if bricks.is_empty() {
-                return None;
-            }
-
-            let total_cap = n_target * prep.pieces_per_set + 16;
-            let mut base_grid = SpatialIndex::new(ext_cap + 200.0, sheet_w, 120.0, total_cap);
-            let mut base_sky = [0.0_f64; SKY_BINS];
-            for (idx, inst) in fixed_left.iter().enumerate() {
-                base_grid.upsert(idx, inst.aabb);
-                update_skyline_left(&mut base_sky, inst, sheet_w);
-            }
-
-            // Pre-harvest open interior ovals/pockets in `x <= cut_x` with small fillers at zero X cost
-            let mut cands = Vec::with_capacity(64);
-            let mut ys_buf = Vec::with_capacity(28);
-            let mut deferred_large: Vec<usize> = Vec::with_capacity(bricks.len());
-            let mut deferred_small: Vec<usize> = Vec::new();
-            for (bi, b) in bricks.iter().enumerate() {
-                // V11: the pre-harvest pass scans the whole frozen layout per brick (1,500+ pieces on dense
-                // instances), so it must honour the deadline too (V10 overran a 3 s budget by 15 s here).
-                if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
-                    return None;
-                }
-                if b.is_small {
-                    if !place_brick_left_gravity(
-                        prep,
-                        b,
-                        0,
-                        cfg_id % 2 == 1,
-                        true,
-                        1e-4,
-                        cut_x,
-                        cut_x,
-                        &mut base_sky,
-                        &mut fixed_left,
-                        &mut base_grid,
-                        &mut cands,
-                        &mut ys_buf,
-                        safe_gap,
-                    ) {
-                        deferred_small.push(bi);
-                    }
-                } else {
-                    deferred_large.push(bi);
-                }
-            }
-
-            deferred_large.sort_by(|&a, &b| {
-                if cfg_id % 2 == 0 {
-                    bricks[b].solid_area.total_cmp(&bricks[a].solid_area)
-                } else {
-                    (bricks[b].solid_area + bricks[b].min_w * 190.0)
-                        .total_cmp(&(bricks[a].solid_area + bricks[a].min_w * 190.0))
-                }
-            });
-            let num_large = deferred_large.len();
-            let mut seq = deferred_large;
-            seq.extend(deferred_small);
-            let biases = vec![(cfg_id % 3) as u8; bricks.len()];
-            let x_floor_large = (cut_x - 340.0).max(1e-4);
-
-            let eval_seq = |ord: &[usize],
-                            bs: &[u8],
-                            cap_l: f64,
-                            flip: bool|
-             -> Option<(f64, Vec<PlacedInstance>, Vec<(usize, f64)>)> {
-                let mut placed = fixed_left.clone();
-                placed.reserve( prep.pieces_per_set * 2);
-                let mut grid = base_grid.clone();
-                let mut sky = base_sky;
-                let mut cur_mx = layout_used_max_x(&placed);
-                let mut lc = Vec::with_capacity(64);
-                let mut ly = Vec::with_capacity(28);
-                let mut b_maxs = Vec::with_capacity(ord.len());
-                for (st, &bi) in ord.iter().enumerate() {
-                    if Instant::now() >= deadline {
-                        return None;
-                    }
-                    let b = &bricks[bi];
-                    let xf = if b.is_small { 1e-4 } else { x_floor_large };
-                    let prev_cnt = placed.len();
-                    if !place_brick_left_gravity(
-                        prep,
-                        b,
-                        bs[bi] as usize,
-                        flip ^ (st % 4 == 3),
-                        b.is_small || st + 6 >= ord.len(),
-                        xf,
-                        cap_l,
-                        cur_mx,
-                        &mut sky,
-                        &mut placed,
-                        &mut grid,
-                        &mut lc,
-                        &mut ly,
-                        safe_gap,
-                    ) {
-                        return None;
-                    }
-                    let mut bmx = 0.0_f64;
-                    for inst in &placed[prev_cnt..] {
-                        if inst.aabb.max_x > bmx {
-                            bmx = inst.aabb.max_x;
-                        }
-                    }
-                    if bmx > cur_mx {
-                        cur_mx = bmx;
-                    }
-                    b_maxs.push((bi, bmx));
-                }
-                Some((cur_mx, placed, b_maxs))
-            };
-
-            let (mut best_mx, mut best_placed, mut cur_bmax) =
-                eval_seq(&seq, &biases, ext_cap, cfg_id % 2 == 1)?;
-            if best_mx <= sheet_l {
-                found_in_sheet.store(true, Ordering::Relaxed);
-            }
-
-            let mut rng = StdRng::seed_from_u64(
-                0xA57F_91E3_4C2B_1107_u64
-                    .wrapping_add((n_target as u64) * 7919)
-                    .wrapping_add((cfg_id as u64) * 65537),
-            );
-            let mut cur_seq = seq;
-            let mut cur_bs = biases;
-            let mut cur_mx = best_mx;
-            for it in 0..22usize {
-                if Instant::now() >= deadline
-                    || found_in_sheet.load(Ordering::Relaxed)
-                    || num_large < 2
-                {
-                    break;
-                }
-                let mut cand_seq = cur_seq.clone();
-                let mut cand_bs = cur_bs.clone();
-                if it % 3 != 2 {
-                    if let Some(&(bot_bi, _)) = cur_bmax
-                        .iter()
-                        .filter(|&&(bi, _)| !bricks[bi].is_small)
-                        .max_by(|a, b| a.1.total_cmp(&b.1))
-                    {
-                        if let Some(pos) = cand_seq[..num_large].iter().position(|&x| x == bot_bi) {
-                            if pos > 0 {
-                                let tgt = pos - rng.gen_range(1..=pos.min(6));
-                                let v = cand_seq.remove(pos);
-                                cand_seq.insert(tgt, v);
-                                cand_bs[bot_bi] = (cand_bs[bot_bi] + 1) % 3;
-                            }
-                        }
-                    }
-                } else {
-                    let a = rng.gen_range(0..num_large);
-                    let b = rng.gen_range(0..num_large);
-                    cand_seq.swap(a, b);
-                    let c = cand_seq[rng.gen_range(0..num_large)];
-                    cand_bs[c] = rng.gen_range(0..3);
-                }
-                let cap_l = (best_mx + 45.0).min(ext_cap);
-                if let Some((nmx, npl, nbmax)) = eval_seq(&cand_seq, &cand_bs, cap_l, it % 2 == 1) {
-                    if nmx < cur_mx + 14.0 {
-                        cur_mx = nmx;
-                        cur_seq = cand_seq;
-                        cur_bs = cand_bs;
-                        cur_bmax = nbmax;
-                    }
-                    if nmx + 0.2 < best_mx {
-                        best_mx = nmx;
-                        best_placed = npl;
-                        if best_mx <= sheet_l {
-                            found_in_sheet.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if !assign_canonical_set_ids(prep, n_target, &mut best_placed) {
-                return None;
-            }
-            Some((best_mx, best_placed))
-        })
-        .collect();
-
-    results.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))
-}
-
 /// Appends `+1` (or `+2`) complete mixed sets onto a valid `cur_n`-set layout using continuous-contour
-/// Skyline BLF + Chiral `PeerPair` & `180° SelfPair` macro-bricks + W3 Frontier Excavation.
+/// Skyline BLF + Chiral `PeerPair` & `180° SelfPair` macro-bricks (replaces coarse 6 mm BitsetSheet appender).
 pub fn append_sets_skyline(
     prep: &PreparedProblem,
     cells: &[Vec<LatticeCell>],
@@ -2103,7 +1589,7 @@ pub fn append_sets_skyline(
         let used_mx = layout_used_max_x(&cur_insts);
         let used_solid = (cur_n as f64) * set_area;
         let total_free = (l * w - used_solid).max(0.0);
-        if total_free < set_area * 1.012 {
+        if total_free < set_area * 1.015 {
             break;
         }
 
@@ -2114,23 +1600,14 @@ pub fn append_sets_skyline(
         let next_set_id = cur_n + 1;
         let total_cap = cur_insts.len() + prep.pieces_per_set + 16;
         let found = AtomicBool::new(false);
-        let rem_t = deadline.saturating_duration_since(Instant::now());
-        // V11: on large layouts (> 650 pieces, where V9 beat V10) pass 1 keeps the whole V9 budget and the
-        // V10 excavation pass only gets whatever pass 1 leaves unused.
-        let pass1_dl = if cur_insts.len() > 650 {
-            deadline
-        } else {
-            (Instant::now() + Duration::from_secs_f64((rem_t.as_secs_f64() * 0.42).clamp(0.08, 0.85)))
-                .min(deadline)
-        };
 
-        let winners: Vec<(f64, Vec<PlacedInstance>)> = (0..8usize)
+        let winners: Vec<(f64, Vec<PlacedInstance>)> = (0..6usize)
             .into_par_iter()
             .filter_map(|strat| {
-                if Instant::now() >= pass1_dl || found.load(Ordering::Relaxed) {
+                if Instant::now() >= deadline || found.load(Ordering::Relaxed) {
                     return None;
                 }
-                let decomp_mode = if strat >= 6 { 3 } else { strat % 3 };
+                let decomp_mode = strat % 3;
                 let mut bricks = decompose_demand_into_bricks(
                     prep,
                     cells,
@@ -2138,19 +1615,15 @@ pub fn append_sets_skyline(
                     decomp_mode,
                     STAGE1_SAFE_GAP,
                 );
-                let small_first = strat >= 6;
                 bricks.sort_by(|a, b| {
-                    let ord_sm = if small_first {
-                        b.is_small.cmp(&a.is_small)
-                    } else {
-                        a.is_small.cmp(&b.is_small)
-                    };
-                    ord_sm.then_with(|| match (strat / 2) % 3 {
-                        0 => (b.solid_area + b.min_w * 210.0)
-                            .total_cmp(&(a.solid_area + a.min_w * 210.0)),
-                        1 => b.max_dim.total_cmp(&a.max_dim),
-                        _ => b.solid_area.total_cmp(&a.solid_area),
-                    })
+                    a.is_small
+                        .cmp(&b.is_small)
+                        .then_with(|| match strat / 2 {
+                            0 => (b.solid_area + b.min_w * 210.0)
+                                .total_cmp(&(a.solid_area + a.min_w * 210.0)),
+                            1 => b.max_dim.total_cmp(&a.max_dim),
+                            _ => b.solid_area.total_cmp(&a.solid_area),
+                        })
                 });
 
                 let mut placed = cur_insts.clone();
@@ -2164,8 +1637,8 @@ pub fn append_sets_skyline(
                 let mut cands = Vec::with_capacity(64);
                 let mut ys_buf = Vec::with_capacity(28);
                 let orient_bias = match strat {
-                    0 | 3 | 6 => 1,
-                    1 | 4 => 2,
+                    0 | 3 => 1, // Upright columns in narrow right tail!
+                    1 | 4 => 2, // Horizontal rows
                     _ => 0,
                 };
                 let flip_y = strat % 2 == 1;
@@ -2173,11 +1646,11 @@ pub fn append_sets_skyline(
 
                 for (bi, brick) in bricks.iter().enumerate() {
                     if (bi & 3) == 0
-                        && (Instant::now() >= pass1_dl || found.load(Ordering::Relaxed))
+                        && (Instant::now() >= deadline || found.load(Ordering::Relaxed))
                     {
                         return None;
                     }
-                    let x_floor = if !brick.is_small && (3..6).contains(&strat) && used_mx > 520.0 {
+                    let x_floor = if !brick.is_small && strat >= 3 && used_mx > 520.0 {
                         (used_mx - 480.0).max(1e-4)
                     } else {
                         1e-4
@@ -2209,6 +1682,7 @@ pub fn append_sets_skyline(
                     }
                 }
 
+                // Verify exact counts for the appended set
                 let mut got = vec![0usize; prep.pieces.len()];
                 for inst in &placed[base_count..] {
                     got[inst.spec_idx] += 1;
@@ -2221,35 +1695,16 @@ pub fn append_sets_skyline(
             })
             .collect();
 
-        if let Some((_, best_layout)) = winners.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+        if let Some((_, best_layout)) = winners
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
             cur_insts = best_layout;
             cur_n += 1;
             gained_any = true;
-            continue;
+        } else {
+            break;
         }
-
-        // Pass 2 (W3): Excavate right frontier + interior cavities when free area >= 0.85 * set_area
-        let tail_area = (l - used_mx).max(0.0) * w;
-        if (tail_area >= set_area * 0.65 || total_free >= set_area * 1.12)
-            && Instant::now() + Duration::from_millis(75) < deadline
-        {
-            if let Some((mx, exc_layout)) = build_excavated_frontier_seed(
-                prep,
-                cells,
-                &cur_insts,
-                l,
-                STAGE1_SAFE_GAP,
-                deadline,
-            ) {
-                if mx <= l {
-                    cur_insts = exc_layout;
-                    cur_n += 1;
-                    gained_any = true;
-                    continue;
-                }
-            }
-        }
-        break;
     }
 
     if gained_any {
@@ -2488,7 +1943,11 @@ pub fn solve_extended_jostle_seeds(
         if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
             return;
         }
-        let decomp_mode = w_id % 4;
+        let decomp_mode = match w_id % 4 {
+            0 | 3 => 0,
+            1 => 1,
+            _ => 2,
+        };
         let bricks =
             decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, STAGE1_SAFE_GAP);
         if bricks.is_empty() {
@@ -2914,37 +2373,5 @@ mod tests {
         let sol = instances_to_solution(&prep, &insts);
         let rep = verify_solution(&prob, &sol);
         assert!(rep.valid && rep.utilization > 0.80, "util={:.3} errs={:?}", rep.utilization, rep.errors);
-    }
-
-    #[test]
-    fn supercolumn_and_excavated_frontier_pack_tall_mixed_set() {
-        // Tall 525 mm (> W/3) + two 478 mm panels merge into 1483/1500 mm 3-tier SuperColumn (`mode == 3`),
-        // and frontier excavation completes +1 extra set from a modulo-trapped layout.
-        let json = r#"{
-            "L": 3600, "W": 1500,
-            "pieces": [
-                {"id": "TALL", "quantity": 2, "vertices": [[0,0],[525,0],[525,180],[0,180]]},
-                {"id": "SHORT", "quantity": 4, "vertices": [[0,0],[478,0],[478,180],[0,180]]},
-                {"id": "TAB", "quantity": 2, "vertices": [[0,0],[45,0],[45,28],[0,28]]}
-            ]
-        }"#;
-        let prob = read_problem_str(json).unwrap();
-        let prep = PreparedProblem::new(prob.clone());
-        let dl = Instant::now() + Duration::from_secs(4);
-        let cells = compute_all_lattice_cells(&prep, dl);
-        let demand = [4usize, 8, 4];
-        let bricks3 = decompose_demand_into_bricks(&prep, &cells, &demand, 3, 1.001);
-        assert!(
-            bricks3.iter().any(|b| b.orients.iter().any(|o| o.h >= 1380.0)),
-            "mode 3 must merge 525 + 478 + 478 tiers into full-height >=1380 mm SuperColumn"
-        );
-        let seeds = solve_extended_jostle_seeds(&prep, &cells, 6, 3600.0, dl);
-        let (_, base6) = seeds.into_iter().next().expect("must pack 6 sets");
-        let (mx7, lay7) = build_excavated_frontier_seed(&prep, &cells, &base6, 3600.0, 1.001, dl)
-            .expect("excavated frontier must synthesize 7-set layout");
-        assert!(mx7 <= 3600.0, "expected 7 sets inside 3600 mm, got {mx7:.1}");
-        let sol7 = instances_to_solution(&prep, &lay7);
-        let rep7 = verify_solution(&prob, &sol7);
-        assert!(rep7.valid && rep7.n == 7, "errs={:?}", rep7.errors);
     }
 }

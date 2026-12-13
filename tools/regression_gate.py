@@ -31,6 +31,12 @@ def main() -> int:
     ap.add_argument("--csv-glob", required=True)
     ap.add_argument("--baseline", type=Path, default=Path("tools/oracle_baseline.csv"))
     ap.add_argument("--ref", default="v9_n", help="baseline column to compare against (v7_n, v9_n, v10_n, oracle_n)")
+    ap.add_argument(
+        "--ref-csv",
+        type=Path,
+        default=None,
+        help="optional CSV (file + --ref column) with same-runner reference values; tests missing from it are skipped",
+    )
     ap.add_argument("--strict-strata", default="", help="comma list of strata whose net delta must be >= 0")
     ap.add_argument("--require-total-nonneg", action="store_true")
     ap.add_argument("--markdown", type=Path, default=None, help="optional markdown output path")
@@ -40,6 +46,10 @@ def main() -> int:
     with args.baseline.open(newline="", encoding="utf-8") as fp:
         for r in csv.DictReader(fp):
             base[r["file"]] = r
+    ref_vals = None
+    if args.ref_csv:
+        with args.ref_csv.open(newline="", encoding="utf-8") as fp:
+            ref_vals = {r["file"]: r[args.ref] for r in csv.DictReader(fp) if r.get(args.ref)}
     res = load_results(args.csv_glob)
     if not res:
         print(f"no result rows matched {args.csv_glob}", file=sys.stderr)
@@ -53,10 +63,15 @@ def main() -> int:
         if fn not in base:
             continue
         b = base[fn]
+        if ref_vals is not None and fn not in ref_vals:
+            continue
         if r.get("valid") not in ("True", "true", "1"):
             invalid.append(fn)
         cur = int(r["n"]) if r.get("valid") in ("True", "true", "1") else 0
-        ref = int(b[args.ref])
+        raw = ref_vals.get(fn) if ref_vals is not None else b.get(args.ref)
+        if not raw:
+            continue
+        ref = int(raw)
         d = cur - ref
         for bucket in (stats[b["strat"]], total):
             bucket["tests"] += 1

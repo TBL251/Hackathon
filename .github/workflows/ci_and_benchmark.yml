@@ -259,12 +259,15 @@ jobs:
             --hard-time-cap 120.0
           cat "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
-          # V11 per-stratum non-regression gate vs v7v9 (V9 full) and vs Oracle max(V7, v7v9, V10)
+          # V11 per-stratum non-regression gate. STRICT: vs V9 (64be715) measured on these same 4-vCPU runners
+          # (tools/ci_reference_strat120.csv, run 49141407088). The audit's v9_n came from faster hardware, so the
+          # v9_n / oracle_n / V11.0 tables below are informational only.
           set +e
           python3 tools/regression_gate.py \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
             --baseline tools/oracle_baseline.csv \
-            --ref v9_n \
+            --ref-csv tools/ci_reference_strat120.csv \
+            --ref v9ci_n \
             --strict-strata pcs650,dense85 \
             --require-total-nonneg \
             --markdown "$MERGED/gate_v9.md"
@@ -272,10 +275,21 @@ jobs:
           python3 tools/regression_gate.py \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
             --baseline tools/oracle_baseline.csv \
+            --ref-csv tools/ci_reference_strat120.csv \
+            --ref v11_0ci_n \
+            --markdown "$MERGED/gate_v110.md"
+          python3 tools/regression_gate.py \
+            --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
+            --baseline tools/oracle_baseline.csv \
+            --ref v9_n \
+            --markdown "$MERGED/gate_v9audit.md"
+          python3 tools/regression_gate.py \
+            --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
+            --baseline tools/oracle_baseline.csv \
             --ref oracle_n \
             --markdown "$MERGED/gate_oracle.md"
           set -e
-          cat "$MERGED/gate_v9.md" "$MERGED/gate_oracle.md" >> "$GITHUB_STEP_SUMMARY" || true
+          cat "$MERGED/gate_v9.md" "$MERGED/gate_v110.md" "$MERGED/gate_v9audit.md" "$MERGED/gate_oracle.md" >> "$GITHUB_STEP_SUMMARY" || true
           echo "GATE_RC=$GATE_RC" >> "$GITHUB_ENV"
 
           cd /tmp

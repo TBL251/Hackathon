@@ -946,6 +946,9 @@ pub fn run_stage2_portfolio(
     // V11 level restarts: `epoch` counts restarts of the same `n_target`; seeds of epoch 0 are cached.
     let mut epoch: u64 = 0;
     let mut cached_seeds: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
+    // V11.1 ladder order of lattice variants (tightest first); starts from the variants that most often pack
+    // tightest at high `n` and is re-ranked by measured `used_max_x` after every level.
+    let mut lead_rank: Vec<usize> = vec![0, 4, 17, 1, 6, 15, 23, 24, 3, 7, 16, 18];
     let trace = std::env::var_os("FABRIC_NEST_TRACE").is_some();
     let has_lattice = lattice_cells.iter().any(|c| !c.is_empty());
 
@@ -1022,8 +1025,66 @@ pub fn run_stage2_portfolio(
         {
             let sheet_l = prep.problem.length;
             let ext_cap = sheet_l * 1.20;
-            let rem_lvl = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
             let n_thr = rayon::current_num_threads().max(1);
+            let first_ext = crate::solver::lattice::FIRST_EXT_VARIANT;
+            let num_vars = crate::solver::lattice::NUM_LATTICE_VARIANTS;
+            // `fit_found` lets the remaining variants of a batch stop as soon as one of them fits `L`.
+            let fit_found = std::sync::atomic::AtomicBool::new(false);
+            let lat_seed_pack = |vars: Vec<usize>, dl: Instant| -> Vec<(usize, f64, Vec<PlacedInstance>)> {
+                vars.into_par_iter()
+                    .filter_map(|v| {
+                        let insts = crate::solver::lattice::pack_lattice_for_n(
+                            prep,
+                            lattice_cells,
+                            n_target,
+                            ext_cap,
+                            v,
+                            Some(&fit_found),
+                            dl,
+                        )?;
+                        let mx = used_length(&insts);
+                        if mx <= sheet_l {
+                            fit_found.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Some((v, mx, insts))
+                    })
+                    .collect()
+            };
+            let mut cands: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
+            let mut ranked: Vec<(f64, usize)> = Vec::new();
+            // V11.1 variant ladder: the lattice variants that packed tightest at the previous level run FIRST on a
+            // budget long enough to finish (one large-`n` variant needs ~5-15 s while the V9 seed budget is <= 5.4 s
+            // for all 22). A variant that fits `L` wins the level outright; otherwise it is ranked and kept as a seed.
+            let mut lead: Vec<usize> = Vec::new();
+            if has_lattice {
+                let k = n_thr.clamp(2, 6);
+                lead = lead_rank
+                    .iter()
+                    .copied()
+                    .filter(|&v| v < num_vars && (v < first_ext || lattice_cells.has_extended()))
+                    .take(k)
+                    .collect();
+                let rem0 = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
+                let lead_dl = (Instant::now() + Duration::from_secs_f64((rem0 * 0.22).clamp(0.2, 20.0)))
+                    .min(deadline);
+                let t_lead = Instant::now();
+                for (v, mx, insts) in lat_seed_pack(lead.clone(), lead_dl) {
+                    ranked.push((mx, v));
+                    cands.push((mx, insts));
+                }
+                if trace {
+                    eprintln!(
+                        "[trace] ladder n={} lead={:?} done={} best={:.1} in {:.2}s",
+                        n_target,
+                        lead,
+                        ranked.len(),
+                        ranked.iter().map(|r| r.0).fold(f64::INFINITY, f64::min),
+                        t_lead.elapsed().as_secs_f64()
+                    );
+                }
+            }
+            let lead_won = cands.iter().any(|(mx, _)| *mx <= sheet_l);
+            let rem_lvl = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
             let t_scale = (8.0 / (n_thr as f64)).clamp(0.70, 2.20);
             let seed_budget = Duration::from_secs_f64((rem_lvl * 0.11 * t_scale).clamp(0.55, 5.40));
             let seed_deadline = (Instant::now() + seed_budget).min(deadline);
@@ -1037,29 +1098,13 @@ pub fn run_stage2_portfolio(
             // V11 seed order: (1) V9 classic lattice variants on the V9 deadline, (2) V9 jostle seeds on the
             // full V9 seed deadline, then (3) V10 extended lattice variants and (4) excavated-frontier seed on an
             // EXTRA budget (small instances only), so V10 additions never starve the V9 seeds again.
-            let lat_seed_pack = |vars: std::ops::Range<usize>, dl: Instant| -> Vec<(f64, Vec<PlacedInstance>)> {
-                vars.into_par_iter()
-                    .filter_map(|v| {
-                        let insts = crate::solver::lattice::pack_lattice_for_n(
-                            prep,
-                            lattice_cells,
-                            n_target,
-                            ext_cap,
-                            v,
-                            None,
-                            dl,
-                        )?;
-                        let mx = used_length(&insts);
-                        Some((mx, insts))
-                    })
-                    .collect()
-            };
-            let first_ext = crate::solver::lattice::FIRST_EXT_VARIANT;
-            let mut cands: Vec<(f64, Vec<PlacedInstance>)> = if has_lattice {
-                lat_seed_pack(0..first_ext, lat_seed_dl)
-            } else {
-                Vec::new()
-            };
+            if has_lattice && !lead_won {
+                let rest: Vec<usize> = (0..first_ext).filter(|v| !lead.contains(v)).collect();
+                for (v, mx, insts) in lat_seed_pack(rest, lat_seed_dl) {
+                    ranked.push((mx, v));
+                    cands.push((mx, insts));
+                }
+            }
             let mut already_won_lat = cands.iter().any(|(mx, _)| *mx <= sheet_l);
             if use_jostle_seeds
                 && !already_won_lat
@@ -1085,10 +1130,12 @@ pub fn run_stage2_portfolio(
                             extra_dl.saturating_duration_since(Instant::now()).as_secs_f64() * 0.55,
                         ))
                     .min(extra_dl);
-                    let ext_cands =
-                        lat_seed_pack(first_ext..crate::solver::lattice::NUM_LATTICE_VARIANTS, ext_dl);
-                    already_won_lat |= ext_cands.iter().any(|(mx, _)| *mx <= sheet_l);
-                    cands.extend(ext_cands);
+                    let ext_rest: Vec<usize> = (first_ext..num_vars).filter(|v| !lead.contains(v)).collect();
+                    for (v, mx, insts) in lat_seed_pack(ext_rest, ext_dl) {
+                        already_won_lat |= mx <= sheet_l;
+                        ranked.push((mx, v));
+                        cands.push((mx, insts));
+                    }
                 }
                 if !already_won_lat
                     && !best_instances.is_empty()
@@ -1105,6 +1152,16 @@ pub fn run_stage2_portfolio(
                         cands.push(exc_seed);
                     }
                 }
+            }
+            if !ranked.is_empty() {
+                ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut next: Vec<usize> = ranked.iter().map(|r| r.1).collect();
+                for &v in lead_rank.iter() {
+                    if !next.contains(&v) {
+                        next.push(v);
+                    }
+                }
+                lead_rank = next;
             }
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut tried_repair = false;

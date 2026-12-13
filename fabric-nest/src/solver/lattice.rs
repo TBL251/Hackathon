@@ -6137,6 +6137,42 @@ mod v11_classic_golden {
         assert!(mismatches.is_empty(), "classic path diverged from V9:\n{}", mismatches.join("\n"));
     }
 
+    /// Diagnostic: `PROBE_SETS=set_000247:31:35,...` prints `used_max_x` of every variant for each `n` in range
+    /// (`PROBE_MAXLEN` overrides the 7200 mm strip, `PROBE_VTIME=1` prints per-variant times).
+    #[test]
+    #[ignore = "diagnostic only"]
+    fn probe_variant_ladder() {
+        use rayon::prelude::*;
+        let spec = std::env::var("PROBE_SETS").unwrap_or_default();
+        let max_len: f64 = std::env::var("PROBE_MAXLEN").ok().and_then(|s| s.parse().ok()).unwrap_or(7200.0);
+        for item in spec.split(',').filter(|s| !s.is_empty()) {
+            let parts: Vec<&str> = item.split(':').collect();
+            let (name, lo, hi) = (parts[0], parts[1].parse::<usize>().unwrap(), parts[2].parse::<usize>().unwrap());
+            let prob = crate::io::read_problem(std::path::Path::new(&format!("../train/{name}.json"))).unwrap();
+            let prep = PreparedProblem::new_with_deadline(prob, Instant::now() + Duration::from_secs(60));
+            let cells = compute_all_lattice_cells(&prep, Instant::now() + Duration::from_secs(120));
+            for n in lo..=hi {
+                let t1 = Instant::now();
+                let res: Vec<(usize, f64)> = (0..NUM_LATTICE_VARIANTS)
+                    .into_par_iter()
+                    .map(|v| {
+                        let tv = Instant::now();
+                        let got = pack_lattice_for_n(&prep, &cells, n, max_len, v, None, Instant::now() + Duration::from_secs(60))
+                            .map(|x| layout_used_max_x(&x))
+                            .unwrap_or(-1.0);
+                        if std::env::var_os("PROBE_VTIME").is_some() {
+                            eprintln!("    {name} n={n} v{v}: {got:.1} in {:.2}s", tv.elapsed().as_secs_f64());
+                        }
+                        (v, got)
+                    })
+                    .collect();
+                let best = res.iter().filter(|r| r.1 > 0.0).min_by(|a, b| a.1.total_cmp(&b.1));
+                let fits: Vec<usize> = res.iter().filter(|r| r.1 > 0.0 && r.1 <= prep.problem.length).map(|r| r.0).collect();
+                eprintln!("{name} n={n} best={best:?} fits={fits:?} ({:.1}s)", t1.elapsed().as_secs_f64());
+            }
+        }
+    }
+
     #[test]
     fn elastic_cotile_never_mutates_classic_cells() {
         let path = std::path::PathBuf::from("../train/set_000114.json");

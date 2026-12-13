@@ -1368,11 +1368,12 @@ pub fn discover_peer_panel_pair(
             );
 
             // 1) Vertical docking (`dy` slide across X-alignment offsets + X snug)
+            // Wide `±0.58` range ensures off-center crotch spikes (`35%..55%` width) step past each other into valleys!
             let max_dy = 0.5 * (ha + hb) + safe_gap + 2.0;
             let v_fracs: &[f64] = if heavy {
-                &[-0.22, 0.0, 0.22]
+                &[-0.48, -0.24, 0.0, 0.24, 0.48]
             } else {
-                &[-0.32, -0.16, -0.06, 0.0, 0.06, 0.16, 0.32]
+                &[-0.58, -0.44, -0.30, -0.16, -0.06, 0.0, 0.06, 0.16, 0.30, 0.44, 0.58]
             };
             let span_x = wa.max(wb);
             for &fx in v_fracs {
@@ -1464,9 +1465,9 @@ pub fn discover_peer_panel_pair(
             // 2) Horizontal docking (`dx` slide across Y-alignment offsets + Y snug)
             let max_dx = 0.5 * (wa + wb) + safe_gap + 2.0;
             let h_fracs: &[f64] = if heavy {
-                &[-0.18, 0.0, 0.18]
+                &[-0.44, -0.22, 0.0, 0.22, 0.44]
             } else {
-                &[-0.28, -0.14, 0.0, 0.14, 0.28]
+                &[-0.55, -0.38, -0.20, 0.0, 0.20, 0.38, 0.55]
             };
             let span_y = ha.max(hb);
             for &fy in h_fracs {

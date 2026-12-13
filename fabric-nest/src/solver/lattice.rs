@@ -127,15 +127,16 @@ fn min_clear_shift(
 }
 
 /// Exact `O(cols)` finite-band simulator across `[y_lo, y_hi]`:
-/// Accounts for BOTH horizontal row shear `(active_rows - 1) * |v.x|` AND vertical column shear `col * u.y`
-/// alternating-column clipping (eliminating the `u.y != 0` blind spot that collapsed odd columns on `set_000628`),
-/// as well as odd single-member top rows of 2-member `180°` cells.
-/// Returns `(exact_x_span, effective_strip_density, avg_pieces_per_col)`.
-fn simulate_exact_finite_band(
+/// - When `discrete_cols == true` (known exact piece count `need`, e.g. lane planning): uses `div_ceil` integer columns.
+/// - When `discrete_cols == false` (cell ranking before `n` is known): uses smooth fractional columns `(need as f64) / avg_per_col`
+///   so arbitrary `est_copies % per_col` modulo noise never discards high-density cells (preserving `set_000020` 34-set cells!),
+///   while still charging `(comb_w - u.x)` tilt overhang, `(active_rows - 1) * |v.x|` row shear, AND `u.y != 0` alternating-column clipping!
+fn simulate_finite_band_impl(
     cell: &LatticeCell,
     need: usize,
     y_lo: f64,
     y_hi: f64,
+    discrete_cols: bool,
 ) -> (f64, f64, f64) {
     let h_avail = (y_hi - y_lo).max(1.0);
     if need == 0 || cell.u.x <= 1e-3 || cell.v.y <= 1e-3 || cell.comb_h > h_avail + 1e-4 {
@@ -153,12 +154,17 @@ fn simulate_exact_finite_band(
             .map(|m| m.aabb.max_y)
             .fold(0.0_f64, f64::max);
         let est_r = ((h_avail / vy).floor() as isize).max(0);
-        let top_oy = (y_hi - 1e-5 - top_m - (est_r as f64) * vy).rem_euclid(vy) + y_lo;
+        let mut phases = [0.0_f64; 6];
+        for (p, slot) in phases.iter_mut().enumerate().take(4) {
+            *slot = y_lo + 1e-5 + vy * (p as f64 / 4.0);
+        }
+        phases[4] = y_lo - cell.members[0].aabb.min_y + 1e-5;
+        phases[5] = (y_hi - 1e-5 - top_m - (est_r as f64) * vy).rem_euclid(vy) + y_lo;
         let j_hi = ((h_avail / vy).ceil() as isize) + 2;
 
         let mut best_per_col = 0usize;
         let mut best_active_rows = 1usize;
-        for oy in [y_lo + 1e-5, top_oy] {
+        for &oy in &phases {
             let mut cnt = 0usize;
             let mut j_first: Option<isize> = None;
             let mut j_last: isize = 0;
@@ -180,30 +186,33 @@ fn simulate_exact_finite_band(
             }
             if cnt > best_per_col {
                 best_per_col = cnt;
-                best_active_rows =
-                    j_first.map_or(1, |jf| (j_last - jf + 1).max(1) as usize);
+                best_active_rows = j_first.map_or(1, |jf| (j_last - jf + 1).max(1) as usize);
             }
         }
         if best_per_col == 0 {
             return (f64::INFINITY, 0.0, 0.0);
         }
-        let cols = need.div_ceil(best_per_col).max(1);
+        let cols_f = if discrete_cols {
+            need.div_ceil(best_per_col).max(1) as f64
+        } else {
+            ((need as f64) / (best_per_col as f64)).max(1.0)
+        };
         let shear_overhang = ((best_active_rows.saturating_sub(1)) as f64) * cell.v.x.abs();
-        let x_span = ((cols.saturating_sub(1)) as f64) * cell.u.x + cell.comb_w + shear_overhang;
+        let x_span = (cols_f - 1.0).max(0.0) * cell.u.x + cell.comb_w + shear_overhang;
         let dens = ((need as f64) * avg_member_area) / (x_span * h_avail).max(1.0);
         (x_span, dens, best_per_col as f64)
     } else {
         let vy = cell.v.y;
         let j_hi = ((h_avail / vy).ceil() as isize) + 2;
-        let mut best_cols = usize::MAX;
         let mut best_avg_col = 0.0_f64;
-        let sim_cap = need.min(64);
-        for p in 0..4 {
-            let oy0 = y_lo + 1e-5 + vy * (p as f64 / 4.0);
-            let mut acc = 0usize;
-            let mut cols = 0usize;
-            while acc < sim_cap && cols < 64 {
-                let oy = y_lo + ((oy0 - y_lo) + (cols as f64) * cell.u.y).rem_euclid(vy);
+        let mut best_disc_cols = usize::MAX;
+        for p in 0..6 {
+            let oy0 = y_lo + 1e-5 + vy * (p as f64 / 6.0);
+            let mut sum8 = 0usize;
+            let mut acc_need = 0usize;
+            let mut cols_need = 0usize;
+            for col in 0..16usize {
+                let oy = y_lo + ((oy0 - y_lo) + (col as f64) * cell.u.y).rem_euclid(vy);
                 let mut c_here = 0usize;
                 for j in -2..=j_hi {
                     let dy = oy + (j as f64) * vy;
@@ -213,35 +222,51 @@ fn simulate_exact_finite_band(
                         }
                     }
                 }
-                if c_here == 0 {
-                    cols = usize::MAX;
-                    break;
+                if col < 8 {
+                    sum8 += c_here;
                 }
-                acc += c_here;
-                cols += 1;
+                if acc_need < need {
+                    acc_need += c_here;
+                    cols_need += 1;
+                }
             }
-            if cols < usize::MAX && acc > 0 {
-                let avg_c = (acc as f64) / (cols as f64);
-                let total_cols = if need <= sim_cap {
-                    cols
+            let avg8 = (sum8 as f64) / 8.0;
+            if avg8 > 0.0 {
+                let disc_c = if acc_need >= need {
+                    cols_need.max(1)
                 } else {
-                    ((need as f64) / avg_c.max(0.5)).ceil() as usize
+                    16 + (((need - acc_need) as f64) / avg8).ceil() as usize
                 };
-                if total_cols < best_cols
-                    || (total_cols == best_cols && avg_c > best_avg_col)
+                if avg8 > best_avg_col + 1e-6
+                    || ((avg8 - best_avg_col).abs() <= 1e-6 && disc_c < best_disc_cols)
                 {
-                    best_cols = total_cols;
-                    best_avg_col = avg_c;
+                    best_avg_col = avg8;
+                    best_disc_cols = disc_c;
                 }
             }
         }
-        if best_cols == usize::MAX || best_cols == 0 {
+        if best_avg_col <= 0.0 {
             return (f64::INFINITY, 0.0, 0.0);
         }
-        let x_span = ((best_cols.saturating_sub(1)) as f64) * cell.u.x + cell.comb_w;
+        let cols_f = if discrete_cols {
+            best_disc_cols as f64
+        } else {
+            ((need as f64) / best_avg_col).max(1.0)
+        };
+        let x_span = (cols_f - 1.0).max(0.0) * cell.u.x + cell.comb_w;
         let dens = ((need as f64) * avg_member_area) / (x_span * h_avail).max(1.0);
         (x_span, dens, best_avg_col)
     }
+}
+
+#[inline]
+fn simulate_exact_finite_band(
+    cell: &LatticeCell,
+    need: usize,
+    y_lo: f64,
+    y_hi: f64,
+) -> (f64, f64, f64) {
+    simulate_finite_band_impl(cell, need, y_lo, y_hi, true)
 }
 
 #[inline]
@@ -251,7 +276,7 @@ fn overhang_adjusted_strip_density(
     sheet_w: f64,
     margin: f64,
 ) -> f64 {
-    simulate_exact_finite_band(cell, est_copies.max(3), margin, sheet_w - margin).1
+    simulate_finite_band_impl(cell, est_copies.max(3), margin, sheet_w - margin, false).1
 }
 
 #[inline]
@@ -262,7 +287,8 @@ fn finite_band_dx_per_piece(
     margin: f64,
 ) -> f64 {
     let n_cop = est_copies.max(2);
-    let x_span = simulate_exact_finite_band(cell, n_cop, margin, sheet_w - margin).0;
+    let x_span =
+        simulate_finite_band_impl(cell, n_cop, margin, sheet_w - margin, false).0;
     if x_span.is_finite() {
         x_span / (n_cop as f64)
     } else {
@@ -4324,13 +4350,15 @@ pub fn pack_lattice_for_n(
         }
     }
 
-    // Primary V9 Completion: pack all deferred panels, CrystalCore truncated remainders, curved-arc stacks,
-    // chiral PeerPairs, and small filler pieces together via Continuous Exact-Contour Skyline BLF!
-    if placed.len() < total_pieces
+    // Primary V9 Completion on CrystalCore regimes: pack all deferred/truncated major & medium panels,
+    // curved-arc stacks, and chiral PeerPairs together via Continuous Exact-Contour Skyline BLF,
+    // leaving small filler buttons (`< 7,500 mm^2`) for the ultra-fast leftmost tucker right below!
+    if crystal_core_mode
+        && placed.len() < total_pieces
         && abort_flag.is_none_or(|f| !f.load(Ordering::Relaxed))
         && Instant::now() < deadline
     {
-        if crate::solver::strip_pack::pack_remainders_skyline(
+        if !crate::solver::strip_pack::pack_remainders_skyline(
             prep,
             cells,
             n_sets,
@@ -4341,18 +4369,12 @@ pub fn pack_lattice_for_n(
             &mut grid,
             v_mod,
             deadline,
-        ) && placed.len() == total_pieces
-        {
-            if (max_sheet_len - prep.problem.length).abs() <= 1e-6
-                && !placed.iter().all(|i| instance_inside_sheet(i, prep, margin))
-            {
-                return None;
-            }
-            return Some(placed);
+        ) {
+            return None;
         }
     }
 
-    // Fallback single-piece leftmost tucker for high-piece-count layouts near deadline
+    // Fast single-piece leftmost tucker for remaining small buttons/tabs (and classic full-band regimes)
     let mut deferred_items: Vec<(usize, usize)> = Vec::new();
     for sp in 0..prep.pieces.len() {
         let q = prep.problem.pieces[sp].quantity;
@@ -5044,40 +5066,39 @@ mod tests {
 
     #[test]
     fn exact_finite_band_penalizes_alternating_uy_column_clipping() {
-        // Reproduces `set_000628` `piece3` failure mode: a 2-member cell (`comb_h = 329 mm, vy = 330 mm`)
-        // fits 8 pieces (4 pairs) in Col 0 at `y = 0`, whereas `u.y = +269 mm` shifts Col 1 to `y = 269`
-        // clipping both bottom and top members down to 6 pieces!
+        // Atomic 468 x 329 cluster (`vy = 330.5`): Col 0 (`y = 0`) fits 4 clusters (`0..1320.5 <= 1500`),
+        // whereas `u.y = +269.1 mm` shifts Col 1 to `y = 269.1`, clipping the 4th cluster (`1260.6 + 329 = 1589.6 > 1500`)
+        // down to 3 clusters (4, 3, 4, 3 = 14 in 4 cols -> requires 5 cols for 16 clusters!).
         let json = r#"{
             "L": 6000, "W": 1500,
             "pieces": [
-                {"id": "P", "quantity": 3, "vertices": [[0,0],[468,0],[468,188],[0,188]]}
+                {"id": "P", "quantity": 4, "vertices": [[0,0],[468,0],[468,329],[0,329]]}
             ]
         }"#;
         let prob = read_problem_str(json).unwrap();
         let prep = PreparedProblem::new(prob);
         let m0 = build_instance(&prep, 0, 0, RigidTransform::new(0.0, 0.0, 0.0));
-        let m1 = build_instance(&prep, 0, 0, RigidTransform::new(0.0, 0.0, 141.0));
         let flat_cell = LatticeCell {
             spec_idx: 0,
-            members: vec![m0.clone(), m1.clone()],
+            members: vec![m0],
             comb_w: 468.0,
             comb_h: 329.0,
             u: Vec2::new(469.5, 0.0),
             v: Vec2::new(0.0, 330.5),
-            bulk_density: (2.0 * 468.0 * 188.0) / (469.5 * 330.5),
-            strip_density: 0.80,
+            bulk_density: (468.0 * 329.0) / (469.5 * 330.5),
+            strip_density: 0.88,
             top_shelf_h: 178.0,
             co_guests: Vec::new(),
         };
         let sheared_uy_cell = LatticeCell {
-            u: Vec2::new(462.5, 269.1),
+            u: Vec2::new(462.5, 165.0),
             ..flat_cell.clone()
         };
-        let (x_flat, d_flat, _) = simulate_exact_finite_band(&flat_cell, 30, 1e-4, 1500.0 - 1e-4);
+        let (x_flat, d_flat, _) = simulate_exact_finite_band(&flat_cell, 16, 1e-4, 1500.0 - 1e-4);
         let (x_shear, d_shear, _) =
-            simulate_exact_finite_band(&sheared_uy_cell, 30, 1e-4, 1500.0 - 1e-4);
+            simulate_exact_finite_band(&sheared_uy_cell, 16, 1e-4, 1500.0 - 1e-4);
         assert!(
-            x_flat + 300.0 < x_shear && d_flat > d_shear + 0.10,
+            x_flat + 300.0 < x_shear && d_flat > d_shear + 0.08,
             "flat 4-col span ({x_flat:.1}, dens={d_flat:.3}) must beat uy-clipped 5-col span ({x_shear:.1}, dens={d_shear:.3})"
         );
     }

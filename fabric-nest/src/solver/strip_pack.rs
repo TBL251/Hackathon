@@ -339,11 +339,25 @@ pub(crate) fn build_arc_stack_brick(
 
     let mut orients = Vec::with_capacity(6);
     if continuous {
-        // Find minimum-area bounding box rotation of the entire `count`-arc spoon stack
+        // Find minimum-area bounding box rotation of the entire `count`-arc spoon stack (10-deg coarse + 1.25-deg fine)
         let mut best_ang = 0.0_f64;
         let mut best_area = f64::INFINITY;
         for step in 0..18 {
             let ang = PI * (step as f64 / 18.0);
+            if let Some(o) = rotate_cluster_orient(prep, &stack, ang, sheet_w * 4.0, margin) {
+                let area = o.w * o.h;
+                if area < best_area {
+                    best_area = area;
+                    best_ang = ang;
+                }
+            }
+        }
+        let coarse_best = best_ang;
+        for fine in -4..=4isize {
+            if fine == 0 {
+                continue;
+            }
+            let ang = (coarse_best + (fine as f64) * 1.25_f64.to_radians()).rem_euclid(PI);
             if let Some(o) = rotate_cluster_orient(prep, &stack, ang, sheet_w * 4.0, margin) {
                 let area = o.w * o.h;
                 if area < best_area {
@@ -1259,9 +1273,13 @@ pub fn pack_remainders_skyline(
     let mut demand = vec![0usize; prep.pieces.len()];
     let mut total_rem = 0usize;
     for s in 0..prep.pieces.len() {
-        let full = n_sets * prep.problem.pieces[s].quantity;
-        demand[s] = full.saturating_sub(placed_by_spec[s]);
-        total_rem += demand[s];
+        let is_panel_or_arc =
+            prep.pieces[s].area >= 7_500.0 || detect_curved_arc_chord(prep, s).is_some();
+        if is_panel_or_arc {
+            let full = n_sets * prep.problem.pieces[s].quantity;
+            demand[s] = full.saturating_sub(placed_by_spec[s]);
+            total_rem += demand[s];
+        }
     }
     if total_rem == 0 {
         return true;
@@ -1282,12 +1300,13 @@ pub fn pack_remainders_skyline(
 
     let base_len = placed.len();
     let total_cap = base_len + total_rem + 16;
-    let modes = [variant_hint % 2, (variant_hint + 1) % 2, 2];
+    let max_tries = if total_rem > 36 { 1usize } else { 2usize };
+    let modes = [variant_hint % 2, (variant_hint + 1) % 2];
     let mut best_attempt: Option<(f64, Vec<PlacedInstance>)> = None;
     let mut cands = Vec::with_capacity(64);
     let mut ys_buf = Vec::with_capacity(28);
 
-    for (try_idx, &decomp_mode) in modes.iter().enumerate() {
+    for (try_idx, &decomp_mode) in modes.iter().take(max_tries).enumerate() {
         if try_idx > 0 && Instant::now() >= deadline {
             break;
         }

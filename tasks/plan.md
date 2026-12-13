@@ -125,12 +125,12 @@ flowchart TD
   2. Triển khai V7: tách `Stage 1C` không tranh chấp trước `Stage 1A`, ưu tiên ô không trượt ngang, khóa góc bậc hàng, giữ ô trực giao 90° trong top-8, tách 2 làn ngang theo mật độ diện tích đặc 2D, trượt khít theo hàng, xoay 90° đuôi băng với 20 biến thể và chạy `Compress` chia thời gian trên runner 4–5 vCPU.
   3. Thiết lập GitHub Actions CI + ma trận 20 shard song song ([ci_and_benchmark.yml](file:///e:/Hackathon/.github/workflows/ci_and_benchmark.yml)) chạy trọn 1.000 test ở mốc 105 giây trong ~1 giờ 11 phút (0% CPU máy cá nhân): đạt `1.000/1.000` hợp lệ, `18.638` bộ (`+711` bộ so với V6), trung bình `80,10%`, đỉnh `89,47%`, giảm `262,53 m²` vải thừa.
   4. Phân rã 19,90% vải thừa còn lại của V7 trên toàn bộ 1.000 test và 22 ảnh layout để chốt 5 đầu việc trọng tâm cho V8.
-- Giai đoạn 9 (Task 28, kế hoạch V8 hướng mốc 83% đến 85,5% trung bình trên 1.000 test):
-  1. Chèn mảnh nhỏ đồng bộ vào eo lõm hình bầu dục ngay bên trong ô mạng cơ sở (co-tiling đa loại, đánh thẳng vào phần 11,52% khe khí giữa hàng).
-  2. Chế độ đóng siêu khối hỗn hợp cho nhóm `n <= 9, >= 12` loại (`97` test đang ở `75,54%`, chiếm trọn 8 test dưới 70%).
-  3. Bộ xếp 1 bộ hỗn hợp vào khung chữ nhật đuôi phải trống cho 44 test dư `>= 1,0x` bộ (`217` test dư `>= 0,7x` bộ).
-  4. Ràng buộc khớp độ dốc giữa hai băng kề nhau kết hợp hành lang nóc liên tục xuyên nhiều băng cho mảnh dải hẹp.
-  5. Giữ song song một nhánh ứng viên thuần trực giao (`0°/90°`, không nghiêng) để loại bỏ hoàn toàn 19 ca thụt lùi so với V6.
+- Giai đoạn 9 (Task 28, hoàn tất triển khai và kiểm chứng cục bộ V8):
+  1. Chèn mảnh khách không tăng chu kỳ (`CoTileSlot`) trực tiếp vào hốc bầu dục `3x3` của ô mạng chủ và tự trừ số lượng khỏi băng riêng.
+  2. Bổ sung siêu băng ngang 2 và 3 làn (`find_finite_multi_lane_superband`), 6 hạt giống xếp ba lô cột hỗn hợp (`solve_extended_knapsack_seeds`) và mở khóa `WorkerKind::PeriodicBlock` (`k = 2`) cho nhóm ít bộ, nhiều loại (`n <= 9`, `>= 10` loại).
+  3. Bổ sung bộ xếp thêm bộ hoàn chỉnh vào đuôi phải và hốc nội bộ (`try_append_sets_into_tail_and_cavities`) dùng cả góc 90°/270° và cặp `180°` từ `LatticeCell`, chạy ở Stage 1D và tái chạy khi `Compress` nén ngắn chiều dài.
+  4. Chấm điểm khớp biên 16 lát dọc (`score_candidate_band_profile`) và hành lang nóc liên tục đặt trước (`reserve_roof_corridor`) cho mọi mảnh dải hẹp.
+  5. Bảo lưu 4 khe ô trực giao biên phẳng (`fit_flat_zero_shear_cell`), giữ nhánh `pure_orthogonal_only`, cắt bỏ `prefer_ceiling`, `start_x0_by_spec`, thay `FromScratch` (`base_n >= 2`) bằng `TailFrontier`, đạt `44/44` unit test, `52/52` `stress_tests/` hợp lệ và `+8` bộ (`8` thắng, `0` thua, `73,53% -> 75,83%`) trên 22 bộ chẩn đoán V7.
 
 ## Rủi ro và phương án phòng ngừa
 

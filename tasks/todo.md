@@ -679,12 +679,20 @@ Xem tài liệu kiến trúc tổng thể tại [tasks/plan.md](file:///e:/Hacka
 
 ---
 
-## Giai đoạn 9: Kế hoạch V8 (Mục tiêu 83% đến 85,5% trung bình trên 1.000 test)
+## Giai đoạn 9: Triển khai và nghiệm thu V8 (Mục tiêu 83% đến 85,5% trung bình trên 1.000 test)
 
-### Task 28: Năm hạng mục đột phá V8 từ kết quả kiểm toán ảnh V7
+### Task 28: Năm hạng mục đột phá V8 và dọn bỏ thành phần phản tác dụng
 
-- [ ] Chèn mảnh nhỏ đồng bộ vào hốc bầu dục trong ô mạng cơ sở (co-tiling đa loại) cho nhóm mảnh eo thắt.
-- [ ] Chế độ đóng siêu khối hỗn hợp cho nhóm ít bộ, nhiều loại (`n <= 9`, `>= 12` loại, hiện 97 test ở mức 75,54%).
-- [ ] Xếp gói 1 bộ hỗn hợp vào khung chữ nhật đuôi phải cho nhóm dư `>= 0,7x` diện tích 1 bộ (`44` test dư `>= 1,0x`).
-- [ ] Ràng buộc khớp độ dốc giữa hai băng kề nhau kết hợp hành lang nóc liên tục cho mảnh dải hẹp.
-- [ ] Giữ song song một nhánh ứng viên thuần trực giao (`0°/90°`, không nghiêng) để khắc phục 19 ca thua V6.
+- [x] Chèn mảnh nhỏ không tăng chu kỳ (`CoTileSlot` + `attach_zero_period_co_guests` + `pour_band_co_guests`) vào hốc bầu dục trong ô mạng cơ sở `3x3` cho nhóm mảnh eo thắt, tự trừ nhu cầu mảnh khách khỏi băng riêng.
+- [x] Chế độ đóng siêu khối hỗn hợp cho nhóm ít bộ, nhiều loại (`n <= 9`, `>= 10` loại): siêu băng ngang 2 và 3 làn (`find_finite_multi_lane_superband`), 6 hạt giống xếp ba lô cột hỗn hợp (`solve_extended_knapsack_seeds`) và mở khóa `WorkerKind::PeriodicBlock` (`k = 2` bộ ghép `180°`).
+- [x] Xếp gói thêm bộ hoàn chỉnh vào đuôi phải và hốc nội bộ (`try_append_sets_into_tail_and_cavities` hỗ trợ cả mảnh đơn 4 góc trực giao lẫn cặp `180°` từ `LatticeCell`, gọi ở Stage 1D và tái kích hoạt ngay khi `Compress` thu ngắn `best_len`).
+- [x] Chấm điểm tương thích đường nối 16 lát dọc (`score_candidate_band_profile`) kết hợp hành lang nóc liên tục đặt trước (`reserve_roof_corridor` trên biến thể `12, 13, 14`) và thu hoạch tự nhiên mọi dải hẹp không phụ thuộc góc mặc định hay tỉ lệ diện tích.
+- [x] Giữ 4 khe bảo lưu cho ô trực giao biên phẳng (`fit_flat_zero_shear_cell` ngang/dọc) kèm nhánh thuần trực giao (`pure_orthogonal_only` trên biến thể `1, 3, 13`), cắt bỏ `prefer_ceiling`, xóa khóa mù `start_x0_by_spec`, gộp 20 xuống 16 biến thể trực giao hóa, thay `FromScratch` khi `base_n >= 2` bằng `TailFrontier` và xóa tệp tài liệu cũ `optimization_roadmap.md`.
+
+**Kết quả kiểm chứng cục bộ V8:**
+- [x] `44/44` unit test (`41` lib + `3` CLI, gồm 3 test V8 mới) vượt qua với `0` cảnh báo; build release offline thành công.
+- [x] `52/52` file `stress_tests/` (`--time-limit 2.5 --seed 42`) hợp lệ `100%` qua `--verify-only` (`total_n = 1.643` trên máy Windows cục bộ).
+- [x] Trên 22 bộ chẩn đoán đại diện đủ 6 nhóm lỗi của báo cáo V7 (`22/22` hợp lệ qua `--verify-only`):
+  - Ở mốc 25 giây/bộ (chưa tới 1/4 ngân sách 105 giây của V6/V7): V8 đạt `301` bộ so với `294` bộ của V7 (`+7` bộ, `7` thắng, `0` thua, hiệu suất trung bình tăng từ `73,53%` lên `75,31%`). Các bộ tăng ở 25 giây gồm `set_000274` (`24 -> 25`), `set_000223` (`8 -> 9`, `+8,52%`), `set_000751` (`8 -> 9`, `+8,68%`), `set_000890` (`18 -> 19`), `set_000239` (`33 -> 34`), `set_000921` (`10 -> 11`, `+7,48%`) và `set_000233` (`16 -> 17`, `+4,95%`).
+  - Ở mốc chuẩn thi 105 giây/bộ: `set_000791` (19 loại mảnh, nhóm dưới 70%) tăng thêm từ `6` lên `7` bộ (`69,17% -> 80,70%`, `+11,53%`), nâng tổng tập 22 bộ lên `302` bộ (`+8` bộ so với V7, `8` thắng, `0` thua, trung bình `75,83%`, `+2,30%`).
+- [ ] Bước tiếp theo: đẩy lên nhánh `develop` và kích hoạt workflow GitHub Actions 20 shard (`105s`, `seed 42`) để thu bảng đối chứng trọn 1.000 file `train/`.

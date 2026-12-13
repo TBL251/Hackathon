@@ -1877,7 +1877,7 @@ pub(crate) fn build_excavated_frontier_seed(
             let num_large = deferred_large.len();
             let mut seq = deferred_large;
             seq.extend(deferred_small);
-            let mut biases = vec![(cfg_id % 3) as u8; bricks.len()];
+            let biases = vec![(cfg_id % 3) as u8; bricks.len()];
             let x_floor_large = (cut_x - 340.0).max(1e-4);
 
             let eval_seq = |ord: &[usize],

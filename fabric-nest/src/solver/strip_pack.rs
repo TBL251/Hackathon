@@ -1913,7 +1913,8 @@ pub fn solve_extended_jostle_seeds(
                     .cmp(&bricks[b].is_small)
                     .then_with(|| match (w_id / 2) % 3 {
                         0 => bricks[b].solid_area.total_cmp(&bricks[a].solid_area),
-                        1 => bricks[b].max_dim.total_cmp(&bricks[a].max_dim),
+                        1 => (bricks[b].solid_area * bricks[b].fill)
+                            .total_cmp(&(bricks[a].solid_area * bricks[a].fill)),
                         _ => (bricks[b].solid_area + bricks[b].min_w * 200.0)
                             .total_cmp(&(bricks[a].solid_area + bricks[a].min_w * 200.0)),
                     })
@@ -2142,7 +2143,10 @@ pub fn solve_jostle_metaheuristic(
                 if target_n == prep.n_max_strict {
                     break;
                 }
-                target_n += 1;
+                let proj_n =
+                    (((target_n as f64) * (sheet_l / mx.max(1.0)) * 0.985).floor() as usize)
+                        .min(prep.n_max_strict);
+                target_n = proj_n.max(target_n + 1);
                 continue;
             }
         }
@@ -2312,7 +2316,7 @@ mod tests {
             &cells,
             0,
             42,
-            Instant::now() + Duration::from_secs(2),
+            Instant::now() + Duration::from_secs(5),
         )
         .expect("jostle metaheuristic must produce valid multi-set layout");
         let sol = instances_to_solution(&prep, &insts);

@@ -934,14 +934,18 @@ pub fn repair_near_valid_layout(
 
 pub fn run_stage2_portfolio(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     mut best_instances: Vec<PlacedInstance>,
     mut best_sol: Solution,
     mut best_n: usize,
     base_seed: u64,
+    early_stop: bool,
     deadline: Instant,
 ) -> (Solution, usize) {
     let num_workers = rayon::current_num_threads().clamp(1, 32);
+    // V11 level restarts: `epoch` counts restarts of the same `n_target`; seeds of epoch 0 are cached.
+    let mut epoch: u64 = 0;
+    let mut cached_seeds: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
     let trace = std::env::var_os("FABRIC_NEST_TRACE").is_some();
     let has_lattice = lattice_cells.iter().any(|c| !c.is_empty());
 
@@ -1004,7 +1008,15 @@ pub fn run_stage2_portfolio(
         let use_jostle_seeds = n_target <= 20
             && n_target * prep.pieces_per_set <= 760
             && (prep.pieces.len() >= 8 || n_target <= 11);
-        if (has_lattice || use_jostle_seeds)
+        if epoch > 0 {
+            // Restarted level: reuse epoch-0 seeds, rotated so a different seed leads this time
+            let mut rot = cached_seeds.clone();
+            if !rot.is_empty() {
+                let k = (epoch as usize) % rot.len();
+                rot.rotate_left(k);
+            }
+            shared.lattice_seeds = rot;
+        } else if (has_lattice || use_jostle_seeds)
             && best_n >= 2
             && Instant::now() + Duration::from_millis(450) < deadline
         {
@@ -1022,9 +1034,11 @@ pub fn run_stage2_portfolio(
             } else {
                 seed_deadline
             };
-            let mut cands: Vec<(f64, Vec<PlacedInstance>)> = if has_lattice {
-                (0..crate::solver::lattice::NUM_LATTICE_VARIANTS)
-                    .into_par_iter()
+            // V11 seed order: (1) V9 classic lattice variants on the V9 deadline, (2) V9 jostle seeds on the
+            // full V9 seed deadline, then (3) V10 extended lattice variants and (4) excavated-frontier seed on an
+            // EXTRA budget (small instances only), so V10 additions never starve the V9 seeds again.
+            let lat_seed_pack = |vars: std::ops::Range<usize>, dl: Instant| -> Vec<(f64, Vec<PlacedInstance>)> {
+                vars.into_par_iter()
                     .filter_map(|v| {
                         let insts = crate::solver::lattice::pack_lattice_for_n(
                             prep,
@@ -1033,54 +1047,64 @@ pub fn run_stage2_portfolio(
                             ext_cap,
                             v,
                             None,
-                            lat_seed_dl,
+                            dl,
                         )?;
                         let mx = used_length(&insts);
                         Some((mx, insts))
                     })
                     .collect()
+            };
+            let first_ext = crate::solver::lattice::FIRST_EXT_VARIANT;
+            let mut cands: Vec<(f64, Vec<PlacedInstance>)> = if has_lattice {
+                lat_seed_pack(0..first_ext, lat_seed_dl)
             } else {
                 Vec::new()
             };
             let mut already_won_lat = cands.iter().any(|(mx, _)| *mx <= sheet_l);
-            if !already_won_lat
-                && !best_instances.is_empty()
-                && Instant::now() + Duration::from_millis(140) < seed_deadline
-            {
-                let exc_rem = seed_deadline.saturating_duration_since(Instant::now());
-                let exc_dl = if use_jostle_seeds {
-                    (Instant::now()
-                        + Duration::from_secs_f64((exc_rem.as_secs_f64() * 0.45).max(0.18)))
-                    .min(seed_deadline)
-                } else {
-                    seed_deadline
-                };
-                if let Some(exc_seed) = crate::solver::strip_pack::build_excavated_frontier_seed(
-                    prep,
-                    lattice_cells,
-                    &best_instances,
-                    sheet_l * 1.12,
-                    STAGE2_SAFE_GAP,
-                    exc_dl,
-                ) {
-                    if exc_seed.0 <= sheet_l {
-                        already_won_lat = true;
-                    }
-                    cands.push(exc_seed);
-                }
-            }
             if use_jostle_seeds
                 && !already_won_lat
                 && Instant::now() + Duration::from_millis(120) < seed_deadline
             {
                 let js_seeds = crate::solver::strip_pack::solve_extended_jostle_seeds(
                     prep,
-                    lattice_cells,
+                    lattice_cells.for_aux(total_pieces),
                     n_target,
                     sheet_l * 1.16,
                     seed_deadline,
                 );
+                already_won_lat |= js_seeds.iter().any(|(mx, _)| *mx <= sheet_l);
                 cands.extend(js_seeds);
+            }
+            let extras_ok = total_pieces <= 650;
+            if extras_ok && !already_won_lat {
+                let extra = Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.25).max(0.15));
+                let extra_dl = (Instant::now().max(seed_deadline) + extra).min(deadline);
+                if has_lattice && lattice_cells.has_extended() {
+                    let ext_dl = (Instant::now()
+                        + Duration::from_secs_f64(
+                            extra_dl.saturating_duration_since(Instant::now()).as_secs_f64() * 0.55,
+                        ))
+                    .min(extra_dl);
+                    let ext_cands =
+                        lat_seed_pack(first_ext..crate::solver::lattice::NUM_LATTICE_VARIANTS, ext_dl);
+                    already_won_lat |= ext_cands.iter().any(|(mx, _)| *mx <= sheet_l);
+                    cands.extend(ext_cands);
+                }
+                if !already_won_lat
+                    && !best_instances.is_empty()
+                    && Instant::now() + Duration::from_millis(140) < extra_dl
+                {
+                    if let Some(exc_seed) = crate::solver::strip_pack::build_excavated_frontier_seed(
+                        prep,
+                        lattice_cells.for_aux(total_pieces),
+                        &best_instances,
+                        sheet_l * 1.12,
+                        STAGE2_SAFE_GAP,
+                        extra_dl,
+                    ) {
+                        cands.push(exc_seed);
+                    }
+                }
             }
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut tried_repair = false;
@@ -1133,6 +1157,7 @@ pub fn run_stage2_portfolio(
                         }
                     }
                 }
+                cached_seeds = kept.clone();
                 shared.lattice_seeds = kept;
             }
         }
@@ -1156,7 +1181,8 @@ pub fn run_stage2_portfolio(
                 );
                 let seed = base_seed
                     .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                    .wrapping_add((w_id as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+                    .wrapping_add((w_id as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                    ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03);
                 let mut rng = StdRng::seed_from_u64(seed);
 
                 run_single_worker(
@@ -1182,8 +1208,9 @@ pub fn run_stage2_portfolio(
                 .as_ref()
                 .map_or(-1.0, |l| used_length(l));
             eprintln!(
-                "[trace] level n={} solved={} in {:.2}s | evals/s={:.0} | prev_len={:.1} compressed_len={:.1}",
+                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | prev_len={:.1} compressed_len={:.1}",
                 n_target,
+                epoch,
                 won.is_some(),
                 secs,
                 evals / secs,
@@ -1195,6 +1222,10 @@ pub fn run_stage2_portfolio(
             best_instances = new_insts;
             best_sol = new_sol;
             best_n = n_target;
+            epoch = 0;
+            cached_seeds.clear();
+        } else if !early_stop && Instant::now() + Duration::from_secs(4) < deadline {
+            epoch += 1;
         } else {
             break;
         }
@@ -1300,7 +1331,7 @@ fn assign_worker_kind(
 #[allow(clippy::too_many_arguments)]
 fn run_single_worker(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     prev_layout: &[PlacedInstance],
     n_target: usize,
     kind: WorkerKind,
@@ -1475,7 +1506,7 @@ fn run_single_worker(
 #[allow(clippy::too_many_arguments)]
 fn build_initial_worker_state(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     level_lattice_seeds: &[(f64, Vec<PlacedInstance>)],
     prev_layout: &[PlacedInstance],
     n_target: usize,
@@ -1531,7 +1562,7 @@ pub fn separate_single_thread_for_test(
     let mut rng = StdRng::seed_from_u64(seed);
     let insts = init_from_scratch(prep, n_target, &mut rng);
     let mut state = LayoutState::new(prep, insts, prep.problem.length);
-    separate_loop(prep, &[], &[], &mut state, n_target, 0, &mut rng, &shared, None);
+    separate_loop(prep, &crate::solver::lattice::LatticeCellSets::default(), &[], &mut state, n_target, 0, &mut rng, &shared, None);
     let res = shared.winner.lock().unwrap().take().map(|(_, s)| s);
     res
 }
@@ -1539,7 +1570,7 @@ pub fn separate_single_thread_for_test(
 #[allow(clippy::too_many_arguments)]
 fn separate_loop(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     prev_layout: &[PlacedInstance],
     state: &mut LayoutState,
     n_target: usize,
@@ -1845,7 +1876,7 @@ fn pick_low_density_seam(insts: &[PlacedInstance], best_len: f64, rng: &mut StdR
 #[cfg(test)]
 fn run_compress_worker(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     prev_layout: &[PlacedInstance],
     base_n: usize,
     rng: &mut StdRng,
@@ -1857,7 +1888,7 @@ fn run_compress_worker(
 #[allow(clippy::too_many_arguments)]
 fn run_compress_worker_until(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     prev_layout: &[PlacedInstance],
     base_n: usize,
     rng: &mut StdRng,
@@ -3356,7 +3387,7 @@ fn try_coupled_pair_move(
 
 fn ruin_and_recreate_hotspot(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     state: &mut LayoutState,
     sparse_pts: &mut Vec<Vec2>,
     rng: &mut StdRng,
@@ -3893,7 +3924,7 @@ fn run_tail_frontier_worker(
 #[allow(clippy::too_many_arguments)]
 fn run_jostle_lns_worker(
     prep: &PreparedProblem,
-    lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    lattice_cells: &crate::solver::lattice::LatticeCellSets,
     prev_layout: &[PlacedInstance],
     n_target: usize,
     worker_id: usize,
@@ -4204,7 +4235,7 @@ fn init_strip_shrink_smart(
 #[allow(clippy::too_many_arguments)]
 fn init_lattice_seed(
     prep: &PreparedProblem,
-    _lattice_cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    _lattice_cells: &crate::solver::lattice::LatticeCellSets,
     level_lattice_seeds: &[(f64, Vec<PlacedInstance>)],
     prev_layout: &[PlacedInstance],
     n_target: usize,
@@ -4567,7 +4598,7 @@ mod tests {
         let now = Instant::now();
         let shared = LevelShared::new(now, now + Duration::from_secs(3), prep.pieces_per_set, base_n + 1, 0.0);
         let mut rng = StdRng::seed_from_u64(7);
-        run_compress_worker(&prep, &[], &base, base_n, &mut rng, &shared);
+        run_compress_worker(&prep, &crate::solver::lattice::LatticeCellSets::default(), &base, base_n, &mut rng, &shared);
 
         let short = shared.shortest_prev.lock().unwrap().clone();
         if let Some(short) = short {
@@ -4611,6 +4642,7 @@ mod tests {
             &crate::solver::SolveConfig {
                 time_limit_secs: 6.0,
                 seed: 42,
+                early_stop: false,
             },
         );
         let rep = verify_solution(&prob, &outcome.solution);
@@ -4693,7 +4725,7 @@ mod tests {
         let now = Instant::now();
         let shared = LevelShared::new(now, now + Duration::from_millis(1200), 8, 2, 0.0);
         let mut rng = StdRng::seed_from_u64(42);
-        run_compress_worker(&prep, &[], &insts, 1, &mut rng, &shared);
+        run_compress_worker(&prep, &crate::solver::lattice::LatticeCellSets::default(), &insts, 1, &mut rng, &shared);
 
         let short = shared
             .shortest_prev
@@ -4762,7 +4794,7 @@ mod tests {
         let shared = LevelShared::new(now, now + Duration::from_secs(2), 4, 1, 0.5);
         let mut rng = StdRng::seed_from_u64(7);
         let mut sparse = Vec::new();
-        ruin_and_recreate_hotspot(&prep, &[], &mut state, &mut sparse, &mut rng, &shared);
+        ruin_and_recreate_hotspot(&prep, &crate::solver::lattice::LatticeCellSets::default(), &mut state, &mut sparse, &mut rng, &shared);
         state.recompute_all_losses(&prep);
         assert!(
             state.total_raw_loss < init_loss,

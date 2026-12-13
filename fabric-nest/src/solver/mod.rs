@@ -41,6 +41,10 @@ pub const STAGE2_SHEET_MARGIN: f64 = 1e-4;
 pub struct SolveConfig {
     pub time_limit_secs: f64,
     pub seed: u64,
+    /// `false` (default, V11): Stage 2 never gives up on a stalled `n + 1` level before the deadline; it restarts
+    /// the level with fresh RNG seeds and rotated lattice seeds. Ranking is by total WA, and time only breaks
+    /// exact ties, so idle seconds have no value. `true` restores the V7-V10 stagnation early stop.
+    pub early_stop: bool,
 }
 
 impl Default for SolveConfig {
@@ -48,6 +52,7 @@ impl Default for SolveConfig {
         Self {
             time_limit_secs: crate::DEFAULT_TIME_LIMIT_SECS,
             seed: 2026_1211,
+            early_stop: false,
         }
     }
 }
@@ -839,8 +844,23 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // Running 1C with full Rayon threads before 1A prevents 4-vCPU starvation where 1C timed out mid-angle-sweep.
     let now_s1c = Instant::now();
     let cell_cap = Duration::from_secs_f64((safe_secs * 0.085 * thread_scale).clamp(0.20, 7.20));
-    let lattice_cells =
-        lattice::compute_all_lattice_cells(&prep, (now_s1c + cell_cap).min(deadline));
+    // V11: classic (V9) cells keep the exact V9 budget; V10 extended cells get their own extra slice
+    let ext_extra = Duration::from_secs_f64((cell_cap.as_secs_f64() * 0.12).clamp(0.05, 0.85));
+    let classic_cell_dl = (now_s1c + cell_cap).min(deadline);
+    let lattice_cells = lattice::compute_lattice_cell_sets(
+        &prep,
+        classic_cell_dl,
+        (classic_cell_dl + ext_extra).min(deadline),
+        true,
+    );
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!(
+            "[trace] stage1c cells classic={} extended={} at {:.2}s",
+            lattice_cells.classic.iter().map(|c| c.len()).sum::<usize>(),
+            lattice_cells.extended.iter().map(|c| c.len()).sum::<usize>(),
+            start.elapsed().as_secs_f64()
+        );
+    }
     let now_lat_pack = Instant::now();
     let lat_pack_cap =
         Duration::from_secs_f64((safe_secs * 0.125 * thread_scale).clamp(0.25, 8.20));
@@ -851,9 +871,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     );
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() && !lattice_cand.is_empty() {
         eprintln!(
-            "[trace] stage1c lattice n={} used_max_x={:.1}",
+            "[trace] stage1c lattice n={} used_max_x={:.1} at {:.2}s",
             lattice_cand.len() / prep.pieces_per_set.max(1),
-            layout_used_max_x(&lattice_cand)
+            layout_used_max_x(&lattice_cand),
+            start.elapsed().as_secs_f64()
         );
     }
     consider_stage1_cand(
@@ -867,7 +888,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // --- STAGE 1C-ORTH (W5): Dedicated Pure-Orthogonal Flat-Seam Safety Floor ---
     // Guarantees zero-shear 0/90-deg MBR variants are always evaluated head-to-head against tilted bands.
     let now_orth = Instant::now();
-    if best_n < prep.n_max_strict && now_orth + Duration::from_millis(120) < deadline {
+    if best_n < prep.n_max_strict
+        && best_n * prep.pieces_per_set <= 650
+        && now_orth + Duration::from_millis(120) < deadline
+    {
         let orth_cap = Duration::from_secs_f64((safe_secs * 0.035 * thread_scale).clamp(0.15, 2.20));
         if let Some(orth_cand) = lattice::solve_pure_orthogonal_floor(
             &prep,
@@ -885,6 +909,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1E:", start.elapsed().as_secs_f64(), best_n);
+    }
     // --- STAGE 1E: Continuous Exact-Contour Skyline + Bidirectional Jostle Metaheuristic ---
     // Targets multi-type / low-to-medium-`n` garment sets (`n <= 20` or `util < 83%`) where mixed
     // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
@@ -904,7 +931,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             Duration::from_secs_f64((safe_secs * jostle_frac * thread_scale).clamp(0.35, 5.40));
         if let Some(jostle_cand) = strip_pack::solve_jostle_metaheuristic(
             &prep,
-            &lattice_cells,
+            lattice_cells.for_aux(best_n * prep.pieces_per_set),
             best_n,
             cfg.seed,
             (now_s1e + jostle_cap).min(deadline),
@@ -926,6 +953,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1A:", start.elapsed().as_secs_f64(), best_n);
+    }
     // --- STAGE 1A: Parallel Periodic Strip Tiling (skip when 1C already locked dense multi-set bands) ---
     let cur_util = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1a = Instant::now();
@@ -952,6 +982,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1B:", start.elapsed().as_secs_f64(), best_n);
+    }
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on low-n high-type sets!) ---
     let now_after_tiling = Instant::now();
     let low_n_high_types = best_n <= 9 && problem.pieces.len() >= 10;
@@ -987,6 +1020,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1D:", start.elapsed().as_secs_f64(), best_n);
+    }
     // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
     if best_n > 0 && best_n < prep.n_max_strict && now_tail + Duration::from_millis(120) < deadline {
@@ -996,7 +1032,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         let tail_cap = Duration::from_secs_f64((safe_secs * tail_frac * thread_scale).clamp(0.25, 3.20));
         if let Some(appended) = constructive::try_append_sets_into_tail_and_cavities(
             &prep,
-            &lattice_cells,
+            lattice_cells.for_aux(best_n * prep.pieces_per_set),
             &best_insts,
             (now_tail + tail_cap).min(deadline),
         ) {
@@ -1030,6 +1066,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             best_sol,
             best_n,
             cfg.seed,
+            cfg.early_stop,
             deadline,
         );
         best_sol = s2_sol;
@@ -1076,6 +1113,7 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 2.0,
                 seed: 1,
+                early_stop: false,
             },
         );
         assert_eq!(out0.n, 0);
@@ -1093,6 +1131,7 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 4.0,
                 seed: 7,
+                early_stop: false,
             },
         );
         assert!(out_diag.n >= 1, "expected >= 1 diagonal beam, got {}", out_diag.n);
@@ -1111,9 +1150,40 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 2.5,
                 seed: 42,
+                early_stop: false,
             },
         );
         assert!(out_spec.n >= 350, "expected >= 350 sets, got {}", out_spec.n);
         assert!(verify_solution(&p_spec, &out_spec.solution).valid);
+    }
+
+    #[test]
+    fn full_budget_run_still_finishes_before_deadline() {
+        // Mixed concave L + circle set whose strict upper bound is far out of reach, so V11 Stage 2 keeps
+        // restarting the `n + 1` level until the deadline instead of stopping early: it must still end on time.
+        let prob = read_problem_str(
+            r#"{"L": 900, "W": 400, "pieces": [
+                {"id": "L1", "quantity": 2, "vertices": [[0,0],[120,0],[120,40],[40,40],[40,110],[0,110]]},
+                {"id": "C1", "quantity": 1, "radius": 33}
+            ]}"#,
+        )
+        .unwrap();
+        for early_stop in [false, true] {
+            let out = solve_problem(
+                &prob,
+                &SolveConfig {
+                    time_limit_secs: 6.0,
+                    seed: 5,
+                    early_stop,
+                },
+            );
+            assert!(out.n >= 1, "early_stop={early_stop}: expected n >= 1");
+            assert!(
+                out.elapsed_secs <= 6.5,
+                "early_stop={early_stop}: overran 6 s budget: {:.2}s",
+                out.elapsed_secs
+            );
+            assert!(verify_solution(&prob, &out.solution).valid);
+        }
     }
 }

@@ -108,6 +108,12 @@ jobs:
           RUSTFLAGS: "-C target-cpu=x86-64-v3 -D warnings"
         run: cargo test --release --locked -- --test-threads=2
 
+      - name: V11 classic lattice path replays V9 (64be715) bit-exactly (golden)
+        working-directory: fabric-nest
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3 -D warnings"
+        run: cargo test --release --locked --lib -- --ignored classic_variants_match_v9_golden
+
       - name: Build native release binary
         working-directory: fabric-nest
         run: cargo build --release --locked

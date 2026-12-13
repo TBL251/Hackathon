@@ -215,6 +215,35 @@ fn rotate_cluster_orient(
     make_brick_orient(rotated, sheet_w, margin)
 }
 
+thread_local! {
+    static CLASSIC_BRICKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard that switches brick finalization / placement on the current thread to the V9 (`64be715`) rules
+/// while a classic lattice variant runs `pack_remainders_skyline`.
+struct ClassicBrickGuard {
+    prev: bool,
+}
+
+impl ClassicBrickGuard {
+    fn set(on: bool) -> Self {
+        let prev = CLASSIC_BRICKS.with(|c| c.replace(on));
+        Self { prev }
+    }
+}
+
+impl Drop for ClassicBrickGuard {
+    fn drop(&mut self) {
+        let prev = self.prev;
+        CLASSIC_BRICKS.with(|c| c.set(prev));
+    }
+}
+
+#[inline]
+fn classic_bricks_active() -> bool {
+    CLASSIC_BRICKS.with(|c| c.get())
+}
+
 fn finalize_macro_brick(prep: &PreparedProblem, mut orients: Vec<BrickOrient>) -> Option<MacroBrick> {
     if orients.is_empty() {
         return None;
@@ -257,7 +286,11 @@ fn finalize_macro_brick(prep: &PreparedProblem, mut orients: Vec<BrickOrient>) -
         .iter()
         .map(|o| o.w)
         .fold(f64::INFINITY, f64::min);
-    let small_thresh = (prep.problem.set_area() * 0.02).clamp(1500.0, 9500.0);
+    let small_thresh = if classic_bricks_active() {
+        9_000.0
+    } else {
+        (prep.problem.set_area() * 0.02).clamp(1500.0, 9500.0)
+    };
     let is_small = solid_area < small_thresh && uniq[0].members.len() == 1;
     Some(MacroBrick {
         orients: uniq,
@@ -1362,7 +1395,7 @@ fn place_brick_left_gravity(
                     fy = try_y;
                 }
             }
-            if brick.fill < 0.88 {
+            if brick.fill < 0.88 && !classic_bricks_active() {
                 for &(dx, dy) in &[(-14.0_f64, 11.0_f64), (-6.0, 5.0), (10.0, 9.0)] {
                     let tx = (fx + dx).clamp(x_floor.max(margin), max_px);
                     let ty = (fy + y_sgn * dy).clamp(margin, max_py);
@@ -1647,8 +1680,11 @@ pub fn pack_remainders_skyline(
     placed: &mut Vec<PlacedInstance>,
     grid: &mut SpatialIndex,
     variant_hint: usize,
+    classic: bool,
     deadline: Instant,
 ) -> bool {
+    // V11: classic lattice variants replay the V9 (`64be715`) brick rules on this thread
+    let _classic_guard = ClassicBrickGuard::set(classic);
     let mut demand = vec![0usize; prep.pieces.len()];
     let mut total_rem = 0usize;
     for s in 0..prep.pieces.len() {
@@ -1679,9 +1715,21 @@ pub fn pack_remainders_skyline(
 
     let base_len = placed.len();
     let total_cap = base_len + total_rem + 16;
-    let max_tries = if total_rem > 52 { 2usize } else if total_rem >= 6 { 4usize } else { 3usize };
+    let max_tries = if classic {
+        if total_rem > 52 { 2usize } else { 3usize }
+    } else if total_rem > 52 {
+        2usize
+    } else if total_rem >= 6 {
+        4usize
+    } else {
+        3usize
+    };
     // Always include `decomp_mode = 2` (singletons) alongside paired & full-height SuperColumn (`3`) bricks
-    let modes = [variant_hint % 2, 2usize, 3usize, (variant_hint + 1) % 2];
+    let modes: [usize; 4] = if classic {
+        [variant_hint % 2, 2usize, (variant_hint + 1) % 2, 2usize]
+    } else {
+        [variant_hint % 2, 2usize, 3usize, (variant_hint + 1) % 2]
+    };
     let mut best_attempt: Option<(f64, Vec<PlacedInstance>)> = None;
     let mut cands = Vec::with_capacity(64);
     let mut ys_buf = Vec::with_capacity(28);
@@ -1859,6 +1907,11 @@ pub(crate) fn build_excavated_frontier_seed(
             let mut deferred_large: Vec<usize> = Vec::with_capacity(bricks.len());
             let mut deferred_small: Vec<usize> = Vec::new();
             for (bi, b) in bricks.iter().enumerate() {
+                // V11: the pre-harvest pass scans the whole frozen layout per brick (1,500+ pieces on dense
+                // instances), so it must honour the deadline too (V10 overran a 3 s budget by 15 s here).
+                if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
+                    return None;
+                }
                 if b.is_small {
                     if !place_brick_left_gravity(
                         prep,
@@ -1911,7 +1964,7 @@ pub(crate) fn build_excavated_frontier_seed(
                 let mut ly = Vec::with_capacity(28);
                 let mut b_maxs = Vec::with_capacity(ord.len());
                 for (st, &bi) in ord.iter().enumerate() {
-                    if (st & 7) == 0 && Instant::now() >= deadline {
+                    if Instant::now() >= deadline {
                         return None;
                     }
                     let b = &bricks[bi];
@@ -2062,9 +2115,14 @@ pub fn append_sets_skyline(
         let total_cap = cur_insts.len() + prep.pieces_per_set + 16;
         let found = AtomicBool::new(false);
         let rem_t = deadline.saturating_duration_since(Instant::now());
-        let pass1_dl = (Instant::now()
-            + Duration::from_secs_f64((rem_t.as_secs_f64() * 0.42).clamp(0.08, 0.85)))
-        .min(deadline);
+        // V11: on large layouts (> 650 pieces, where V9 beat V10) pass 1 keeps the whole V9 budget and the
+        // V10 excavation pass only gets whatever pass 1 leaves unused.
+        let pass1_dl = if cur_insts.len() > 650 {
+            deadline
+        } else {
+            (Instant::now() + Duration::from_secs_f64((rem_t.as_secs_f64() * 0.42).clamp(0.08, 0.85)))
+                .min(deadline)
+        };
 
         let winners: Vec<(f64, Vec<PlacedInstance>)> = (0..8usize)
             .into_par_iter()

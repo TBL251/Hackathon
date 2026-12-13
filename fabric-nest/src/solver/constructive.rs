@@ -33,7 +33,8 @@ struct BitsetSheet {
 
 impl BitsetSheet {
     fn new(length: f64, width: f64) -> Self {
-        let cell = (width / 248.0).max(1.5);
+        // V9 resolution (6.0 mm cells across W = 1500); ROWS = 252 keeps rounding headroom for any W
+        let cell = (width / 250.0).max(2.0);
         let cols = ((length / cell).ceil() as usize).max(1);
         let rows = ((width / cell).floor() as usize).clamp(1, ROWS);
         let mut data = vec![[0u64; 4]; cols];

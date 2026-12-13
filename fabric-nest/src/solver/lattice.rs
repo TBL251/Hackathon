@@ -2711,6 +2711,7 @@ fn tuck_piece_leftmost(
             push_y(&mut cand_ys, yg, 2.5);
         }
 
+        let mut cand_buf = proto.clone();
         for &y0 in &cand_ys {
             let cy = y0 + off_y;
             let mut x0 = start_x0.min(max_x0);
@@ -2725,8 +2726,9 @@ fn tuck_piece_leftmost(
                         break;
                     }
                 }
-                let cand = translate_instance(proto, set_id, Vec2::new(x0 + off_x, cy));
-                if !instance_inside_sheet_len(&cand, prep, max_sheet_len, margin, safe_gap) {
+                crate::solver::translate_instance_into(proto, set_id, Vec2::new(x0 + off_x, cy), &mut cand_buf);
+                let cand = &cand_buf;
+                if !instance_inside_sheet_len(cand, prep, max_sheet_len, margin, safe_gap) {
                     break;
                 }
                 grid.query(cand.aabb.expanded(safe_gap), usize::MAX, cands);
@@ -2734,8 +2736,8 @@ fn tuck_piece_leftmost(
                 let mut flush_up: Option<f64> = None;
                 let mut flush_dn: Option<f64> = None;
                 for &nid in cands.iter() {
-                    if instances_violate_gap(&cand, &placed[nid], prep, safe_gap) {
-                        let jump = chunk_pair_clear_dx(&cand, &placed[nid], safe_gap) + 0.08;
+                    if instances_violate_gap(cand, &placed[nid], prep, safe_gap) {
+                        let jump = chunk_pair_clear_dx(cand, &placed[nid], safe_gap) + 0.08;
                         next_jump_x =
                             Some(next_jump_x.map_or(x0 + jump, |cur: f64| cur.max(x0 + jump)));
                         let yu = placed[nid].aabb.max_y + safe_gap - margin + 5e-4;
@@ -5691,8 +5693,10 @@ mod tests {
         let raw = std::fs::read_to_string(&path).unwrap();
         let prob = read_problem_str(&raw).unwrap();
         let prep = PreparedProblem::new(prob.clone());
+        // Own rayon pool so a neighbour test cannot starve this time-bounded search (shared global pool).
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
         let (_cells, insts) =
-            build_and_solve_lattice(&prep, Instant::now() + Duration::from_secs(12));
+            pool.install(|| build_and_solve_lattice(&prep, Instant::now() + Duration::from_secs(12)));
         assert!(!insts.is_empty());
         let sol = instances_to_solution(&prep, &insts);
         let rep = verify_solution(&prob, &sol);

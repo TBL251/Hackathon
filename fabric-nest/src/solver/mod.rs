@@ -559,6 +559,39 @@ pub fn translate_instance(proto: &PlacedInstance, set_id: usize, delta: Vec2) ->
     out
 }
 
+/// Allocation-free `translate_instance` into a reused buffer (bit-identical arithmetic: `proto + delta`).
+pub fn translate_instance_into(proto: &PlacedInstance, set_id: usize, delta: Vec2, out: &mut PlacedInstance) {
+    out.spec_idx = proto.spec_idx;
+    out.set_id = set_id;
+    out.tf = proto.tf;
+    out.tf.tx += delta.x;
+    out.tf.ty += delta.y;
+    out.aabb = proto.aabb;
+    out.aabb.min_x += delta.x;
+    out.aabb.max_x += delta.x;
+    out.aabb.min_y += delta.y;
+    out.aabb.max_y += delta.y;
+    out.world_center = proto.world_center + delta;
+    out.world_poles.xs.clear();
+    out.world_poles.xs.extend(proto.world_poles.xs.iter().map(|&x| x + delta.x));
+    out.world_poles.ys.clear();
+    out.world_poles.ys.extend(proto.world_poles.ys.iter().map(|&y| y + delta.y));
+    out.world_poles.rs.clear();
+    out.world_poles.rs.extend_from_slice(&proto.world_poles.rs);
+    out.world_outer.clear();
+    out.world_outer.extend(proto.world_outer.iter().map(|&v| v + delta));
+    out.world_poly.clear();
+    out.world_poly.extend(proto.world_poly.iter().map(|&v| v + delta));
+    out.edge_chunks = proto.edge_chunks;
+    out.num_chunks = proto.num_chunks;
+    for c in &mut out.edge_chunks[..(out.num_chunks as usize)] {
+        c.aabb.min_x += delta.x;
+        c.aabb.max_x += delta.x;
+        c.aabb.min_y += delta.y;
+        c.aabb.max_y += delta.y;
+    }
+}
+
 #[inline]
 pub fn instance_inside_sheet(inst: &PlacedInstance, prep: &PreparedProblem, margin: f64) -> bool {
     let l = prep.problem.length;
@@ -1168,15 +1201,20 @@ mod tests {
             ]}"#,
         )
         .unwrap();
+        // Own rayon pool: tests share the global pool, and a neighbour test holding it would delay this run's
+        // parallel sections past the deadline (production runs one problem per process).
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         for early_stop in [false, true] {
-            let out = solve_problem(
-                &prob,
-                &SolveConfig {
-                    time_limit_secs: 6.0,
-                    seed: 5,
-                    early_stop,
-                },
-            );
+            let out = pool.install(|| {
+                solve_problem(
+                    &prob,
+                    &SolveConfig {
+                        time_limit_secs: 6.0,
+                        seed: 5,
+                        early_stop,
+                    },
+                )
+            });
             assert!(out.n >= 1, "early_stop={early_stop}: expected n >= 1");
             assert!(
                 out.elapsed_secs <= 6.5,

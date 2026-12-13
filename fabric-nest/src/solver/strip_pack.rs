@@ -385,8 +385,10 @@ pub(crate) fn build_arc_stack_brick(
 fn build_peer_pair_brick(
     prep: &PreparedProblem,
     pair_idx: usize,
+    rem: &mut [usize],
+    allow_guest: bool,
     safe_gap: f64,
-) -> Option<MacroBrick> {
+) -> Option<(MacroBrick, Option<usize>)> {
     let pp = &prep.peer_pairs[pair_idx];
     let pa = &prep.pieces[pp.spec_a];
     let pb = &prep.pieces[pp.spec_b];
@@ -405,7 +407,70 @@ fn build_peer_pair_brick(
     if instances_violate_gap(&ia, &ib, prep, safe_gap) {
         return None;
     }
-    let base = [ia, ib];
+    let mut base = vec![ia, ib];
+    let mut embedded_guest: Option<usize> = None;
+
+    // Try embedding one small unconsumed guest strictly inside the `(A + B)` hollow bounding-box cavity
+    // with zero bounding-box expansion (`Russian-Doll` chiral triad).
+    if allow_guest && pp.combined_fill < 0.92 {
+        let comb = base[0].aabb.union(base[1].aabb);
+        let max_g_area = 0.28 * (pa.area + pb.area);
+        let mut guest_specs: Vec<usize> = (0..prep.pieces.len())
+            .filter(|&g| {
+                g != pp.spec_a
+                    && g != pp.spec_b
+                    && rem[g] > 0
+                    && prep.pieces[g].area <= max_g_area
+            })
+            .collect();
+        guest_specs.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
+
+        'guest_search: for gs in guest_specs {
+            let gp = &prep.pieces[gs];
+            let mut g_angs = Vec::with_capacity(4);
+            if let Some(&a0) = gp.candidate_angles.first() {
+                g_angs.push(a0);
+                if matches!(prep.problem.constraints.rotation, RotationPolicy::Continuous) {
+                    g_angs.push((a0 + FRAC_PI_2).rem_euclid(TAU));
+                }
+            }
+            for &g_th in &g_angs {
+                let proto = build_instance(
+                    prep,
+                    gs,
+                    0,
+                    RigidTransform::around_pivot(g_th, gp.pivot, Vec2::ZERO),
+                );
+                let gw = proto.aabb.width();
+                let gh = proto.aabb.height();
+                if gw + 2.0 > comb.width() || gh + 2.0 > comb.height() {
+                    continue;
+                }
+                let x_lo = comb.min_x + 1.0 - proto.aabb.min_x;
+                let x_hi = comb.max_x - 1.0 - proto.aabb.max_x;
+                let y_lo = comb.min_y + 1.0 - proto.aabb.min_y;
+                let y_hi = comb.max_y - 1.0 - proto.aabb.max_y;
+                if x_hi < x_lo || y_hi < y_lo {
+                    continue;
+                }
+                for ix in 0..=8usize {
+                    let dx = x_lo + (ix as f64 / 8.0) * (x_hi - x_lo);
+                    for iy in 0..=15usize {
+                        let dy = y_lo + (iy as f64 / 15.0) * (y_hi - y_lo);
+                        let cand = translate_instance(&proto, 0, Vec2::new(dx, dy));
+                        if !instances_violate_gap(&base[0], &cand, prep, safe_gap)
+                            && !instances_violate_gap(&base[1], &cand, prep, safe_gap)
+                        {
+                            base.push(cand);
+                            embedded_guest = Some(gs);
+                            break 'guest_search;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let sheet_w = prep.problem.width;
     let margin = 1e-4;
     let mut orients = Vec::with_capacity(4);
@@ -415,7 +480,7 @@ fn build_peer_pair_brick(
             orients.push(o);
         }
     }
-    finalize_macro_brick(prep, orients)
+    finalize_macro_brick(prep, orients).map(|b| (b, embedded_guest))
 }
 
 fn build_self_pair_brick(
@@ -618,18 +683,37 @@ pub(crate) fn decompose_demand_into_bricks(
     }
 
     if mode % 3 == 0 {
-        // Chiral PeerPair first (`piece1 + piece13`, left/right garment mates!)
+        // Chiral PeerPair first (`piece1 + piece13`, left/right garment mates + optional Russian-Doll pocket guest!)
         for pidx in 0..prep.peer_pairs.len() {
             let sa = prep.peer_pairs[pidx].spec_a;
             let sb = prep.peer_pairs[pidx].spec_b;
-            let pairs = rem[sa].min(rem[sb]);
-            if pairs > 0 {
-                if let Some(pb) = build_peer_pair_brick(prep, pidx, safe_gap) {
-                    for _ in 0..pairs {
+            while rem[sa] > 0 && rem[sb] > 0 {
+                let pairs_avail = rem[sa].min(rem[sb]);
+                if let Some((pb, guest_opt)) = build_peer_pair_brick(prep, pidx, &mut rem, true, safe_gap) {
+                    let batch = match guest_opt {
+                        Some(gs) => pairs_avail.min(rem[gs]).max(1),
+                        None => pairs_avail,
+                    };
+                    let actual = if let Some(gs) = guest_opt {
+                        batch.min(rem[gs])
+                    } else {
+                        batch
+                    };
+                    if actual == 0 {
+                        break;
+                    }
+                    for _ in 0..actual {
                         bricks.push(pb.clone());
                     }
-                    rem[sa] -= pairs;
-                    rem[sb] -= pairs;
+                    rem[sa] -= actual;
+                    rem[sb] -= actual;
+                    if let Some(gs) = guest_opt {
+                        rem[gs] -= actual;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
                 }
             }
         }
@@ -656,14 +740,19 @@ pub(crate) fn decompose_demand_into_bricks(
         for pidx in 0..prep.peer_pairs.len() {
             let sa = prep.peer_pairs[pidx].spec_a;
             let sb = prep.peer_pairs[pidx].spec_b;
-            let pairs = rem[sa].min(rem[sb]);
-            if pairs > 0 {
-                if let Some(pb) = build_peer_pair_brick(prep, pidx, safe_gap) {
-                    for _ in 0..pairs {
-                        bricks.push(pb.clone());
+            while rem[sa] > 0 && rem[sb] > 0 {
+                if let Some((pb, guest_opt)) = build_peer_pair_brick(prep, pidx, &mut rem, true, safe_gap) {
+                    if let Some(gs) = guest_opt {
+                        if rem[gs] == 0 {
+                            break;
+                        }
+                        rem[gs] -= 1;
                     }
-                    rem[sa] -= pairs;
-                    rem[sb] -= pairs;
+                    bricks.push(pb);
+                    rem[sa] -= 1;
+                    rem[sb] -= 1;
+                } else {
+                    break;
                 }
             }
         }
@@ -746,14 +835,16 @@ fn collect_skyline_y_anchors(
     margin: f64,
     safe_gap: f64,
     flip_y: bool,
+    is_small: bool,
     out_ys: &mut Vec<f64>,
 ) {
     out_ys.clear();
     let max_y = (sheet_w - margin - bh).max(margin);
+    let dedup = if is_small { 1.8 } else { 3.5 };
     let push_y = |list: &mut Vec<f64>, y: f64| {
         if y >= margin - 1e-6
             && y <= max_y + 1e-6
-            && !list.iter().any(|&e| (e - y).abs() < 3.5)
+            && !list.iter().any(|&e| (e - y).abs() < dedup)
         {
             list.push(y.clamp(margin, max_y));
         }
@@ -779,7 +870,7 @@ fn collect_skyline_y_anchors(
         }
     }
 
-    let steps = 7usize;
+    let steps = if is_small { 20usize } else { 7usize };
     for k in 1..steps {
         let frac = if flip_y {
             1.0 - (k as f64 / steps as f64)
@@ -788,7 +879,7 @@ fn collect_skyline_y_anchors(
         };
         push_y(out_ys, margin + frac * (max_y - margin));
     }
-    out_ys.truncate(24);
+    out_ys.truncate(if is_small { 32 } else { 24 });
 }
 
 #[inline]
@@ -893,7 +984,16 @@ fn place_brick_left_gravity(
         if x_floor > max_px + 1e-6 {
             continue;
         }
-        collect_skyline_y_anchors(skyline_x, orient.h, sheet_w, margin, safe_gap, flip_y, ys_buf);
+        collect_skyline_y_anchors(
+            skyline_x,
+            orient.h,
+            sheet_w,
+            margin,
+            safe_gap,
+            flip_y,
+            brick.is_small,
+            ys_buf,
+        );
 
         let orient_pen = if orient_bias == 1 && orient.w > orient.h * 1.15 {
             16.0 // Upright-column bias
@@ -1113,7 +1213,16 @@ fn place_brick_right_gravity(
             continue;
         }
         let max_px = wall_x - margin - orient.w;
-        collect_skyline_y_anchors(right_sky, orient.h, sheet_w, margin, safe_gap, flip_y, ys_buf);
+        collect_skyline_y_anchors(
+            right_sky,
+            orient.h,
+            sheet_w,
+            margin,
+            safe_gap,
+            flip_y,
+            brick.is_small,
+            ys_buf,
+        );
 
         for &y0 in ys_buf.iter() {
             let b0 = ((y0 / bin_h).floor() as isize).clamp(0, SKY_BINS as isize - 1) as usize;
@@ -1310,18 +1419,26 @@ pub fn pack_remainders_skyline(
         if try_idx > 0 && Instant::now() >= deadline {
             break;
         }
-        let mut bricks = decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, safe_gap);
-        // Large/medium macro-bricks first, deferring small filler pieces (`is_small`) for interior pockets last!
-        bricks.sort_by(|a, b| {
-            a.is_small
-                .cmp(&b.is_small)
-                .then_with(|| match (variant_hint + try_idx) % 3 {
-                    0 => b.solid_area.total_cmp(&a.solid_area),
-                    1 => b.max_dim.total_cmp(&a.max_dim),
-                    _ => (b.solid_area + b.min_w * 190.0)
-                        .total_cmp(&(a.solid_area + a.min_w * 190.0)),
-                })
-        });
+        let raw_bricks = decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, safe_gap);
+        let bricks: Vec<MacroBrick> = if (variant_hint + try_idx) % 2 == 1 {
+            build_proportional_interleaved_order(&raw_bricks)
+                .into_iter()
+                .map(|idx| raw_bricks[idx].clone())
+                .collect()
+        } else {
+            let mut b = raw_bricks;
+            b.sort_by(|a, c| {
+                a.is_small
+                    .cmp(&c.is_small)
+                    .then_with(|| match (variant_hint + try_idx) % 3 {
+                        0 => c.solid_area.total_cmp(&a.solid_area),
+                        1 => c.max_dim.total_cmp(&a.max_dim),
+                        _ => (c.solid_area + c.min_w * 190.0)
+                            .total_cmp(&(a.solid_area + a.min_w * 190.0)),
+                    })
+            });
+            b
+        };
 
         let mut trial_placed = placed.clone();
         trial_placed.reserve(total_rem);
@@ -1693,6 +1810,54 @@ fn jostle_oscillate_once(
     Some((new_mx, l_placed, new_order, l_spans))
 }
 
+/// Proportionally interleaves distinct non-small brick classes (set-by-set Bresenham ratio)
+/// so tall panels and medium panels co-populate full-height mixed columns (`k1*h1 + k2*h2 ≈ W`),
+/// placing small cavity fillers at the end.
+fn build_proportional_interleaved_order(bricks: &[MacroBrick]) -> Vec<usize> {
+    let mut buckets: Vec<(i64, usize, f64, Vec<usize>)> = Vec::new();
+    let mut small_ids: Vec<usize> = Vec::new();
+    for (idx, b) in bricks.iter().enumerate() {
+        if b.is_small {
+            small_ids.push(idx);
+            continue;
+        }
+        let lead_spec = b.orients[0].members[0].spec_idx;
+        let area_key = (b.solid_area * 0.1).round() as i64;
+        if let Some(slot) = buckets
+            .iter_mut()
+            .find(|x| x.0 == area_key && x.1 == lead_spec)
+        {
+            slot.3.push(idx);
+        } else {
+            buckets.push((area_key, lead_spec, b.solid_area, vec![idx]));
+        }
+    }
+    buckets.sort_by(|a, b| b.2.total_cmp(&a.2));
+    small_ids.sort_by(|&a, &b| bricks[b].solid_area.total_cmp(&bricks[a].solid_area));
+
+    let init_lens: Vec<f64> = buckets.iter().map(|b| (b.3.len() as f64).max(1.0)).collect();
+    let total_non_small: usize = buckets.iter().map(|b| b.3.len()).sum();
+    let mut out = Vec::with_capacity(bricks.len());
+    for _ in 0..total_non_small {
+        let mut best_bi = 0usize;
+        let mut best_ratio = -1.0_f64;
+        for (bi, b) in buckets.iter().enumerate() {
+            if !b.3.is_empty() {
+                let r = (b.3.len() as f64) / init_lens[bi];
+                if r > best_ratio + 1e-9 {
+                    best_ratio = r;
+                    best_bi = bi;
+                }
+            }
+        }
+        if let Some(id) = buckets[best_bi].3.pop() {
+            out.push(id);
+        }
+    }
+    out.extend(small_ids);
+    out
+}
+
 /// Searches for `n_target` complete sets on `[0, ext_length]` across all Rayon threads using
 /// MacroBrick Skyline BLF + Bidirectional Left-Right Jostle + Bottleneck-First Sequence Mutation.
 /// Returns up to `8` shortest strictly-feasible (`0.0` overlap) layouts sorted by `used_max_x`.
@@ -1722,32 +1887,39 @@ pub fn solve_extended_jostle_seeds(
     let global_best_bits = AtomicU64::new(f64::INFINITY.to_bits());
     let collected: Mutex<Vec<(f64, Vec<PlacedInstance>)>> = Mutex::new(Vec::with_capacity(12));
 
-    let n_workers = rayon::current_num_threads().clamp(2, 12);
+    let n_workers = rayon::current_num_threads().clamp(4, 12);
     (0..n_workers).into_par_iter().for_each(|w_id| {
         if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
             return;
         }
-        let decomp_mode = w_id % 3;
+        let decomp_mode = match w_id % 4 {
+            0 | 3 => 0,
+            1 => 1,
+            _ => 2,
+        };
         let bricks =
             decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, STAGE1_SAFE_GAP);
         if bricks.is_empty() {
             return;
         }
         let num_large = bricks.iter().filter(|b| !b.is_small).count();
-        let mut order: Vec<usize> = (0..bricks.len()).collect();
-        order.sort_by(|&a, &b| {
-            bricks[a]
-                .is_small
-                .cmp(&bricks[b].is_small)
-                .then_with(|| match w_id % 4 {
-                    0 => bricks[b].solid_area.total_cmp(&bricks[a].solid_area),
-                    1 => bricks[b].max_dim.total_cmp(&bricks[a].max_dim),
-                    2 => (bricks[b].solid_area * bricks[b].fill)
-                        .total_cmp(&(bricks[a].solid_area * bricks[a].fill)),
-                    _ => (bricks[b].solid_area + bricks[b].min_w * 200.0)
-                        .total_cmp(&(bricks[a].solid_area + bricks[a].min_w * 200.0)),
-                })
-        });
+        let mut order: Vec<usize> = if w_id % 2 == 1 {
+            build_proportional_interleaved_order(&bricks)
+        } else {
+            let mut v: Vec<usize> = (0..bricks.len()).collect();
+            v.sort_by(|&a, &b| {
+                bricks[a]
+                    .is_small
+                    .cmp(&bricks[b].is_small)
+                    .then_with(|| match (w_id / 2) % 3 {
+                        0 => bricks[b].solid_area.total_cmp(&bricks[a].solid_area),
+                        1 => bricks[b].max_dim.total_cmp(&bricks[a].max_dim),
+                        _ => (bricks[b].solid_area + bricks[b].min_w * 200.0)
+                            .total_cmp(&(bricks[a].solid_area + bricks[a].min_w * 200.0)),
+                    })
+            });
+            v
+        };
 
         let mut orient_biases = vec![(w_id % 3) as u8; bricks.len()];
         let mut rng = StdRng::seed_from_u64(

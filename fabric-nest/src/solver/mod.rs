@@ -9,6 +9,7 @@ pub mod lattice;
 pub mod loss;
 pub mod pair;
 pub mod sparrow;
+pub mod strip_pack;
 pub mod tiling;
 
 use std::time::{Duration, Instant};
@@ -27,7 +28,8 @@ use crate::geom::{clean_collinear, polygon_centroid, Aabb, RigidTransform, Vec2}
 use crate::model::{Placement, Problem, RotationPolicy, Shape, Solution};
 use crate::solver::pair::{
     compute_candidate_angles, discover_hetero_mate, discover_pair_pocket_mate,
-    discover_pocket_mates, discover_self_pairs, PocketMateTemplate, SelfPairTemplate,
+    discover_peer_panel_pair, discover_pocket_mates, discover_self_pairs, PeerPairTemplate,
+    PocketMateTemplate, SelfPairTemplate,
 };
 use crate::verifier::verify_solution;
 
@@ -84,6 +86,7 @@ pub struct PreparedProblem {
     pub pieces: Vec<PreparedPiece>,
     pub pieces_per_set: usize,
     pub n_max_strict: usize,
+    pub peer_pairs: Vec<PeerPairTemplate>,
 }
 
 impl PreparedProblem {
@@ -224,8 +227,14 @@ impl PreparedProblem {
             }
             true
         };
+        let now_after_self = Instant::now();
+        let rem_prep = prep_deadline.saturating_duration_since(now_after_self);
+        let pocket_deadline = (now_after_self
+            + Duration::from_secs_f64((rem_prep.as_secs_f64() * 0.72).max(0.04)))
+        .min(prep_deadline);
+
         for &g_idx in &guest_order {
-            if Instant::now() >= prep_deadline {
+            if Instant::now() >= pocket_deadline {
                 break;
             }
             let g_rad = pieces[g_idx].bounding_radius;
@@ -255,7 +264,7 @@ impl PreparedProblem {
                     &pieces[g_idx].candidate_angles,
                     want_slots,
                     STAGE1_SAFE_GAP,
-                    prep_deadline,
+                    pocket_deadline,
                 );
                 if cand_slots.is_empty() {
                     if let Some(sp) = pieces[h_idx].self_pair.as_ref() {
@@ -272,7 +281,7 @@ impl PreparedProblem {
                                 pieces[g_idx].pivot,
                                 &pieces[g_idx].candidate_angles,
                                 STAGE1_SAFE_GAP,
-                                prep_deadline,
+                                pocket_deadline,
                             ) {
                                 cand_slots.push(pm);
                             }
@@ -371,11 +380,66 @@ impl PreparedProblem {
             }
         }
 
+        // 3. Discover chiral left/right & complementary peer-panel pairs `(spec_a, spec_b)` in parallel
+        // across all major/medium polygon specs (regardless of whether `quantity >= 2`).
+        let set_area = problem.set_area().max(1.0);
+        let peer_cands: Vec<usize> = guest_order
+            .iter()
+            .copied()
+            .filter(|&s| {
+                !pieces[s].clean_poly.is_empty()
+                    && problem.pieces[s].quantity > 0
+                    && pieces[s].area >= (set_area * 0.012).min(4500.0)
+            })
+            .take(14)
+            .collect();
+        let mut pair_jobs: Vec<(usize, usize)> = Vec::new();
+        for i in 0..peer_cands.len() {
+            for j in (i + 1)..peer_cands.len() {
+                let sa = peer_cands[i];
+                let sb = peer_cands[j];
+                let ratio = pieces[sb].area / pieces[sa].area.max(1.0);
+                if (0.40..=2.50).contains(&ratio) {
+                    pair_jobs.push((sa, sb));
+                }
+            }
+        }
+        let peer_deadline = prep_deadline.max(Instant::now() + Duration::from_millis(65));
+        let mut peer_pairs: Vec<PeerPairTemplate> = pair_jobs
+            .par_iter()
+            .filter_map(|&(sa, sb)| {
+                discover_peer_panel_pair(
+                    sa,
+                    &pieces[sa].clean_poly,
+                    pieces[sa].area,
+                    pieces[sa].pivot,
+                    &pieces[sa].candidate_angles,
+                    sb,
+                    &pieces[sb].clean_poly,
+                    pieces[sb].area,
+                    pieces[sb].pivot,
+                    &pieces[sb].candidate_angles,
+                    sheet_w,
+                    continuous_rot,
+                    STAGE1_SAFE_GAP,
+                    peer_deadline,
+                )
+            })
+            .collect();
+        peer_pairs.sort_by(|a, b| {
+            let wa = (a.combined_fill + 0.45 * a.fill_gain)
+                * (pieces[a.spec_a].area + pieces[a.spec_b].area);
+            let wb = (b.combined_fill + 0.45 * b.fill_gain)
+                * (pieces[b.spec_a].area + pieces[b.spec_b].area);
+            wb.total_cmp(&wa)
+        });
+
         Self {
             problem,
             pieces,
             pieces_per_set,
             n_max_strict,
+            peer_pairs,
         }
     }
 }
@@ -798,14 +862,56 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         &mut best_insts,
     );
 
-    // --- STAGE 1A: Parallel Periodic Strip Tiling (run when 1C hasn't already locked high utilization) ---
+    // --- STAGE 1E: Continuous Exact-Contour Skyline + Bidirectional Jostle Metaheuristic ---
+    // Targets multi-type / low-to-medium-`n` garment sets (`n <= 20` or `util < 83%`) where mixed
+    // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
+    let cur_util_after_1c = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
+    let now_s1e = Instant::now();
+    if best_n < prep.n_max_strict
+        && (best_n <= 20 || cur_util_after_1c < 0.83)
+        && now_s1e + Duration::from_millis(160) < deadline
+    {
+        let jostle_frac = if best_n <= 10 && problem.pieces.len() >= 10 {
+            0.22
+        } else {
+            0.14
+        };
+        let jostle_cap =
+            Duration::from_secs_f64((safe_secs * jostle_frac * thread_scale).clamp(0.35, 5.40));
+        if let Some(jostle_cand) = strip_pack::solve_jostle_metaheuristic(
+            &prep,
+            &lattice_cells,
+            best_n,
+            cfg.seed,
+            (now_s1e + jostle_cap).min(deadline),
+        ) {
+            if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+                eprintln!(
+                    "[trace] stage1e jostle n={} used_max_x={:.1}",
+                    jostle_cand.len() / prep.pieces_per_set.max(1),
+                    layout_used_max_x(&jostle_cand)
+                );
+            }
+            consider_stage1_cand(
+                jostle_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+    }
+
+    // --- STAGE 1A: Parallel Periodic Strip Tiling (skip when 1C already locked dense multi-set bands) ---
     let cur_util = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1a = Instant::now();
+    let skip_s1a = best_n >= 10 && cur_util >= 0.815;
     if best_n < prep.n_max_strict
-        && (best_n < 3 || cur_util < 0.865)
+        && !skip_s1a
+        && (best_n < 3 || cur_util < 0.855)
         && now_s1a + Duration::from_millis(100) < deadline
     {
-        let s1a_cap = Duration::from_secs_f64((safe_secs * 0.09 * thread_scale).clamp(0.20, 2.80));
+        let s1a_cap = Duration::from_secs_f64((safe_secs * 0.08 * thread_scale).clamp(0.20, 2.40));
         let tiling_deadline = (now_s1a + s1a_cap).min(deadline);
         let tiling_candidates: Vec<Vec<PlacedInstance>> = [0usize, 1, 2, 3]
             .par_iter()
@@ -822,18 +928,22 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
-    // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing ---
+    // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on low-n high-type sets!) ---
     let now_after_tiling = Instant::now();
+    let low_n_high_types = best_n <= 9 && problem.pieces.len() >= 10;
     if best_n < prep.n_max_strict && now_after_tiling + Duration::from_millis(120) < deadline {
-        let s1b_cap = if best_n >= 3 && safe_secs >= 8.0 {
-            Duration::from_secs_f64((safe_secs * 0.18).clamp(0.85, 2.6))
+        let s1b_cap = if low_n_high_types {
+            Duration::from_secs_f64((safe_secs * 0.24 * thread_scale).clamp(0.95, 4.4))
+        } else if best_n >= 3 && safe_secs >= 8.0 {
+            Duration::from_secs_f64((safe_secs * 0.14).clamp(0.75, 2.2))
         } else {
-            Duration::from_secs_f64((safe_secs * 0.34).clamp(0.65, 4.2))
+            Duration::from_secs_f64((safe_secs * 0.30).clamp(0.65, 3.8))
         };
         let s1_deadline = (now_after_tiling + s1b_cap).min(deadline);
         let s1b_floor = best_n.saturating_sub(1);
         let probe_floor = if best_n > 0
-            && (best_n * prep.pieces_per_set <= 650 && best_used_max_x > problem.length * 0.88
+            && (low_n_high_types
+                || best_n * prep.pieces_per_set <= 650 && best_used_max_x > problem.length * 0.88
                 || best_used_max_x > problem.length * 0.95)
         {
             s1b_floor
@@ -843,20 +953,35 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         if let Some(glob_insts) =
             constructive::solve_global_constructive(&prep, probe_floor, s1_deadline)
         {
-            let glob_max_x = layout_used_max_x(&glob_insts);
-            let n_glob = glob_insts.len() / prep.pieces_per_set;
-            if n_glob > best_n || (n_glob == best_n && glob_max_x + 1e-3 < best_used_max_x) {
-                let sol = instances_to_solution(&prep, &glob_insts);
-                let rep = verify_solution(problem, &sol);
-                if rep.valid
-                    && (rep.n > best_n || (rep.n == best_n && glob_max_x + 1e-3 < best_used_max_x))
-                {
-                    best_n = rep.n;
-                    best_used_max_x = glob_max_x;
-                    best_sol = sol;
-                    best_insts = glob_insts;
-                }
-            }
+            consider_stage1_cand(
+                glob_insts,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+    }
+
+    // --- STAGE 1D: Exact Mixed-Set Tail-Box & Large-Cavity Appender ---
+    // Packs +1..+2 free-rotated mixed sets into open right-tail slack (e.g. `395 x 1500 mm` on `set_000119`)
+    // and `>= 35,000 mm^2` interior voids without adding homogeneous columns to existing crystal bands!
+    let now_tail = Instant::now();
+    if best_n > 0 && best_n < prep.n_max_strict && now_tail + Duration::from_millis(120) < deadline {
+        let tail_cap = Duration::from_secs_f64((safe_secs * 0.05).clamp(0.20, 1.40));
+        if let Some(appended) = constructive::try_append_sets_into_tail_and_cavities(
+            &prep,
+            &lattice_cells,
+            &best_insts,
+            (now_tail + tail_cap).min(deadline),
+        ) {
+            consider_stage1_cand(
+                appended,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
         }
     }
 

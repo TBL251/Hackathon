@@ -196,6 +196,18 @@ fn build_rotated_protos(prep: &PreparedProblem, cell: f64) -> Vec<Vec<RotatedPro
             if let Some(sp) = &pp.self_pair {
                 push_uniq(&mut angles, sp.base_theta);
                 push_uniq(&mut angles, sp.partner_theta);
+                if continuous {
+                    push_uniq(
+                        &mut angles,
+                        (sp.base_theta + std::f64::consts::FRAC_PI_2)
+                            .rem_euclid(std::f64::consts::TAU),
+                    );
+                    push_uniq(
+                        &mut angles,
+                        (sp.partner_theta + std::f64::consts::FRAC_PI_2)
+                            .rem_euclid(std::f64::consts::TAU),
+                    );
+                }
             }
             if let Some(pm) = &pp.pocket_mate {
                 push_uniq(&mut angles, pm.guest_theta);
@@ -429,6 +441,17 @@ pub(crate) fn solve_extended_constructive_seed(
         Some(abort_flag),
         deadline,
     )
+}
+
+/// Dedicated Mixed-Set Tail-Box & Large-Cavity Appender:
+/// Delegates to V9's continuous exact-contour Skyline BLF & macro-brick packer (`strip_pack::append_sets_skyline`).
+pub fn try_append_sets_into_tail_and_cavities(
+    prep: &PreparedProblem,
+    cells: &[Vec<crate::solver::lattice::LatticeCell>],
+    base_insts: &[PlacedInstance],
+    deadline: Instant,
+) -> Option<Vec<PlacedInstance>> {
+    crate::solver::strip_pack::append_sets_skyline(prep, cells, base_insts, deadline)
 }
 
 #[inline]
@@ -2404,4 +2427,64 @@ fn commit_constructive_piece(
     }
     grid.upsert(placed.len(), chosen.aabb);
     placed.push(chosen);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::read_problem_str;
+    use crate::solver::instances_to_solution;
+    use crate::verifier::verify_solution;
+    use std::time::Duration;
+
+    #[test]
+    fn tail_box_appender_packs_mixed_rotated_set_into_right_slack() {
+        // Mirrors `set_000119` quantization trap: 3 panel types (`q = 2` each, `470 x 175 mm`).
+        // Suppose 1 set is already packed ending at `x = 5605 mm`, leaving a `395 x 1500 mm` right tail
+        // where 3 separate upright columns (`3 * 176 = 528 mm > 395 mm`) cannot fit,
+        // but 2 mixed upright columns (`2 * 176 = 352 mm <= 395 mm`, 3 panels/col = 6 panels!) fit cleanly!
+        let json = r#"{
+            "L": 6000, "W": 1500,
+            "pieces": [
+                {"id": "P1", "quantity": 2, "vertices": [[0,0],[470,0],[470,175],[0,175]]},
+                {"id": "P2", "quantity": 2, "vertices": [[0,0],[468,0],[468,174],[0,174]]},
+                {"id": "P3", "quantity": 2, "vertices": [[0,0],[466,0],[466,172],[0,172]]}
+            ]
+        }"#;
+        let prob = read_problem_str(json).unwrap();
+        let prep = PreparedProblem::new(prob.clone());
+
+        // Place set 1 blocking near `x = 5130..5602` across `y = 0..1500` so `[5604, 6000] x [0, 1500]` is the 396 mm tail box
+        let mut base = Vec::new();
+        let ys = [2.0, 240.0, 480.0, 720.0, 960.0, 1200.0];
+        for (k, (sp, y)) in [(0usize, ys[0]), (0, ys[1]), (1, ys[2]), (1, ys[3]), (2, ys[4]), (2, ys[5])]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = k;
+            base.push(build_instance(&prep, sp, 1, RigidTransform::new(0.0, 5132.0, y)));
+        }
+        // Block left interior `x < 5130` with remaining sets 2..=11 so appender must use the `396 x 1500` tail box
+        for s_extra in 0..10usize {
+            let bx = 10.0 + (s_extra as f64) * 510.0;
+            let sid = s_extra + 2;
+            for (sp, y) in [(0usize, ys[0]), (0, ys[1]), (1, ys[2]), (1, ys[3]), (2, ys[4]), (2, ys[5])] {
+                base.push(build_instance(&prep, sp, sid, RigidTransform::new(0.0, bx, y)));
+            }
+        }
+        let base_sol = instances_to_solution(&prep, &base);
+        let base_rep = verify_solution(&prob, &base_sol);
+        assert!(base_rep.valid && base_rep.n == 11);
+
+        let appended = try_append_sets_into_tail_and_cavities(
+            &prep,
+            &[],
+            &base,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .expect("must pack 12th mixed set into 396 x 1500 mm right-tail box");
+        let sol = instances_to_solution(&prep, &appended);
+        let rep = verify_solution(&prob, &sol);
+        assert!(rep.valid && rep.n == 12, "errors: {:?}", rep.errors);
+    }
 }

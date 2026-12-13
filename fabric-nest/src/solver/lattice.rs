@@ -1491,9 +1491,10 @@ pub fn best_cells_for_spec(
         }
     }
 
-    // Ensure the tail slot (`k - 1`) retains the complementary 2-member pair orientation when `selected[0..k-1]`
-    // only has horizontal or only has vertical 2-member cells, without disturbing top-7 classic slots (`set_000020`).
-    if k >= 6 && selected.len() >= k {
+    // Insert the complementary 2-member pair orientation at middle slot `4` (never touching `0..4` top strip slots
+    // or `len-4..len` `prefer_bulk_cell` tail slots needed by `set_000020`!) so `find_self_orthogonal_lane_split`
+    // always sees both upright and horizontal 2-member pair cells!
+    if k >= 6 && selected.len() >= 5 {
         for want_upright in [true, false] {
             let has_orient_pair = selected
                 .iter()
@@ -1504,7 +1505,7 @@ pub fn best_cells_for_spec(
                         && (c.comb_h > c.comb_w) == want_upright
                         && is_distinct(c, &selected)
                 }) {
-                    selected[k - 1] = pair_c.clone();
+                    selected.insert(4, pair_c.clone());
                     break;
                 }
             }

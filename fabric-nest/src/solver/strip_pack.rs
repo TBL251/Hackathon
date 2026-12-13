@@ -224,14 +224,22 @@ fn finalize_macro_brick(prep: &PreparedProblem, mut orients: Vec<BrickOrient>) -
         .iter()
         .map(|m| prep.pieces[m.spec_idx].area)
         .sum();
-    // Deduplicate identical bounding dimensions & member angles
+    // Deduplicate identical bounding dimensions & member angles (and 180-deg duplicates of solid rectangles)
     let mut uniq: Vec<BrickOrient> = Vec::with_capacity(orients.len());
     for o in orients.drain(..) {
+        let is_rect = solid_area / (o.w * o.h).max(1.0) >= 0.96;
         let dup = uniq.iter().any(|u| {
+            let same_box = (u.w - o.w).abs() < 0.6 && (u.h - o.h).abs() < 0.6;
+            if !same_box {
+                return false;
+            }
+            if is_rect {
+                return true;
+            }
             let dth = (u.members[0].tf.theta - o.members[0].tf.theta)
                 .abs()
                 .rem_euclid(TAU);
-            (dth < 0.02 || (TAU - dth) < 0.02) && (u.w - o.w).abs() < 1.0 && (u.h - o.h).abs() < 1.0
+            dth < 0.02 || (TAU - dth) < 0.02
         });
         if !dup {
             uniq.push(o);
@@ -1127,12 +1135,17 @@ fn place_brick_left_gravity(
                 }
             }
 
-            // Deep NFP-like contour settle (`±y` up to 126 mm into concave sleeve/waist valleys,
-            // then `-x` up to 62 mm into adjacent column seams, then final `±y` 3 mm lock)
+            // Fast contour settle: concave bricks (`fill < 0.90`) slide up to 52 mm into sleeve/crotch valleys,
+            // while near-rectangular bricks (`fill >= 0.90`) use a 3-step 10 mm corner settle for maximum throughput!
             let mut fy = y0;
             let y_sgn = if flip_y { 1.0 } else { -1.0 };
             let max_py = (sheet_w - margin - orient.h).max(margin);
-            for step in [64.0_f64, 32.0, 16.0, 8.0, 4.0, 1.5, 0.4] {
+            let y_steps: &[f64] = if brick.fill < 0.90 {
+                &[36.0, 12.0, 3.5, 0.6]
+            } else {
+                &[8.0, 2.0, 0.4]
+            };
+            for &step in y_steps {
                 let try_y = (fy + y_sgn * step).clamp(margin, max_py);
                 if (try_y - fy).abs() > 1e-4
                     && orient_clear_at(
@@ -1151,7 +1164,12 @@ fn place_brick_left_gravity(
                     fy = try_y;
                 }
             }
-            for step in [32.0_f64, 16.0, 8.0, 4.0, 1.5, 0.3] {
+            let x_steps: &[f64] = if brick.fill < 0.90 {
+                &[18.0, 5.0, 1.0, 0.25]
+            } else {
+                &[4.0, 1.0, 0.25]
+            };
+            for &step in x_steps {
                 let try_x = (fx - step).max(x_floor).max(margin);
                 if fx - try_x > 1e-4
                     && orient_clear_at(
@@ -1170,25 +1188,6 @@ fn place_brick_left_gravity(
                     fx = try_x;
                 }
             }
-            for step in [2.5_f64, 0.5] {
-                let try_y = (fy + y_sgn * step).clamp(margin, max_py);
-                if (try_y - fy).abs() > 1e-4
-                    && orient_clear_at(
-                        prep,
-                        orient,
-                        Vec2::new(fx, try_y),
-                        placed,
-                        grid,
-                        cands,
-                        max_len,
-                        margin,
-                        safe_gap,
-                    )
-                    .is_ok()
-                {
-                    fy = try_y;
-                }
-            }
 
             let brick_max_x = fx + orient.w;
             let new_global_max = cur_max_x.max(brick_max_x);
@@ -1202,36 +1201,20 @@ fn place_brick_left_gravity(
             }
             let mean_void = void_sum / (PROF_BINS as f64);
 
-            // Gentle Y-gravity anchors empty columns to their starting wall (`y = 0` or `y = max_py`),
-            // while awarding a graduated column-seal bonus (`<= 26 mm` slack, e.g. `1494/1500 mm`) whenever
-            // the column already has supporting pieces underneath!
             let top_rem = (sheet_w - margin) - (fy + orient.h);
             let bot_rem = fy - margin;
-            let fb0 = ((fy / bin_h).floor() as isize).clamp(0, SKY_BINS as isize - 1) as usize;
-            let fb1 = (((fy + orient.h) / bin_h).floor() as isize).clamp(0, SKY_BINS as isize - 1)
-                as usize;
-            let (base_wall, rem_wall, gravity_y, has_col_support) = if flip_y {
-                let sup = ((fb1 + 1)..SKY_BINS).any(|b| skyline_x[b] >= fx + 15.0);
-                (top_rem, bot_rem, sheet_w - fy, sup)
-            } else {
-                let sup = (0..fb0).any(|b| skyline_x[b] >= fx + 15.0);
-                (bot_rem, top_rem, fy + orient.h, sup)
-            };
             let mut flush_bonus = 0.0_f64;
-            if base_wall <= 2.5 {
+            if bot_rem <= 2.0 || top_rem <= 2.0 {
                 flush_bonus += 18.0;
             }
-            if has_col_support && rem_wall <= 26.0 {
-                flush_bonus += 28.0 - 0.5 * rem_wall; // Seals occupied column to 98.3%-100% height!
+            let rem_wall = if flip_y { bot_rem } else { top_rem };
+            if rem_wall <= 10.0 {
+                flush_bonus += 22.0; // Cleanly seals column to sheet edge (including settled 1494/1500 caps!)
             } else if !brick.is_small && rem_wall > 28.0 && rem_wall < 105.0 {
-                flush_bonus -= 22.0; // Avoid leaving unusable 30..105 mm edge slivers
+                flush_bonus -= 24.0; // Avoid leaving unusable 30..105 mm edge slivers
             }
 
-            let score = 0.62 * new_global_max
-                + 0.38 * brick_max_x
-                + 0.22 * mean_void
-                + 0.006 * gravity_y
-                + orient_pen
+            let score = 0.62 * new_global_max + 0.38 * brick_max_x + 0.24 * mean_void + orient_pen
                 - flush_bonus;
             if best_choice.as_ref().is_none_or(|(bs, _, _)| score < *bs) {
                 best_choice = Some((score, oi, Vec2::new(fx, fy)));

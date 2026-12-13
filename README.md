@@ -175,6 +175,45 @@ python tools\benchmark.py --input-dir train --out-dir out_shard1 --shard 1/4 --t
 
 ---
 
+## Cách 3: Chạy trên GitHub Actions (miễn phí, không tốn CPU máy cá nhân)
+
+Workflow [.github/workflows/ci_and_benchmark.yml](.github/workflows/ci_and_benchmark.yml) (`Cloud CI & 1000-Test Matrix Benchmark`) chạy hoàn toàn trên máy chủ GitHub (miễn phí không giới hạn trên repo public), tự cài Rust, biên dịch release, kiểm chứng 100% và xuất sẵn JSON cùng ảnh SVG.
+
+### 3.1 Tự động kiểm thử nhanh khi `push`
+
+Mỗi khi push thay đổi trong `fabric-nest/`, `tools/` hoặc file workflow lên nhánh `develop` hoặc `feat/**`, job `quick-verify` tự động chạy:
+- Toàn bộ 41 unit test (`cargo test --release --locked`) và biên dịch bản release.
+- Kiểm chứng 52 bộ `stress_tests/` (`--time-limit 3`).
+- Chạy 25 bộ đối chứng `train/` ở mốc 30 giây và in bảng so sánh ngay trong trang **Summary** của lần chạy.
+
+### 3.2 Chạy đủ 1.000 test chia 20 shard song song (qua giao diện web GitHub)
+
+1. Mở repo trên GitHub, chọn tab **Actions**.
+2. Ở cột trái, chọn workflow **Cloud CI & 1000-Test Matrix Benchmark**.
+3. Bấm nút **Run workflow** ở góc phải:
+   - **Use workflow from:** chọn nhánh `develop` (hoặc nhánh tính năng cần đo).
+   - **Run all 1,000 train/ tests across 20 parallel cloud runners (`run_full_1000`):** tích chọn (`true`).
+   - **Per-test time limit in seconds (`time_limit`):** nhập `30` để quét nhanh (~20 phút) hoặc `105` để chạy đúng mốc thi (~1 giờ 11 phút).
+4. Bấm **Run workflow**. Hệ thống sẽ chạy song song 20 máy (`Shard 1/20` đến `Shard 20/20`, mỗi máy 50 test), sau đó job `Aggregate All 1,000 Tests & Zip Outputs` tự gộp kết quả.
+5. Khi chạy xong, kéo xuống mục **Artifacts** ở cuối trang lần chạy và tải gói **`results_1000`** (lưu giữ 14 ngày; chứa `results_1000.zip` gồm 1.000 file JSON trong `json/`, 1.000 ảnh SVG trong `images/` và bảng tổng kết `summary.md`).
+
+### 3.3 Kích hoạt và tải kết quả nhanh bằng GitHub CLI (`gh`)
+
+Nếu máy đã cài và đăng nhập `gh`, có thể chạy trực tiếp từ terminal:
+
+```bash
+# Kích hoạt chạy 1.000 test ở mốc 105 giây trên nhánh develop
+gh workflow run ci_and_benchmark.yml --ref develop -f run_full_1000=true -f time_limit=105
+
+# Theo dõi tiến độ các lần chạy gần nhất
+gh run list --workflow=ci_and_benchmark.yml --limit 5
+
+# Tải artifact results_1000 sau khi hoàn tất (thay <RUN_ID> bằng mã lần chạy)
+gh run download <RUN_ID> -n results_1000 -D output_web/latest
+```
+
+---
+
 ## Kiến trúc thuật toán và kết quả thực nghiệm V1 -> V7
 
 ### Các thành phần cốt lõi

@@ -1,4 +1,4 @@
-name: Cloud CI & 1000-Test Matrix Benchmark
+name: Cloud CI & V10 Floor-80% Matrix Benchmark
 
 on:
   push:
@@ -8,17 +8,25 @@ on:
     paths:
       - "fabric-nest/**"
       - "tools/**"
+      - "holdout/**"
       - ".github/workflows/ci_and_benchmark.yml"
   pull_request:
     branches:
       - develop
+      - "feat/**"
   workflow_dispatch:
     inputs:
-      run_full_1000:
-        description: "Run all 1,000 train/ tests across 20 parallel cloud runners"
+      subset:
+        description: "Benchmark subset (hard45, hard100, below80, holdout, full)"
         required: false
-        type: boolean
-        default: false
+        type: choice
+        options:
+          - hard100
+          - hard45
+          - below80
+          - holdout
+          - full
+        default: "hard100"
       time_limit:
         description: "Per-test time limit in seconds (105 for contest benchmark)"
         required: false
@@ -30,8 +38,55 @@ env:
   RUSTFLAGS: "-C target-cpu=x86-64-v3"
 
 jobs:
+  compliance:
+    name: Contest Rules & Offline Compliance Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Static audit against test-ID lookup & network imports
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          cargo_toml = pathlib.Path("fabric-nest/Cargo.toml").read_text(encoding="utf-8")
+          banned_deps = ["reqwest", "ureq", "hyper", "tokio", "curl", "mio", "surf", "isahc"]
+          for dep in banned_deps:
+              if re.search(rf"\b{dep}\b", cargo_toml):
+                  print(f"COMPLIANCE FAIL: banned network crate '{dep}' in Cargo.toml", file=sys.stderr)
+                  sys.exit(1)
+
+          banned_code_patterns = [
+              (r'"set_\d', "hardcoded test filename literal"),
+              (r'"holdout_\d', "hardcoded holdout filename literal"),
+              (r"\bstd::net\b", "std::net usage"),
+              (r"\bTcpStream\b|\bUdpSocket\b", "network socket usage"),
+          ]
+
+          for rs in sorted(pathlib.Path("fabric-nest/src").rglob("*.rs")):
+              src = rs.read_text(encoding="utf-8")
+              # Strip #[cfg(test)] tail (always placed at end of module) and line comments
+              prod = src.split("#[cfg(test)]")[0]
+              clean_lines = []
+              for line in prod.splitlines():
+                  stripped = line.lstrip()
+                  if stripped.startswith("//"):
+                      continue
+                  clean_lines.append(line.split("//")[0])
+              prod_clean = "\n".join(clean_lines)
+              for pat, reason in banned_code_patterns:
+                  m = re.search(pat, prod_clean)
+                  if m:
+                      print(f"COMPLIANCE FAIL: {rs} contains {reason}: '{m.group(0)}'", file=sys.stderr)
+                      sys.exit(1)
+
+          print("Static compliance audit PASSED: 0 test-ID lookups, 0 network APIs.")
+          PY
+
   quick-verify:
-    name: Build, Unit Tests & 52 Stress Suite
+    name: Build, Unit Tests, Networkless Run & 52 Stress Suite
+    needs: compliance
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,13 +101,29 @@ jobs:
           workspaces: "fabric-nest -> target"
           shared-key: "x86-64-v3"
 
-      - name: Run all unit tests (release)
+      - name: Run all unit tests (release, zero warnings check)
         working-directory: fabric-nest
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3 -D warnings"
         run: cargo test --release --locked -- --test-threads=2
 
       - name: Build native release binary
         working-directory: fabric-nest
         run: cargo build --release --locked
+
+      - name: Offline network-isolated execution (`unshare -n`) on train & varied-LxW holdout
+        run: |
+          mkdir -p /tmp/netless_out
+          for f in \
+            train/set_000000.json \
+            holdout/holdout_000_varied_lw.json \
+            holdout/holdout_065_low_n_many_types.json \
+            holdout/holdout_095_garment_circles.json \
+            holdout/holdout_125_concave_cotile.json; do
+            bn=$(basename "$f")
+            sudo unshare -n ./fabric-nest/target/release/fabric-nest --time-limit 4 --seed 42 "$f" "/tmp/netless_out/$bn"
+            ./fabric-nest/target/release/fabric-nest --verify-only "$f" "/tmp/netless_out/$bn"
+          done
 
       - name: Verify 52 stress_tests
         run: |
@@ -68,21 +139,21 @@ jobs:
           s_rows = list(csv.DictReader(open("/tmp/stress.csv")))
           s_n = sum(int(r["n"]) for r in s_rows)
           s_ok = sum(1 for r in s_rows if r["valid"] == "True")
-          print(f"## Stress Gate Summary")
-          print(f"- **Stress Tests (52 files)**: `{s_ok}/{len(s_rows)}` valid | `total_n = {s_n}` (V7 ref: `1648`)")
+          print("## Stress & Offline Compliance Gate")
+          print(f"- Offline `unshare -n` check: `5/5` valid across varied `L x W`, circles, and concave garments")
+          print(f"- Stress Tests (52 files): `{s_ok}/{len(s_rows)}` valid | `total_n = {s_n}`")
           if s_ok != len(s_rows):
               sys.exit(1)
           PY
 
-  hard-diag-105s:
-    name: "Hard & Stratified 105s Shard ${{ matrix.shard }}/9"
+  benchmark-shard:
+    name: "Benchmark (${{ inputs.subset || 'hard100' }}) Shard ${{ matrix.shard }}/20"
     needs: quick-verify
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.run_full_1000 == true) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,246 +167,97 @@ jobs:
           workspaces: "fabric-nest -> target"
           shared-key: "x86-64-v3"
 
-      - name: Compile native binary for this runner
+      - name: Compile release binary
         working-directory: fabric-nest
         run: cargo build --release --locked
 
-      - name: Run 105s contest benchmark on shard ${{ matrix.shard }}/9 (45 hard + stratified sets)
+      - name: Select subset & run shard ${{ matrix.shard }}/20
         run: |
-          mkdir -p /tmp/hard45_in
-          for id in 000000 000012 000020 000043 000052 000056 000100 000105 000119 000134 \
-                    000181 000194 000200 000216 000223 000233 000239 000274 000285 000290 \
-                    000333 000341 000347 000491 000498 000499 000500 000547 000628 000652 \
-                    000659 000661 000702 000751 000760 000768 000791 000848 000861 000890 \
-                    000904 000921 000939 000948 000968; do
-            cp "train/set_${id}.json" "/tmp/hard45_in/set_${id}.json"
-          done
-          OUT="/tmp/hard_shard_${{ matrix.shard }}"
-          mkdir -p "$OUT/json" "$OUT/images"
+          SUBSET="${{ inputs.subset }}"
+          SUBSET="${SUBSET:-hard100}"
           TL="${{ inputs.time_limit }}"
           TL="${TL:-105}"
-          python3 tools/benchmark.py \
-            --bin fabric-nest/target/release/fabric-nest \
-            --input-dir /tmp/hard45_in \
-            --out-dir "$OUT/json" \
-            --shard "${{ matrix.shard }}/9" \
-            --time-limit "$TL" \
-            --seed 42 \
-            --csv "$OUT/hard_shard_${{ matrix.shard }}.csv"
-          for jf in "$OUT/json"/set_*.json; do
-            base=$(basename "$jf" .json)
-            python3 tools/render_svg.py "train/${base}.json" "$jf" "$OUT/images/${base}.svg" >/dev/null
-          done
-
-      - name: Upload hard-diag shard
-        uses: actions/upload-artifact@v4
-        with:
-          name: hard-shard-${{ matrix.shard }}
-          path: /tmp/hard_shard_${{ matrix.shard }}
-          retention-days: 7
-
-  aggregate-hard-diag:
-    name: Aggregate 22 Hard Diagnostic & 25 Stratified (105s vs V6/V7)
-    needs: hard-diag-105s
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.run_full_1000 == true) }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all 9 hard-diag shards
-        uses: actions/download-artifact@v4
-        with:
-          pattern: hard-shard-*
-          path: /tmp/hard_shards
-
-      - name: Compare V9 (105s) against V6 (105s) and V7 (105s)
-        run: |
-          MERGED="/tmp/v9_hard_diag_105s"
-          mkdir -p "$MERGED/json" "$MERGED/images"
-          cp /tmp/hard_shards/hard-shard-*/json/set_*.json "$MERGED/json/"
-          cp /tmp/hard_shards/hard-shard-*/images/set_*.svg "$MERGED/images/"
-
-          python3 - <<'PY' | tee "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          import csv, glob, sys
-          base = {
-              'set_000000.json': (29, 32, 89.22), 'set_000012.json': (22, 23, 79.01),
-              'set_000020.json': (32, 34, 80.01), 'set_000043.json': (20, 22, 75.31),
-              'set_000052.json': (14, 13, 78.93), 'set_000056.json': (6, 7, 77.62),
-              'set_000100.json': (15, 16, 76.08), 'set_000105.json': (20, 22, 77.39),
-              'set_000119.json': (14, 15, 78.53), 'set_000134.json': (24, 27, 81.59),
-              'set_000181.json': (21, 23, 77.70), 'set_000194.json': (28, 31, 82.03),
-              'set_000200.json': (19, 19, 76.01), 'set_000216.json': (9, 10, 79.91),
-              'set_000223.json': (8, 8, 68.15),   'set_000233.json': (17, 16, 79.14),
-              'set_000239.json': (33, 33, 80.29), 'set_000274.json': (25, 24, 76.36),
-              'set_000285.json': (9, 10, 80.22),  'set_000290.json': (17, 17, 75.68),
-              'set_000333.json': (23, 23, 77.86), 'set_000341.json': (7, 8, 75.85),
-              'set_000347.json': (38, 38, 88.65), 'set_000491.json': (14, 14, 73.14),
-              'set_000498.json': (12, 12, 72.49), 'set_000499.json': (6, 6, 71.04),
-              'set_000500.json': (9, 10, 77.77),  'set_000547.json': (25, 26, 75.53),
-              'set_000628.json': (10, 10, 74.18), 'set_000652.json': (39, 39, 87.81),
-              'set_000659.json': (5, 5, 67.98),   'set_000661.json': (11, 11, 75.30),
-              'set_000702.json': (15, 17, 76.31), 'set_000751.json': (8, 8, 69.41),
-              'set_000760.json': (23, 26, 79.24), 'set_000768.json': (14, 14, 72.62),
-              'set_000791.json': (6, 6, 69.17),   'set_000848.json': (11, 12, 78.13),
-              'set_000861.json': (19, 20, 78.40), 'set_000890.json': (18, 18, 71.71),
-              'set_000904.json': (15, 16, 78.14), 'set_000921.json': (11, 10, 74.75),
-              'set_000939.json': (29, 33, 81.13), 'set_000948.json': (5, 5, 65.49),
-              'set_000968.json': (7, 7, 69.60),
-          }
-          diag22 = [
-              498, 768, 491, 274, 547, 290, 948, 659, 223, 791, 751, 968, 499,
-              628, 890, 661, 239, 119, 904, 921, 52, 233
-          ]
-          strat25 = [
-              0, 12, 20, 43, 52, 56, 100, 105, 134, 181, 194, 200, 216, 285,
-              333, 341, 347, 500, 652, 702, 760, 848, 861, 939, 948
-          ]
-          rows = {}
-          for p in sorted(glob.glob("/tmp/hard_shards/hard-shard-*/hard_shard_*.csv")):
-              for r in csv.DictReader(open(p)):
-                  rows[r["file"]] = r
-          ok = sum(1 for r in rows.values() if r["valid"] == "True")
-          print(f"# V9 Cloud 105s Benchmark Report ({ok}/{len(rows)} VALID)\n")
-          if ok != 45 or len(rows) != 45:
-              print(f"ERROR: expected 45/45 valid, got {ok}/{len(rows)}")
-              sys.exit(1)
-
-          def report_subset(title, id_list):
-              fns = [f"set_{i:06d}.json" for i in id_list]
-              t6 = sum(base[f][0] for f in fns)
-              t7 = sum(base[f][1] for f in fns)
-              t9 = sum(int(rows[f]["n"]) for f in fns)
-              u7 = sum(base[f][2] for f in fns) / len(fns)
-              u9 = sum(float(rows[f]["utilization"]) * 100 for f in fns) / len(fns)
-              ge80_7 = sum(1 for f in fns if base[f][2] >= 80.0)
-              ge80_9 = sum(1 for f in fns if float(rows[f]["utilization"]) * 100 >= 80.0)
-              wins = sum(1 for f in fns if int(rows[f]["n"]) > base[f][1])
-              losses = sum(1 for f in fns if int(rows[f]["n"]) < base[f][1])
-              print(f"## {title}")
-              print(f"- **Sets**: V6=`{t6}` | V7=`{t7}` | **V9=`{t9}` (`{t9-t7:+d}` vs V7, `{t9-t6:+d}` vs V6)** | Wins=`{wins}`, Losses=`{losses}`")
-              print(f"- **Mean Util**: V7=`{u7:.2f}%` -> **V9=`{u9:.2f}%` (`{u9-u7:+.2f}%`)** | Sets >= 80%: V7=`{ge80_7}/{len(fns)}` -> **V9=`{ge80_9}/{len(fns)}`**\n")
-              print("| File | V6 (105s) | V7 (105s) | V9 (105s) | Delta vs V7 | V7 Util | V9 Util | Time |")
-              print("|---|---:|---:|---:|---:|---:|---:|---:|")
-              for f in fns:
-                  n6, n7, bu7 = base[f]
-                  n9 = int(rows[f]["n"])
-                  bu9 = float(rows[f]["utilization"]) * 100
-                  print(f"| `{f}` | {n6} | {n7} | **{n9}** | {n9-n7:+d} | {bu7:.2f}% | **{bu9:.2f}%** | {rows[f]['elapsed_sec']}s |")
-              print()
-
-          report_subset("22 V7 Hardest Waste-Report Diagnostic Sets (105s)", diag22)
-          report_subset("25 Stratified CI Benchmark Sets (105s)", strat25)
-          report_subset("All 45 Combined Benchmark Sets (105s)", sorted(set(diag22) | set(strat25)))
-          PY
-
-          cd /tmp
-          zip -q -r /tmp/v9_hard_diag_105s.zip v9_hard_diag_105s
-
-      - name: Upload complete v9_hard_diag_105s.zip (45 JSONs + 45 SVGs + Summary)
-        uses: actions/upload-artifact@v4
-        with:
-          name: v9-hard-diag-105s
-          path: /tmp/v9_hard_diag_105s.zip
-          retention-days: 14
-
-  full-1000-shard:
-    name: "Shard ${{ matrix.shard }}/20 (50 tests)"
-    needs: quick-verify
-    if: github.event_name == 'workflow_dispatch' && inputs.run_full_1000 == true
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build portable AVX2 release binary on runner CPU
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo registry and build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "fabric-nest -> target"
-          shared-key: "x86-64-v3"
-
-      - name: Compile native binary for this runner
-        working-directory: fabric-nest
-        run: cargo build --release --locked
-
-      - name: Run 50 tests for shard ${{ matrix.shard }}/20 + render SVGs
-        run: |
+          IN_DIR="/tmp/bench_in"
           OUT="/tmp/shard_${{ matrix.shard }}"
           mkdir -p "$OUT/json" "$OUT/images"
+
+          python3 tools/floor_report.py \
+            --select "$SUBSET" \
+            --baseline tools/baseline.csv \
+            --train-dir train \
+            --holdout-dir holdout \
+            --out-dir "$IN_DIR"
+
           python3 tools/benchmark.py \
             --bin fabric-nest/target/release/fabric-nest \
-            --input-dir train \
+            --input-dir "$IN_DIR" \
             --out-dir "$OUT/json" \
             --shard "${{ matrix.shard }}/20" \
-            --time-limit "${{ inputs.time_limit }}" \
+            --time-limit "$TL" \
             --seed 42 \
             --csv "$OUT/shard_${{ matrix.shard }}.csv"
-          for jf in "$OUT/json"/set_*.json; do
-            base=$(basename "$jf" .json)
-            python3 tools/render_svg.py "train/${base}.json" "$jf" "$OUT/images/${base}.svg" >/dev/null
+
+          for jf in "$OUT/json"/*.json; do
+            [ -e "$jf" ] || continue
+            bn=$(basename "$jf")
+            stem="${bn%.json}"
+            python3 tools/render_svg.py "$IN_DIR/$bn" "$jf" "$OUT/images/${stem}.svg" >/dev/null
           done
 
-      - name: Upload shard output
+      - name: Upload shard artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shard-${{ matrix.shard }}
+          name: bench-shard-${{ matrix.shard }}
           path: /tmp/shard_${{ matrix.shard }}
           retention-days: 7
 
-  aggregate-1000:
-    name: Aggregate All 1,000 Tests & Zip Outputs
-    needs: full-1000-shard
-    if: github.event_name == 'workflow_dispatch' && inputs.run_full_1000 == true
+  aggregate-report:
+    name: "Aggregate Floor-80% & Non-Regression Report (${{ inputs.subset || 'hard100' }})"
+    needs: benchmark-shard
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all 20 shards
+      - name: Download all 20 benchmark shards
         uses: actions/download-artifact@v4
         with:
-          pattern: shard-*
+          pattern: bench-shard-*
           path: /tmp/all_shards
 
-      - name: Merge 1,000 JSONs + 1,000 SVGs and summarize vs V6 & V7
+      - name: Generate Floor-80% & Baseline comparison report
         run: |
-          MERGED="/tmp/results_1000"
+          SUBSET="${{ inputs.subset }}"
+          SUBSET="${SUBSET:-hard100}"
+          MERGED="/tmp/v10_${SUBSET}_results"
+          IN_DIR="/tmp/bench_in"
           mkdir -p "$MERGED/json" "$MERGED/images"
-          cp /tmp/all_shards/shard-*/json/set_*.json "$MERGED/json/"
-          cp /tmp/all_shards/shard-*/images/set_*.svg "$MERGED/images/"
 
-          python3 - <<'PY' | tee "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          import csv, glob, statistics
-          rows = []
-          for p in sorted(glob.glob("/tmp/all_shards/shard-*/shard_*.csv")):
-              rows.extend(csv.DictReader(open(p)))
-          rows.sort(key=lambda r: r["file"])
-          valid = sum(1 for r in rows if r["valid"] == "True")
-          tot_n = sum(int(r["n"]) for r in rows)
-          tot_wa = sum(float(r["waste_area"]) for r in rows)
-          utils = [float(r["utilization"]) * 100 for r in rows]
-          ge80 = sum(1 for u in utils if u >= 80.0)
-          ge85 = sum(1 for u in utils if u >= 85.0)
-          ge90 = sum(1 for u in utils if u >= 90.0)
-          print(f"# Full 1,000-Test Cloud Benchmark Summary")
-          print(f"- **Valid**: `{valid}/{len(rows)}`")
-          print(f"- **Total Complete Sets (`total_n`)**: `{tot_n:,}` (vs V7 `18,638` -> **`{tot_n - 18638:+,}` sets**; vs V6 `17,927` -> **`{tot_n - 17927:+,}` sets**)")
-          print(f"- **Mean Utilization**: `{statistics.mean(utils):.2f}%` (vs V7 `80.10%` -> **`{statistics.mean(utils) - 80.10:+.2f}%`**)")
-          print(f"- **Median / P90 / Max**: `{statistics.median(utils):.2f}%` / `{sorted(utils)[int(0.9*len(utils))]:.2f}%` / `{max(utils):.2f}%`")
-          print(f"- **Total Waste Area (`WA`)**: `{tot_wa:,.2f} mm^2`")
-          print(f"- **Tests >= 80% / >= 85% / >= 90%**: `{ge80}` / `{ge85}` / `{ge90}` (vs V7 `517` / `80` / `0`)")
-          PY
+          python3 tools/floor_report.py \
+            --select "$SUBSET" \
+            --baseline tools/baseline.csv \
+            --train-dir train \
+            --holdout-dir holdout \
+            --out-dir "$IN_DIR"
+
+          cp /tmp/all_shards/bench-shard-*/json/*.json "$MERGED/json/"
+          cp /tmp/all_shards/bench-shard-*/images/*.svg "$MERGED/images/"
+
+          python3 tools/floor_report.py \
+            --report \
+            --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
+            --baseline tools/baseline.csv \
+            --input-dir "$IN_DIR" \
+            --summary-out "$MERGED/summary.md" \
+            --hard-time-cap 120.0
+          cat "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
           cd /tmp
-          zip -q -r /tmp/results_1000.zip results_1000
+          zip -q -r "/tmp/v10_${SUBSET}_results.zip" "v10_${SUBSET}_results"
 
-      - name: Upload complete results_1000.zip (1,000 JSONs + 1,000 SVGs)
+      - name: Upload merged results zip
         uses: actions/upload-artifact@v4
         with:
-          name: results_1000
-          path: /tmp/results_1000.zip
+          name: v10-${{ inputs.subset || 'hard100' }}-results
+          path: /tmp/v10_${{ inputs.subset || 'hard100' }}_results.zip
           retention-days: 14

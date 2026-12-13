@@ -158,6 +158,8 @@ impl PreparedProblem {
                                 area,
                                 pivot,
                                 &candidate_angles,
+                                sheet_l,
+                                sheet_w,
                                 continuous_rot,
                                 STAGE1_SAFE_GAP,
                                 prep_deadline,
@@ -862,6 +864,27 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         &mut best_insts,
     );
 
+    // --- STAGE 1C-ORTH (W5): Dedicated Pure-Orthogonal Flat-Seam Safety Floor ---
+    // Guarantees zero-shear 0/90-deg MBR variants are always evaluated head-to-head against tilted bands.
+    let now_orth = Instant::now();
+    if best_n < prep.n_max_strict && now_orth + Duration::from_millis(120) < deadline {
+        let orth_cap = Duration::from_secs_f64((safe_secs * 0.035 * thread_scale).clamp(0.15, 2.20));
+        if let Some(orth_cand) = lattice::solve_pure_orthogonal_floor(
+            &prep,
+            &lattice_cells,
+            best_n,
+            (now_orth + orth_cap).min(deadline),
+        ) {
+            consider_stage1_cand(
+                orth_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+    }
+
     // --- STAGE 1E: Continuous Exact-Contour Skyline + Bidirectional Jostle Metaheuristic ---
     // Targets multi-type / low-to-medium-`n` garment sets (`n <= 20` or `util < 83%`) where mixed
     // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
@@ -964,12 +987,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
-    // --- STAGE 1D: Exact Mixed-Set Tail-Box & Large-Cavity Appender ---
-    // Packs +1..+2 free-rotated mixed sets into open right-tail slack (e.g. `395 x 1500 mm` on `set_000119`)
-    // and `>= 35,000 mm^2` interior voids without adding homogeneous columns to existing crystal bands!
+    // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
     if best_n > 0 && best_n < prep.n_max_strict && now_tail + Duration::from_millis(120) < deadline {
-        let tail_cap = Duration::from_secs_f64((safe_secs * 0.05).clamp(0.20, 1.40));
+        let free_ratio = (problem.sheet_area() - (best_n as f64) * problem.set_area())
+            / problem.set_area().max(1.0);
+        let tail_frac = if free_ratio >= 0.85 { 0.085 } else { 0.05 };
+        let tail_cap = Duration::from_secs_f64((safe_secs * tail_frac * thread_scale).clamp(0.25, 3.20));
         if let Some(appended) = constructive::try_append_sets_into_tail_and_cavities(
             &prep,
             &lattice_cells,

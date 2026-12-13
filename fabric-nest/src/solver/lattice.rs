@@ -1432,7 +1432,7 @@ pub fn best_cells_for_spec(
     };
     all_cells.sort_by(|a, b| strip_key(b).total_cmp(&strip_key(a)));
 
-    let lead_quota = 2.min(k);
+    let lead_quota = 4.min(k);
     for c in &all_cells {
         if selected.len() >= lead_quota {
             break;
@@ -1442,12 +1442,24 @@ pub fn best_cells_for_spec(
         }
     }
 
-    // Reserve dedicated early slots (within `0..4`) for flat-seam MBR Horizontal & MBR Vertical cells
-    if k >= 4 && !pp.candidate_angles.is_empty() {
-        let mbr_h = pp.candidate_angles[0];
-        let mbr_v = (mbr_h + FRAC_PI_2).rem_euclid(PI);
-        for target_ax in [mbr_h, mbr_v] {
-            if selected.len() >= 4 {
+    // Reserve dedicated orthogonal slots (`4..6`) using the true minimum-bounding-rectangle horizontal & vertical axes
+    if k >= 6 && !pp.candidate_angles.is_empty() {
+        let true_mbr_h = all_cells
+            .iter()
+            .filter(|c| c.members.len() == 1)
+            .min_by(|a, b| (a.comb_w * a.comb_h).total_cmp(&(b.comb_w * b.comb_h)))
+            .map(|c| {
+                let th = c.members[0].tf.theta.rem_euclid(PI);
+                if c.comb_w >= c.comb_h {
+                    th
+                } else {
+                    (th + FRAC_PI_2).rem_euclid(PI)
+                }
+            })
+            .unwrap_or_else(|| pp.candidate_angles[0].rem_euclid(PI));
+        let true_mbr_v = (true_mbr_h + FRAC_PI_2).rem_euclid(PI);
+        for target_ax in [true_mbr_h, true_mbr_v] {
+            if selected.len() >= 6 {
                 break;
             }
             let already_has_ax = selected.iter().any(|p| {
@@ -1470,7 +1482,7 @@ pub fn best_cells_for_spec(
         }
     }
 
-    let strip_quota = ((k * 3) / 4).max(selected.len()).min(k);
+    let strip_quota = ((k * 7) / 10).max(selected.len()).min(k);
     for c in &all_cells {
         if selected.len() >= strip_quota {
             break;
@@ -1491,10 +1503,10 @@ pub fn best_cells_for_spec(
         }
     }
 
-    // Insert the complementary 2-member pair orientation at middle slot `4` (never touching `0..4` top strip slots
-    // or `len-4..len` `prefer_bulk_cell` tail slots needed by `set_000020`!) so `find_self_orthogonal_lane_split`
+    // Insert the complementary 2-member pair orientation at middle slot `6` (never touching `0..4` top strip slots
+    // or `len-3..len` `prefer_bulk_cell` tail slots needed by `set_000020`!) so `find_self_orthogonal_lane_split`
     // always sees both upright and horizontal 2-member pair cells!
-    if k >= 6 && selected.len() >= 5 {
+    if k >= 7 && selected.len() >= 7 {
         for want_upright in [true, false] {
             let has_orient_pair = selected
                 .iter()
@@ -1505,7 +1517,10 @@ pub fn best_cells_for_spec(
                         && (c.comb_h > c.comb_w) == want_upright
                         && is_distinct(c, &selected)
                 }) {
-                    selected.insert(4, pair_c.clone());
+                    selected.insert(6, pair_c.clone());
+                    if selected.len() > k + 1 {
+                        selected.remove(7);
+                    }
                     break;
                 }
             }
@@ -1720,6 +1735,41 @@ fn attach_zero_period_co_guests(
                     {
                         continue;
                     }
+                    let mut local_aligned: Vec<(PlacedInstance, f64)> = Vec::new();
+                    if continuous
+                        && !matches!(prep.problem.pieces[g_idx].shape, Shape::Circle { .. })
+                        && !guest_protos[g_idx].is_empty()
+                    {
+                        let base_g_th = guest_protos[g_idx][0].0.tf.theta;
+                        let u_ang = cell.u.y.atan2(cell.u.x);
+                        let v_ang = cell.v.y.atan2(cell.v.x);
+                        for ax in [u_ang, u_ang + PI, v_ang, v_ang + PI] {
+                            let th = (base_g_th + ax).rem_euclid(TAU);
+                            if angle_allowed(prep, th)
+                                && !guest_protos[g_idx].iter().any(|(p, _)| {
+                                    let d = (p.tf.theta - th).abs().rem_euclid(TAU);
+                                    d < 0.035 || (TAU - d) < 0.035
+                                })
+                                && !local_aligned.iter().any(|(p, _)| {
+                                    let d = (p.tf.theta - th).abs().rem_euclid(TAU);
+                                    d < 0.035 || (TAU - d) < 0.035
+                                })
+                            {
+                                let gp = &prep.pieces[g_idx];
+                                let raw = build_instance(
+                                    prep,
+                                    g_idx,
+                                    0,
+                                    RigidTransform::around_pivot(th, gp.pivot, Vec2::ZERO),
+                                );
+                                let cx = 0.5 * (raw.aabb.min_x + raw.aabb.max_x);
+                                let cy = 0.5 * (raw.aabb.min_y + raw.aabb.max_y);
+                                let centered = translate_instance(&raw, 0, Vec2::new(-cx, -cy));
+                                let md = centered.aabb.width().min(centered.aabb.height());
+                                local_aligned.push((centered, md));
+                            }
+                        }
+                    }
                     let protos = &guest_protos[g_idx];
                     let max_slots = if peaks.len() >= 2
                         && prep.pieces[g_idx].area * 2.0 <= void_budget * 0.80
@@ -1734,7 +1784,7 @@ fn attach_zero_period_co_guests(
                             break;
                         }
                         let mut placed_here: Option<PlacedInstance> = None;
-                        'proto_try: for (proto, min_dim) in protos {
+                        'proto_try: for (proto, min_dim) in protos.iter().chain(local_aligned.iter()) {
                             if *min_dim > p_clr * 2.9 + 38.0 {
                                 continue;
                             }
@@ -1783,6 +1833,93 @@ fn attach_zero_period_co_guests(
                         }
                     }
                 }
+                // W1 Row-Preserving Elastic Co-Tiling:
+                // When zero-period co-tiling missed a slender guest only because the inter-row oval was 3..22 mm
+                // too tight vertically, absorb unused top margin `W - (comb_h + (rows - 1) * v.y)` into `v.y`
+                // without losing a single row in `W` or expanding `u.x`!
+                if cell.co_guests.is_empty()
+                    && cell.u.y.abs() <= 1e-9
+                    && cell.bulk_density < 0.85
+                    && Instant::now() < deadline
+                {
+                    let sheet_w = prep.problem.width;
+                    let w_avail = sheet_w - 2e-4;
+                    if cell.comb_h <= w_avail && cell.v.y > 1.0 {
+                        let rows = (((w_avail - cell.comb_h) / cell.v.y).floor() as usize) + 1;
+                        if rows >= 2 {
+                            let top_slack =
+                                w_avail - (cell.comb_h + ((rows - 1) as f64) * cell.v.y);
+                            let dv_max = ((top_slack - 1.2) / ((rows - 1) as f64)).min(24.0);
+                            if dv_max >= 3.5 {
+                                let new_v = Vec2::new(cell.v.x, cell.v.y + dv_max * 0.88);
+                                let mut ring_el = Vec::with_capacity(cell.members.len() * 9);
+                                for j in -1..=1isize {
+                                    for i in -1..=1isize {
+                                        let d = cell.u * (i as f64) + new_v * (j as f64);
+                                        for m in &cell.members {
+                                            ring_el.push(translate_instance(m, 0, d));
+                                        }
+                                    }
+                                }
+                                let mid_pt = Vec2::new(
+                                    0.5 * cell.comb_w + 0.5 * new_v.x,
+                                    0.5 * (cell.comb_h + new_v.y),
+                                );
+                                let h_qty = prep.problem.pieces[h_idx].quantity.max(1);
+                                'el_guest: for &g_idx in &guest_specs {
+                                    let g_qty = prep.problem.pieces[g_idx].quantity;
+                                    if g_idx == h_idx
+                                        || g_qty == 0
+                                        || prep.pieces[g_idx].area > void_budget * 0.92
+                                        || g_qty * cell.members.len() < h_qty
+                                    {
+                                        continue;
+                                    }
+                                    for (proto, _) in &guest_protos[g_idx] {
+                                        for &(ox, oy) in &[
+                                            (0.0_f64, 0.0_f64),
+                                            (0.0, 0.5 * (new_v.y - cell.comb_h)),
+                                            (-16.0, 0.0),
+                                            (16.0, 0.0),
+                                            (0.0, -10.0),
+                                            (0.0, 10.0),
+                                        ] {
+                                            let cand = translate_instance(
+                                                proto,
+                                                0,
+                                                mid_pt + Vec2::new(ox, oy),
+                                            );
+                                            let cs = std::slice::from_ref(&cand);
+                                            if groups_violate(&ring_el, cs, Vec2::ZERO, prep, safe_gap)
+                                            {
+                                                continue;
+                                            }
+                                            let clash = NEIGHBORS_8.iter().any(|&(ni, nj)| {
+                                                let d =
+                                                    cell.u * (ni as f64) + new_v * (nj as f64);
+                                                groups_violate(cs, cs, d, prep, safe_gap)
+                                            });
+                                            if !clash {
+                                                cell.v = new_v;
+                                                cell.bulk_density = cluster_area
+                                                    / cell.u.cross(new_v).abs().max(1.0);
+                                                cell.top_shelf_h = (w_avail
+                                                    - (cell.comb_h
+                                                        + ((rows - 1) as f64) * new_v.y))
+                                                    .max(0.0);
+                                                cell.co_guests.push(CoTileSlot {
+                                                    guest_spec: g_idx,
+                                                    guest_protos: vec![cand],
+                                                });
+                                                break 'el_guest;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         });
 }
@@ -1793,11 +1930,11 @@ pub fn compute_all_lattice_cells(
 ) -> Vec<Vec<LatticeCell>> {
     let now = Instant::now();
     let rem = deadline.saturating_duration_since(now).as_secs_f64();
-    let co_reserve = Duration::from_secs_f64((rem * 0.16).clamp(0.04, 0.48));
+    let co_reserve = Duration::from_secs_f64((rem * 0.22).clamp(0.06, 0.85));
     let synth_dl = deadline.checked_sub(co_reserve).unwrap_or(deadline).max(now);
     let mut cells: Vec<Vec<LatticeCell>> = (0..prep.pieces.len())
         .into_par_iter()
-        .map(|spec_idx| best_cells_for_spec(prep, spec_idx, 8, synth_dl))
+        .map(|spec_idx| best_cells_for_spec(prep, spec_idx, 10, synth_dl))
         .collect();
     attach_zero_period_co_guests(prep, &mut cells, deadline);
     cells
@@ -2721,7 +2858,7 @@ fn find_best_horizontal_lane_split(
     Some((ia, ib, split_y, fill))
 }
 
-pub const NUM_LATTICE_VARIANTS: usize = 22;
+pub const NUM_LATTICE_VARIANTS: usize = 28;
 
 #[inline]
 fn est_lane_band_x(cell: &LatticeCell, need: usize, lane_h: f64) -> f64 {
@@ -2825,17 +2962,23 @@ fn find_finite_multi_lane_superband(
 
     let mut best_plan: Option<(f64, Vec<(usize, usize, f64, f64)>)> = None;
 
-    for (ia, ca) in cells[spec_a].iter().take(6).enumerate() {
-        if ca.u.y.abs() > 1e-9
-            || ca.v.y <= 1.0
+    for (ia, ca) in cells[spec_a].iter().take(7).enumerate() {
+        let uy_pad_a = if low_n_mode && ca.u.y.abs() <= 0.36 * ca.v.y {
+            ca.u.y.abs()
+        } else if ca.u.y.abs() <= 1e-9 {
+            0.0
+        } else {
+            continue;
+        };
+        if ca.v.y <= 1.0
             || (pure_orth && !ca.is_flat_orthogonal())
-            || ca.comb_h >= w_avail - safe_gap - 40.0
+            || ca.comb_h + uy_pad_a >= w_avail - safe_gap - 40.0
         {
             continue;
         }
-        let max_ra = (((w_avail - ca.comb_h) / ca.v.y).floor() as usize + 1).clamp(1, 12);
+        let max_ra = (((w_avail - ca.comb_h - uy_pad_a) / ca.v.y).floor() as usize + 1).clamp(1, 12);
         for ra in 1..=max_ra {
-            let ha = ((ra - 1) as f64) * ca.v.y + ca.comb_h;
+            let ha = ((ra - 1) as f64) * ca.v.y + ca.comb_h + uy_pad_a;
             let rem_h1 = w_avail - ha - safe_gap - 0.5;
             if rem_h1 < 45.0 {
                 break;
@@ -2852,20 +2995,27 @@ fn find_finite_multi_lane_superband(
                 if !solo_b.is_finite() {
                     continue;
                 }
-                for (ib, cb) in cells[spec_b].iter().take(6).enumerate() {
-                    if cb.u.y.abs() > 1e-9
-                        || cb.v.y <= 1.0
+                for (ib, cb) in cells[spec_b].iter().take(7).enumerate() {
+                    let uy_pad_b = if low_n_mode && cb.u.y.abs() <= 0.36 * cb.v.y {
+                        cb.u.y.abs()
+                    } else if cb.u.y.abs() <= 1e-9 {
+                        0.0
+                    } else {
+                        continue;
+                    };
+                    if cb.v.y <= 1.0
                         || (pure_orth && !cb.is_flat_orthogonal())
-                        || cb.comb_h > rem_h1
+                        || cb.comb_h + uy_pad_b > rem_h1
                     {
                         continue;
                     }
-                    let max_rb = (((rem_h1 - cb.comb_h) / cb.v.y).floor() as usize + 1).clamp(1, 12);
+                    let max_rb = (((rem_h1 - cb.comb_h - uy_pad_b) / cb.v.y).floor() as usize + 1)
+                        .clamp(1, 12);
 
                     // 1) 2-Lane evaluation (maximizing rows of B in `rem_h1`)
                     {
                         let rb = max_rb;
-                        let hb = ((rb - 1) as f64) * cb.v.y + cb.comb_h;
+                        let hb = ((rb - 1) as f64) * cb.v.y + cb.comb_h + uy_pad_b;
                         let span_fill = (ha + hb) / w_avail;
                         let xb = est_lane_band_x(cb, rem_b, hb + 0.25);
                         let max_x = xa.max(xb);
@@ -2892,7 +3042,7 @@ fn find_finite_multi_lane_superband(
                     // 2) 3-Lane Superband evaluation (`low_n_mode` only: stacks 3 specs across `W`)
                     if low_n_mode && candidates.len() >= 2 {
                         for rb in 1..=max_rb.min(4) {
-                            let hb = ((rb - 1) as f64) * cb.v.y + cb.comb_h;
+                            let hb = ((rb - 1) as f64) * cb.v.y + cb.comb_h + uy_pad_b;
                             let rem_h2 = rem_h1 - hb - safe_gap - 0.5;
                             if rem_h2 < 55.0 {
                                 break;
@@ -2911,16 +3061,22 @@ fn find_finite_multi_lane_superband(
                                 if !solo_c.is_finite() {
                                     continue;
                                 }
-                                for (ic, cc) in cells[spec_c].iter().take(4).enumerate() {
-                                    if cc.u.y.abs() > 1e-9
-                                        || cc.v.y <= 1.0
+                                for (ic, cc) in cells[spec_c].iter().take(5).enumerate() {
+                                    let uy_pad_c = if cc.u.y.abs() <= 0.36 * cc.v.y {
+                                        cc.u.y.abs()
+                                    } else {
+                                        continue;
+                                    };
+                                    if cc.v.y <= 1.0
                                         || (pure_orth && !cc.is_flat_orthogonal())
-                                        || cc.comb_h > rem_h2
+                                        || cc.comb_h + uy_pad_c > rem_h2
                                     {
                                         continue;
                                     }
-                                    let rc = (((rem_h2 - cc.comb_h) / cc.v.y).floor() as usize) + 1;
-                                    let hc = ((rc - 1) as f64) * cc.v.y + cc.comb_h;
+                                    let rc = (((rem_h2 - cc.comb_h - uy_pad_c) / cc.v.y).floor()
+                                        as usize)
+                                        + 1;
+                                    let hc = ((rc - 1) as f64) * cc.v.y + cc.comb_h + uy_pad_c;
                                     let span_fill = (ha + hb + hc) / w_avail;
                                     if span_fill < 0.85 {
                                         continue;
@@ -3029,6 +3185,7 @@ fn score_candidate_band_profile(
     let proj_max_x = (raw_max_x - est_slide).max(prev_max);
     let mut sum_right = 0.0_f64;
     let mut sum_seam_gap = 0.0_f64;
+    let mut max_seam_gap = 0.0_f64;
     for b in 0..SEAM_BINS {
         let rx = if right_x[b] > 0.0 {
             (right_x[b] - est_slide).max(prev_prof[b])
@@ -3037,7 +3194,11 @@ fn score_candidate_band_profile(
         };
         sum_right += rx;
         if prev_max > 50.0 && left_x[b].is_finite() {
-            sum_seam_gap += ((left_x[b] - est_slide) - prev_prof[b] - safe_gap).max(0.0);
+            let g = ((left_x[b] - est_slide) - prev_prof[b] - safe_gap).max(0.0);
+            sum_seam_gap += g;
+            if g > max_seam_gap {
+                max_seam_gap = g;
+            }
         }
     }
     let mean_right_x = sum_right / (SEAM_BINS as f64);
@@ -3046,7 +3207,9 @@ fn score_candidate_band_profile(
     } else {
         0.0
     };
-    0.58 * proj_max_x + 0.42 * mean_right_x + 0.36 * mean_seam_void
+    // Penalize both average seam gap and deep opposite-slope V-wedge peak (`max_seam_gap > 140 mm`)
+    let wedge_pen = (max_seam_gap - 140.0).max(0.0) * 0.16;
+    0.58 * proj_max_x + 0.42 * mean_right_x + 0.42 * mean_seam_void + wedge_pen
 }
 
 /// Stamps verified zero-period `CoTileSlot` guests into the exact post-slide cell sites of a committed host band.
@@ -3208,7 +3371,7 @@ fn find_self_orthogonal_lane_split(
                     let (xb, _, _) =
                         simulate_exact_finite_band(cb, quota_b, split_y + safe_gap, y_hi);
                     let mix_x = xa.max(xb);
-                    if mix_x + 32.0 < best_solo_x
+                    if mix_x + 20.0 < best_solo_x
                         && best_mix.as_ref().is_none_or(|(bx, _, _, _, _)| mix_x + 0.5 < *bx)
                     {
                         best_mix = Some((mix_x, ia, ib, split_y, quota_a));
@@ -3239,7 +3402,10 @@ pub fn pack_lattice_for_n(
     }
 
     let raw_var = variant % NUM_LATTICE_VARIANTS;
-    let is_v9_crystal_regime = raw_var >= 16;
+    let is_v9_crystal_regime = matches!(raw_var, 16..=22 | 24..=27);
+    let is_cotile_priority = matches!(raw_var, 15 | 23 | 24);
+    let is_w2_superblock_regime = matches!(raw_var, 25 | 26);
+    let is_w4_seam_roof_regime = raw_var == 27;
     let v_mod = match raw_var {
         0..=15 => raw_var,
         16 => 2,
@@ -3247,26 +3413,36 @@ pub fn pack_lattice_for_n(
         18 => 6,
         19 => 9,
         20 => 11,
-        _ => 14,
+        21 => 14,
+        22 => 13, // W5: Pure-Orthogonal + CrystalCore + Reserved Roof
+        23 => 15, // W1: Full-band Elastic Co-Tiling priority
+        24 => 15, // W1: CrystalCore + Elastic Co-Tiling priority
+        25 => 11, // W2: Multi-lane Superband + CrystalCore for fragmented sets
+        26 => 4,  // W2: SuperColumn + Dual-Lane for medium/low-n multi-type sets
+        _ => 12,  // W4: Strict Seam-Slope Alignment + Wide Pre-Reserved Roof Corridor + CrystalCore
     };
     let total_pieces = n_sets * prep.pieces_per_set;
     let set_area = prep.problem.set_area().max(1.0);
+    let w = prep.problem.width;
+    let w_scale = (w / 1500.0).clamp(0.45, 2.50);
     let max_piece_area = prep
         .pieces
         .iter()
         .map(|p| p.area)
         .fold(0.0_f64, f64::max);
     let area_gate = if v_mod % 3 == 2 {
-        (set_area * 0.015).min(2500.0)
+        (set_area * 0.015).min(2500.0 * w_scale * w_scale)
     } else {
-        (set_area * 0.030).clamp(2200.0, 8800.0)
+        (set_area * 0.030).clamp(2200.0 * w_scale * w_scale, 8800.0 * w_scale * w_scale)
     };
     let all_small = max_piece_area < area_gate;
 
-    // Pure-Orthogonal Flat-Seam MBR branch (`v_mod in [1, 3, 13]`): prevents diagonal shear
-    // from wiping out V6-style upright/horizontal flat-seam solutions!
+    // Pure-Orthogonal Flat-Seam MBR branch (`v_mod in [1, 3, 13]` including V10 `variant 22`):
+    // prevents diagonal shear from wiping out V6-style upright/horizontal flat-seam solutions!
     let pure_orthogonal_only = matches!(v_mod, 1 | 3 | 13);
-    let low_n_fragmented = n_sets <= 10 && prep.pieces.len() >= 10;
+    let avg_copies_per_spec = total_pieces / prep.pieces.len().max(1);
+    let low_n_fragmented = (n_sets <= 10 && prep.pieces.len() >= 10)
+        || (is_w2_superblock_regime && (avg_copies_per_spec < 18 || (n_sets <= 16 && prep.pieces.len() >= 10)));
 
     let has_multi_q_major = (0..prep.pieces.len()).any(|s| {
         let q = prep.problem.pieces[s].quantity;
@@ -3295,13 +3471,13 @@ pub fn pack_lattice_for_n(
                 if c.u.y.abs() <= 1e-9
                     && (!pure_orthogonal_only || c.is_flat_orthogonal() || curved)
                 {
-                    if c.comb_h <= 205.0
-                        && c.comb_w >= c.comb_h * (if curved { 2.0 } else { 2.25 })
+                    if c.comb_h <= 215.0 * w_scale
+                        && c.comb_w >= c.comb_h * (if curved { 1.85 } else { 2.15 })
                         && best_rc.is_none_or(|(_, bh)| c.comb_h < bh)
                     {
                         best_rc = Some((ci, c.comb_h));
                     }
-                    if c.comb_h <= 245.0 && best_hc.is_none_or(|(_, bh)| c.comb_h < bh) {
+                    if c.comb_h <= 250.0 * w_scale && best_hc.is_none_or(|(_, bh)| c.comb_h < bh) {
                         best_hc = Some((ci, c.comb_h));
                     }
                 }
@@ -3330,24 +3506,28 @@ pub fn pack_lattice_for_n(
 
     let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
     let margin = 1e-4;
-    let w = prep.problem.width;
 
-    // Pre-Reserved Continuous Roof Corridor (`v_mod in [12, 13, 14]`):
+    // Pre-Reserved Continuous Roof Corridor (`v_mod in [12, 13, 14]` + V10 `variant 27`):
     // Reserves `[w - margin - h_roof, w - margin]` across the entire sheet for slender strips/waistbands
     // when non-slender major panels remain for the lower body!
-    let want_reserved_roof = matches!(v_mod, 12 | 13 | 14);
+    let want_reserved_roof = matches!(v_mod, 12 | 13 | 14) || is_w4_seam_roof_regime;
+    let roof_h_cap = if is_w4_seam_roof_regime {
+        215.0 * w_scale
+    } else {
+        180.0 * w_scale
+    };
     let mut reserved_roof_specs: Vec<usize> = Vec::new();
     let mut y_body_hi = w - margin;
     if want_reserved_roof {
         let non_roof_majors = lattice_specs
             .iter()
-            .filter(|&&s| roof_cell_idx[s].is_none_or(|(_, h)| h > 180.0))
+            .filter(|&&s| roof_cell_idx[s].is_none_or(|(_, h)| h > roof_h_cap))
             .count();
         if non_roof_majors >= 1 {
             let mut max_rh = 0.0_f64;
             for &s in lattice_specs.iter().chain(arc_specs.iter()) {
                 if let Some((_, rh)) = roof_cell_idx[s] {
-                    if rh <= 180.0 {
+                    if rh <= roof_h_cap {
                         reserved_roof_specs.push(s);
                         max_rh = max_rh.max(rh);
                     }
@@ -3360,14 +3540,17 @@ pub fn pack_lattice_for_n(
                     && !arc_specs.contains(&s)
                 {
                     if let Some((_, rh)) = roof_cell_idx[s] {
-                        if rh <= 180.0 {
+                        if rh <= roof_h_cap {
                             reserved_roof_specs.push(s);
                             max_rh = max_rh.max(rh);
                         }
                     }
                 }
             }
-            if !reserved_roof_specs.is_empty() && max_rh >= 12.0 && max_rh <= w * 0.22 {
+            if !reserved_roof_specs.is_empty()
+                && max_rh >= 12.0 * w_scale
+                && max_rh <= w * (if is_w4_seam_roof_regime { 0.25 } else { 0.22 })
+            {
                 let cand_y_hi = w - margin - max_rh - safe_gap - 1.0;
                 let all_majors_fit = lattice_specs.iter().all(|&s| {
                     reserved_roof_specs.contains(&s)
@@ -3396,12 +3579,14 @@ pub fn pack_lattice_for_n(
             });
         }
         2 | 10 => {
-            // Shelf-donor bands (`85..440 mm` top remainder) first so later strips/panels harvest their roof!
+            // Shelf-donor bands (`85..440 mm` scaled top remainder) first so later strips/panels harvest their roof!
+            let s_lo = 85.0 * w_scale;
+            let s_hi = 440.0 * w_scale;
             lattice_specs.sort_by(|&a, &b| {
                 let sa = cells[a][0].top_shelf_h;
                 let sb = cells[b][0].top_shelf_h;
-                let da = usize::from((85.0..=440.0).contains(&sa));
-                let db = usize::from((85.0..=440.0).contains(&sb));
+                let da = usize::from((s_lo..=s_hi).contains(&sa));
+                let db = usize::from((s_lo..=s_hi).contains(&sb));
                 db.cmp(&da)
                     .then_with(|| prep.pieces[b].area.total_cmp(&prep.pieces[a].area))
             });
@@ -3471,8 +3656,10 @@ pub fn pack_lattice_for_n(
     let use_wide_roof_harvest = is_v9_crystal_regime;
     let use_self_orth_cap = is_v9_crystal_regime;
     let use_dual_lanes = matches!(v_mod, 8..=11 | 14)
-        || (low_n_fragmented && matches!(v_mod, 4 | 7 | 15));
-    let use_hetero_pairs = matches!(v_mod, 6 | 10 | 15);
+        || is_w2_superblock_regime
+        || is_w4_seam_roof_regime
+        || (low_n_fragmented && matches!(v_mod, 4 | 7 | 13 | 15));
+    let use_hetero_pairs = matches!(v_mod, 6 | 10) || (v_mod == 15 && raw_var == 15);
     if use_hetero_pairs {
         let mut depth = vec![0usize; prep.pieces.len()];
         for (s, slot) in depth.iter_mut().enumerate() {
@@ -4283,17 +4470,46 @@ pub fn pack_lattice_for_n(
         let prev_prof = compute_right_frontier_profile(&placed, margin, y_body_hi);
         let mut best_band: Option<(f64, usize, usize, Vec<PlacedInstance>, f64, f64, f64)> = None;
 
-        // Evaluate up to 4 top cells (which now always include both Horizontal-MBR & Vertical-MBR flat cells!)
+        // Evaluate top strip cells PLUS dedicated flat-orthogonal Horizontal/Vertical MBR cells (and co-tiled cells!)
         let has_any_flat = cells[spec_idx]
             .iter()
             .any(|c| c.is_flat_orthogonal() && c.comb_h <= y_body_hi - margin);
-        let max_cells_try = cells[spec_idx].len().min(if total_pieces > 650 { 3 } else { 4 });
-        for ci in 0..max_cells_try {
-            let pick_idx = if prefer_bulk_cell && cells[spec_idx].len() > 1 {
-                (cells[spec_idx].len() - 1 - ci) % cells[spec_idx].len()
-            } else {
-                ci
-            };
+        let n_avail = cells[spec_idx].len();
+        let mut try_indices: Vec<usize> = Vec::with_capacity(7);
+        if pure_orthogonal_only && has_any_flat {
+            for (idx_c, c) in cells[spec_idx].iter().enumerate() {
+                if c.is_flat_orthogonal() && c.comb_h <= y_body_hi - margin {
+                    try_indices.push(idx_c);
+                    if try_indices.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let base_cap = n_avail.min(if total_pieces > 650 { 4 } else { 5 });
+            for ci in 0..base_cap {
+                let pick_idx = if prefer_bulk_cell && n_avail > 1 {
+                    (n_avail - 1 - ci) % n_avail
+                } else {
+                    ci
+                };
+                if !try_indices.contains(&pick_idx) {
+                    try_indices.push(pick_idx);
+                }
+            }
+            // Guarantee flat-orthogonal MBR orientations (and co-tile-rich cells on co-tile variants) are never skipped!
+            for (idx_c, c) in cells[spec_idx].iter().enumerate() {
+                if try_indices.len() >= 7 {
+                    break;
+                }
+                let want_extra = (c.is_flat_orthogonal() && c.comb_h <= y_body_hi - margin)
+                    || (is_cotile_priority && !c.co_guests.is_empty());
+                if want_extra && !try_indices.contains(&idx_c) {
+                    try_indices.push(idx_c);
+                }
+            }
+        }
+        for &pick_idx in &try_indices {
             let cell = &cells[spec_idx][pick_idx];
             if cell.comb_h > y_body_hi - margin {
                 continue;
@@ -4369,16 +4585,35 @@ pub fn pack_lattice_for_n(
                         y_body_hi,
                         safe_gap,
                     );
-                    if let Some(co0) = cell.co_guests.first() {
-                        let g_sp = co0.guest_spec;
-                        let g_rem = (n_sets * prep.problem.pieces[g_sp].quantity)
-                            .saturating_sub(placed_by_spec[g_sp]);
-                        if !consumed[g_sp] && g_rem > 0 {
-                            let est_co = g_rem.min((got / cell.members.len().max(1)) * co0.guest_protos.len());
-                            let saved_strip_x =
-                                ((est_co as f64) * prep.pieces[g_sp].area) / (w.max(1.0) * 0.78);
-                            band_cost -= 0.45 * saved_strip_x;
+                    if is_w4_seam_roof_regime && prev_max_x > 50.0 {
+                        // Extra penalty on opposite-slope V-valleys in W4 strict-seam regime
+                        let extra_seam = score_candidate_band_profile(
+                            &trial_sites,
+                            &prev_prof,
+                            ux,
+                            margin,
+                            y_body_hi,
+                            safe_gap,
+                        ) - layout_used_max_x(&trial_sites).max(prev_max_x);
+                        if extra_seam > 0.0 {
+                            band_cost += 0.35 * extra_seam;
                         }
+                    }
+                    if !cell.co_guests.is_empty() {
+                        let host_sites = got / cell.members.len().max(1);
+                        let mut total_saved_x = 0.0_f64;
+                        for co in &cell.co_guests {
+                            let g_sp = co.guest_spec;
+                            let g_rem = (n_sets * prep.problem.pieces[g_sp].quantity)
+                                .saturating_sub(placed_by_spec[g_sp]);
+                            if !consumed[g_sp] && g_rem > 0 {
+                                let est_co = g_rem.min(host_sites * co.guest_protos.len());
+                                total_saved_x += ((est_co as f64) * prep.pieces[g_sp].area)
+                                    / (w.max(1.0) * 0.78);
+                            }
+                        }
+                        let co_weight = if is_cotile_priority { 0.88 } else { 0.48 };
+                        band_cost -= co_weight * total_saved_x;
                     }
                     let better = match &best_band {
                         None => true,
@@ -4819,10 +5054,10 @@ fn try_variants_for_n(
         None
     };
 
-    // Representative 10-probe portfolio spans all 8 classic regimes PLUS 2 V9 CrystalCore+SelfOrthCap regimes (`17, 21`)!
-    const PROBES_10: [usize; 10] = [0, 1, 4, 6, 8, 11, 12, 15, 17, 21];
-    let variant_list: Vec<usize> = if num_variants == PROBES_10.len() {
-        PROBES_10.to_vec()
+    // Representative 12-probe portfolio spans classic V7 regimes + V9 CrystalCore + V10 Orthogonal/CoTile/Superblock/Seam!
+    const PROBES_12: [usize; 12] = [0, 1, 4, 6, 8, 11, 12, 17, 21, 22, 24, 25];
+    let variant_list: Vec<usize> = if num_variants == PROBES_12.len() {
+        PROBES_12.to_vec()
     } else {
         (0..num_variants).collect()
     };
@@ -4876,7 +5111,7 @@ pub fn solve_from_cells(
         .clamp(1, prep.n_max_strict);
 
     let sheet_l = prep.problem.length;
-    let probe_vars = 10usize;
+    let probe_vars = 12usize;
     let full_vars = NUM_LATTICE_VARIANTS;
     let mut best_n = 0usize;
     let mut best_layout = Vec::new();
@@ -4976,6 +5211,43 @@ pub fn solve_from_cells(
     }
 
     best_layout
+}
+
+/// W5 Mandatory Pure-Orthogonal Safety Branch:
+/// Evaluates only zero-shear flat-orthogonal `0°/90°` MBR variants (`[1, 3, 13, 22]`) at `floor_n` and `floor_n + 1..`
+/// so diagonal tilt/shear can never regress against clean orthogonal V6-style layouts.
+pub fn solve_pure_orthogonal_floor(
+    prep: &PreparedProblem,
+    cells: &[Vec<LatticeCell>],
+    floor_n: usize,
+    deadline: Instant,
+) -> Option<Vec<PlacedInstance>> {
+    if prep.n_max_strict == 0 || cells.is_empty() || Instant::now() >= deadline {
+        return None;
+    }
+    const ORTH_VARS: [usize; 4] = [1, 3, 13, 22];
+    let sheet_l = prep.problem.length;
+    let eval_orth = |n_try: usize, dl: Instant| -> Option<Vec<PlacedInstance>> {
+        if n_try == 0 || n_try > prep.n_max_strict || Instant::now() >= dl {
+            return None;
+        }
+        ORTH_VARS
+            .into_par_iter()
+            .filter_map(|v| pack_lattice_for_n(prep, cells, n_try, sheet_l, v, None, dl))
+            .min_by(|a, b| layout_used_max_x(a).total_cmp(&layout_used_max_x(b)))
+    };
+
+    let mut cur_n = floor_n.max(1).min(prep.n_max_strict);
+    let mut best = eval_orth(cur_n, deadline);
+    while cur_n < prep.n_max_strict && Instant::now() < deadline {
+        if let Some(higher) = eval_orth(cur_n + 1, deadline) {
+            cur_n += 1;
+            best = Some(higher);
+        } else {
+            break;
+        }
+    }
+    best
 }
 
 /// Combined Stage 1C entry point (backwards-compatible wrapper over `compute_all_lattice_cells` + `solve_from_cells`).
@@ -5495,5 +5767,34 @@ mod tests {
             mx < 2360.0,
             "expected self-orthogonal cap X-span < 2360 mm (vs 2532 mm solo), got {mx:.1}"
         );
+    }
+
+    #[test]
+    fn v10_generalizes_arbitrary_sheet_dims_with_circles_and_elastic_cotiling() {
+        // Non-6000x1500 sheet (4200 x 1150) with concave hourglass host, slender strip co-guest, and integer circle
+        let json = r#"{
+            "L": 4200, "W": 1150,
+            "pieces": [
+                {"id": "HG", "quantity": 2, "vertices": [
+                    [0,0],[90,0],[190,48],[290,0],[380,0],
+                    [380,170],[290,170],[190,122],[90,170],[0,170]
+                ]},
+                {"id": "BAR", "quantity": 2, "vertices": [[0,0],[170,0],[170,32],[0,32]]},
+                {"id": "BTN", "quantity": 3, "radius": 18}
+            ]
+        }"#;
+        let prob = read_problem_str(json).unwrap();
+        let prep = PreparedProblem::new(prob.clone());
+        let dl = Instant::now() + Duration::from_secs(4);
+        let cells = compute_all_lattice_cells(&prep, dl);
+        assert!(
+            cells[0].iter().any(|c| !c.co_guests.is_empty()),
+            "expected elastic/zero-period co-tiling to embed guest inside hourglass oval"
+        );
+        let packed = solve_from_cells(&prep, &cells, dl);
+        assert!(!packed.is_empty(), "must pack valid sets on 4200x1150 sheet");
+        let sol = instances_to_solution(&prep, &packed);
+        let rep = verify_solution(&prob, &sol);
+        assert!(rep.valid && rep.n >= 12, "expected valid n >= 12, got n={} errs={:?}", rep.n, rep.errors);
     }
 }

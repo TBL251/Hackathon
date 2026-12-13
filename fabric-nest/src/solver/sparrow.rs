@@ -77,11 +77,12 @@ impl LevelShared {
         } else {
             prev_utilization
         };
-        // Never kill Stage 2 after 12-18s on sub-87.5% levels (`next_util <= 0.875`), where `+1` set
-        // is physically achievable and StripShrink / JostleLns / LatticeSeed need sustained time to compact!
-        // Only apply fast `hopeless_min_ms` cutoff when `next_util > 0.915` (theoretical packing wall).
-        let window_ms = if next_util > 0.0 && next_util <= 0.875 {
-            ((rem_ms * 70) / 100).max(if total_pieces > 600 { 30_000 } else { 24_000 })
+        // On sub-80% tests where `+1` set is physically reachable (`next_util <= 0.890`), sustain search
+        // across the full allowed soft budget instead of cutting off at 60-88s.
+        let window_ms = if prev_utilization > 0.0 && prev_utilization < 0.805 && next_util <= 0.890 {
+            ((rem_ms * 96) / 100).max(24_000)
+        } else if next_util > 0.0 && next_util <= 0.875 {
+            ((rem_ms * 74) / 100).max(if total_pieces > 600 { 30_000 } else { 24_000 })
         } else {
             ((rem_ms * 46) / 100).max(if total_pieces > 600 { 22_000 } else { 16_000 })
         };
@@ -1041,7 +1042,33 @@ pub fn run_stage2_portfolio(
             } else {
                 Vec::new()
             };
-            let already_won_lat = cands.iter().any(|(mx, _)| *mx <= sheet_l);
+            let mut already_won_lat = cands.iter().any(|(mx, _)| *mx <= sheet_l);
+            if !already_won_lat
+                && !best_instances.is_empty()
+                && Instant::now() + Duration::from_millis(140) < seed_deadline
+            {
+                let exc_rem = seed_deadline.saturating_duration_since(Instant::now());
+                let exc_dl = if use_jostle_seeds {
+                    (Instant::now()
+                        + Duration::from_secs_f64((exc_rem.as_secs_f64() * 0.45).max(0.18)))
+                    .min(seed_deadline)
+                } else {
+                    seed_deadline
+                };
+                if let Some(exc_seed) = crate::solver::strip_pack::build_excavated_frontier_seed(
+                    prep,
+                    lattice_cells,
+                    &best_instances,
+                    sheet_l * 1.12,
+                    STAGE2_SAFE_GAP,
+                    exc_dl,
+                ) {
+                    if exc_seed.0 <= sheet_l {
+                        already_won_lat = true;
+                    }
+                    cands.push(exc_seed);
+                }
+            }
             if use_jostle_seeds
                 && !already_won_lat
                 && Instant::now() + Duration::from_millis(120) < seed_deadline
@@ -3546,7 +3573,12 @@ fn smart_insert_set_into_layout(
         let pp = &prep.pieces[spec_idx];
         let theta = pp.candidate_angles[0];
         let (_lx, hx, ly, hy) = valid_pivot_bounds(prep, spec_idx, theta, active_length)
-            .unwrap_or((50.0, 5950.0, 50.0, 1450.0));
+            .unwrap_or((
+                50.0,
+                (active_length - 50.0).max(55.0),
+                50.0,
+                (prep.problem.width - 50.0).max(55.0),
+            ));
         let tf = RigidTransform::around_pivot(theta, pp.pivot, Vec2::new(hx, 0.5 * (ly + hy)));
         base_insts.push(build_instance(prep, spec_idx, new_set_id, tf));
     }
@@ -3722,10 +3754,11 @@ fn run_tail_frontier_worker(
         let base: &[PlacedInstance] = shortest.as_deref().unwrap_or(prev_layout);
         let base_count = base.len();
         let base_max_x = used_length(base);
+        let l_scale = (sheet_l / 6000.0).clamp(0.45, 2.50);
         let depth = match (worker_id + restart_idx) % 3 {
-            0 => 720.0,
-            1 => 980.0,
-            _ => 1280.0,
+            0 => 720.0 * l_scale,
+            1 => 980.0 * l_scale,
+            _ => 1280.0 * l_scale,
         };
         let frontier_cut_x = (base_max_x - depth).max(sheet_l * 0.35);
 
@@ -3841,6 +3874,9 @@ fn run_tail_frontier_worker(
             if steps_since_best > 0 && steps_since_best.is_multiple_of(gls_period) {
                 state.update_gls_weights(prep);
                 try_swap_escape(prep, &mut state, p_idx, rng);
+                if state.total_raw_loss > 0.0 {
+                    try_coupled_pair_move(prep, &mut state, p_idx, rng);
+                }
                 if state.total_raw_loss > 0.0 {
                     try_crystal_row_and_tail_morph(prep, &mut state, p_idx, rng);
                 }

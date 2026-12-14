@@ -28,9 +28,9 @@ use crate::geom::distance::{
     polygon_inside_sheet, polygon_polygon_dist, polygon_polygon_dist_chunked_upto, EdgeChunk,
     MAX_EDGE_CHUNKS,
 };
-use crate::geom::offset::{build_outer_surrogate, strict_upper_bound_n};
+use crate::geom::offset::{build_outer_surrogate, convex_hull, strict_upper_bound_n};
 use crate::geom::poles::{compute_poles, PolesSoa};
-use crate::geom::{clean_collinear, polygon_centroid, Aabb, RigidTransform, Vec2};
+use crate::geom::{clean_collinear, polygon_area, polygon_centroid, Aabb, RigidTransform, Vec2};
 use crate::model::{Placement, Problem, RotationPolicy, Shape, Solution};
 use crate::solver::pair::{
     compute_candidate_angles, discover_continuous_macro_clusters, discover_hetero_mate,
@@ -158,6 +158,18 @@ impl ScaleProfile {
     }
 }
 
+/// Geometric problem regime routing Stage 1 and Stage 2 budgets between concave multi-type interlock
+/// (`Super-Tile` + `NFP Cluster LNS` + `Keystone Torque`) and high-piece crystal bands (`NFP Variant Ladder`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ProblemRegime {
+    /// Low-`n` / high-type / concave interlock (`n_est <= 15`, or `specs >= 11 && n_est <= 18`, or `mean_solidity < 0.855 && n_est <= 20`).
+    ConcaveFragmented,
+    /// High-piece crystal lattice (`n_est * pps >= 500` or `n_est >= 26`).
+    HighPieceCrystal,
+    /// Medium-`n` balanced garment kits.
+    Balanced,
+}
+
 #[derive(Clone, Debug)]
 pub struct SolveOutcome {
     pub solution: Solution,
@@ -197,6 +209,8 @@ pub struct PreparedProblem {
     pub peer_pairs: Vec<PeerPairTemplate>,
     pub macro_clusters: Vec<MacroClusterTemplate>,
     pub scale: ScaleProfile,
+    pub regime: ProblemRegime,
+    pub mean_solidity: f64,
     pub nfp_cache: NfpCache,
 }
 
@@ -557,6 +571,36 @@ impl PreparedProblem {
         });
 
         let scale = ScaleProfile::from_problem(&problem);
+        let mut weighted_sol_num = 0.0_f64;
+        let mut weighted_sol_den = 0.0_f64;
+        for (s_idx, pp) in pieces.iter().enumerate() {
+            let qty = problem.pieces[s_idx].quantity.max(1) as f64;
+            let w_area = pp.area * qty;
+            let sol = if pp.clean_poly.len() >= 3 {
+                let ha = polygon_area(&convex_hull(&pp.clean_poly)).max(pp.area);
+                (pp.area / ha.max(1e-6)).clamp(0.1, 1.0)
+            } else {
+                1.0
+            };
+            weighted_sol_num += w_area * sol;
+            weighted_sol_den += w_area;
+        }
+        let mean_solidity = if weighted_sol_den > 0.0 {
+            weighted_sol_num / weighted_sol_den
+        } else {
+            1.0
+        };
+        let n_est = ((problem.sheet_area() * 0.82) / problem.set_area().max(1.0)).floor() as usize;
+        let regime = if n_est <= 15
+            || (pieces.len() >= 11 && n_est <= 18)
+            || (mean_solidity < 0.855 && n_est <= 20)
+        {
+            ProblemRegime::ConcaveFragmented
+        } else if n_est * pieces_per_set >= 500 || n_est >= 26 {
+            ProblemRegime::HighPieceCrystal
+        } else {
+            ProblemRegime::Balanced
+        };
         let nfp_cache = NfpCache::new(8_192);
         let mut prep = Self {
             problem,
@@ -566,6 +610,8 @@ impl PreparedProblem {
             peer_pairs,
             macro_clusters: Vec::new(),
             scale,
+            regime,
+            mean_solidity,
             nfp_cache,
         };
         let mc_dl = Instant::now() + Duration::from_millis(75);
@@ -1319,7 +1365,15 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     if !cfg.is_cancelled() {
         let now_lat_pack = Instant::now();
-        let pack_max = if safe_secs >= 25.0 { 11.50 } else { 8.20 };
+        let pack_max = if safe_secs >= 25.0 {
+            if prep.regime == ProblemRegime::HighPieceCrystal {
+                12.60
+            } else {
+                11.50
+            }
+        } else {
+            8.20
+        };
         let lat_pack_cap =
             Duration::from_secs_f64((safe_secs * 0.14 * thread_scale).clamp(0.25, pack_max));
         let lattice_cand = lattice::solve_from_cells(
@@ -1379,7 +1433,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let now_s1e = Instant::now();
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
-        && best_n * prep.pieces_per_set <= 520
+        && best_n * prep.pieces_per_set <= 490
+        && prep.regime != ProblemRegime::HighPieceCrystal
         && (best_n <= 18 || cur_util_after_1c < 0.80)
         && now_s1e + Duration::from_millis(160) < deadline
     {
@@ -1449,24 +1504,34 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     // --- STAGE 1A-PRO: Multi-Type Toroidal Periodic Unit Cell & Super-Column Set-Cover ---
-    // Focused strictly on low-n / <78.5% multi-type sets so mid80_85/pcs650/dense85 keep full Stage 2 Sparrow time.
+    // Dynamically routed to `ConcaveFragmented` & low-`n` sub-79.5% sets while preserving full Stage 2 on `HighPieceCrystal`.
     let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_pro = Instant::now();
+    let pro_n_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
+        15
+    } else {
+        13
+    };
+    let pro_util_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
+        0.798
+    } else {
+        0.785
+    };
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && !huge(best_n)
-        && best_n <= 13
-        && cur_util_pro < 0.785
+        && best_n <= pro_n_cap
+        && cur_util_pro < pro_util_cap
         && now_pro + Duration::from_millis(240) < deadline
     {
-        let pro_frac = if best_n <= 10 && problem.pieces.len() >= 8 {
-            0.11
+        let pro_frac = if prep.regime == ProblemRegime::ConcaveFragmented {
+            0.12
         } else {
             0.07
         };
-        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.25, 2.20));
+        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.25, 2.75));
         let pro_dl = (now_pro + pro_cap).min(deadline);
-        let mut sc_budget = WorkBudget::new(24_000, pro_dl, cfg.cancel.clone());
+        let mut sc_budget = WorkBudget::new(28_000, pro_dl, cfg.cancel.clone());
         if let Some(sc_cand) = super_tile::solve_super_column_cover(
             &prep,
             best_n,
@@ -1510,9 +1575,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1B:", start.elapsed().as_secs_f64(), best_n);
     }
-    // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on low-n high-type sets!) ---
+    // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on ConcaveFragmented sets!) ---
     let now_after_tiling = Instant::now();
-    let low_n_high_types = best_n <= 9 && problem.pieces.len() >= 10;
+    let low_n_high_types = (best_n <= 9 && problem.pieces.len() >= 10)
+        || (prep.regime == ProblemRegime::ConcaveFragmented && best_n <= 13);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && (best_n == 0 || !huge(best_n))
@@ -1781,5 +1847,29 @@ mod tests {
             );
             assert!(verify_solution(&prob, &out.solution).valid);
         }
+    }
+
+    #[test]
+    fn problem_regime_classifies_concave_kit_and_high_piece_crystal() {
+        let p_concave = read_problem_str(
+            r#"{"L": 2400, "W": 900, "pieces": [
+                {"id": "L1", "quantity": 2, "vertices": [[0,0],[340,0],[340,80],[90,80],[90,260],[0,260]]},
+                {"id": "L2", "quantity": 2, "vertices": [[0,0],[280,0],[280,70],[80,70],[80,220],[0,220]]}
+            ]}"#,
+        )
+        .unwrap();
+        let prep_c = PreparedProblem::new(p_concave);
+        assert_eq!(prep_c.regime, ProblemRegime::ConcaveFragmented);
+        assert!(prep_c.mean_solidity < 0.70);
+
+        let p_crystal = read_problem_str(
+            r#"{"L": 6000, "W": 1500, "pieces": [
+                {"id": "R1", "quantity": 20, "vertices": [[0,0],[110,0],[110,80],[0,80]]}
+            ]}"#,
+        )
+        .unwrap();
+        let prep_h = PreparedProblem::new(p_crystal);
+        assert_eq!(prep_h.regime, ProblemRegime::HighPieceCrystal);
+        assert!(prep_h.mean_solidity > 0.99);
     }
 }

@@ -17,7 +17,7 @@ use crate::model::{RotationPolicy, Shape, Solution};
 use crate::solver::loss::LayoutState;
 use crate::solver::{
     build_instance, instances_to_solution, instances_violate_gap, translate_instance,
-    PlacedInstance, PreparedProblem, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    PlacedInstance, PreparedProblem, ProblemRegime, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
 };
 use crate::verifier::verify_solution;
 
@@ -956,9 +956,10 @@ pub fn run_stage2_portfolio(
     // V11 level restarts: `epoch` counts restarts of the same `n_target`; seeds of epoch 0 are cached.
     let mut epoch: u64 = 0;
     let mut cached_seeds: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
-    // V11.1 ladder order of lattice variants (tightest first); starts from the variants that most often pack
-    // tightest at high `n` and is re-ranked by measured `used_max_x` after every level.
-    let mut lead_rank: Vec<usize> = vec![0, 4, 17, 1, 6, 15, 23, 24, 3, 7, 16, 18];
+    // V12 ladder order of lattice variants (tightest first), seeding fast NFP-accelerated variants `22, 25, 26, 28`
+    // alongside top classic variants and re-ranking dynamically by measured `used_max_x` after every level.
+    let mut lead_rank: Vec<usize> =
+        vec![0, 4, 22, 17, 25, 1, 6, 15, 23, 24, 26, 28, 3, 7, 16, 18];
     let trace = std::env::var_os("FABRIC_NEST_TRACE").is_some();
     let has_lattice = lattice_cells.iter().any(|c| !c.is_empty());
     let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
@@ -975,9 +976,10 @@ pub fn run_stage2_portfolio(
         {
             let compact_cap = (Instant::now() + Duration::from_millis(650)).min(deadline);
             best_instances = compact_valid_layout_left(prep, &best_instances, compact_cap);
-            // Phase 4: Simultaneous Multi-Piece Separating-Axis Flow + Arch Keystone Torque Relaxation
+            // Phase 4 + 5: Simultaneous Multi-Piece Separating-Axis Flow + Arch Keystone Torque Relaxation
+            // (skipped on HighPieceCrystal > 520 pieces so pcs650 gives full budget to NFP Variant Ladder!)
             if epoch == 0
-                && best_instances.len() <= 720
+                && best_instances.len() <= 520
                 && Instant::now() + Duration::from_millis(260) < deadline
             {
                 let cur_len = used_length(&best_instances);
@@ -1204,34 +1206,31 @@ pub fn run_stage2_portfolio(
                     cands.extend(js10);
                 }
             }
-            let extras_ok = total_pieces <= 650;
-            if extras_ok && !already_won_lat {
-                let extra = Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.25).max(0.15));
-                let extra_dl = (Instant::now().max(seed_deadline) + extra).min(deadline);
-                if has_lattice && lattice_cells.has_extended() {
-                    let ext_dl = (Instant::now()
-                        + Duration::from_secs_f64(
-                            extra_dl.saturating_duration_since(Instant::now()).as_secs_f64() * 0.55,
-                        ))
-                    .min(extra_dl);
-                    let ext_rest: Vec<usize> = (first_ext..num_vars).filter(|v| !lead.contains(v)).collect();
-                    for (v, mx, insts) in lat_seed_pack(ext_rest, ext_dl) {
-                        already_won_lat |= mx <= sheet_l;
-                        ranked.push((mx, v));
-                        cands.push((mx, insts));
-                    }
+            // Phase 5: NFP-accelerated `ext` lattice variants (`22..32`) run up to `1,450` pieces (`pcs650`!),
+            // while slower excavated-frontier seed stays capped at `<= 650` pieces.
+            if total_pieces <= 1_450 && !already_won_lat && has_lattice && lattice_cells.has_extended() {
+                let extra = Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.25).max(0.16));
+                let ext_dl = (Instant::now().max(seed_deadline) + extra).min(deadline);
+                let ext_rest: Vec<usize> =
+                    (first_ext..num_vars).filter(|v| !lead.contains(v)).collect();
+                for (v, mx, insts) in lat_seed_pack(ext_rest, ext_dl) {
+                    already_won_lat |= mx <= sheet_l;
+                    ranked.push((mx, v));
+                    cands.push((mx, insts));
                 }
-                if !already_won_lat
-                    && !best_instances.is_empty()
-                    && Instant::now() + Duration::from_millis(140) < extra_dl
-                {
+            }
+            if total_pieces <= 650 && !already_won_lat && !best_instances.is_empty() {
+                let exc_dl = (Instant::now()
+                    + Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.14).max(0.14)))
+                .min(deadline);
+                if Instant::now() + Duration::from_millis(120) < exc_dl {
                     if let Some(exc_seed) = crate::solver::strip_pack::build_excavated_frontier_seed(
                         prep,
                         lattice_cells.for_aux(total_pieces),
                         &best_instances,
                         sheet_l * 1.12,
                         STAGE2_SAFE_GAP,
-                        extra_dl,
+                        exc_dl,
                     ) {
                         cands.push(exc_seed);
                     }
@@ -1316,6 +1315,7 @@ pub fn run_stage2_portfolio(
                     best_n,
                     prep.pieces.len(),
                     total_pieces,
+                    prep.regime,
                     has_lattice || !shared.lattice_seeds.is_empty(),
                     prev_len,
                     sheet_l,
@@ -1376,12 +1376,14 @@ pub fn run_stage2_portfolio(
     (best_sol, best_n)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assign_worker_kind(
     w_id: usize,
     num_workers: usize,
     base_n: usize,
     num_specs: usize,
     total_pieces: usize,
+    regime: ProblemRegime,
     has_lattice: bool,
     prev_len: f64,
     sheet_l: f64,
@@ -1392,19 +1394,25 @@ fn assign_worker_kind(
     if num_workers == 1 {
         return WorkerKind::TailFrontier;
     }
+    let is_concave_reg = regime == ProblemRegime::ConcaveFragmented && base_n <= 15;
     let n_compress = if num_workers >= 16 && prev_len > sheet_l * 0.975 {
+        2
+    } else if is_concave_reg && num_workers >= 12 && prev_len > sheet_l * 0.92 {
         2
     } else if num_workers >= 6 {
         1
-    } else if num_workers >= 4 && prev_len > sheet_l * 0.88 {
+    } else if num_workers >= 4
+        && (prev_len > sheet_l * 0.88 || (is_concave_reg && prev_len > sheet_l * 0.84))
+    {
         1
     } else {
         0
     };
-    if base_n >= 4 && w_id + n_compress >= num_workers {
+    if base_n >= 3 && w_id + n_compress >= num_workers {
         return WorkerKind::Compress;
     }
-    let low_n_fragmented = base_n <= 9 && num_specs >= 10 && base_n >= 3;
+    let low_n_fragmented =
+        (base_n <= 9 && num_specs >= 10 && base_n >= 3) || (is_concave_reg && base_n >= 3);
     let can_jostle_lns = base_n >= 2 && base_n <= 24 && total_pieces <= 760;
     let use_lat = has_lattice && base_n >= 2;
     if num_workers <= 5 {
@@ -1600,8 +1608,18 @@ fn run_single_worker(
     if kind == WorkerKind::PeriodicBlock && n_target >= 2 {
         let cur_prev_util = ((n_target.saturating_sub(1) as f64) * prep.problem.set_area())
             / prep.problem.sheet_area().max(1.0);
-        let pro_seed = if n_target <= 13
-            && cur_prev_util < 0.785
+        let n_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
+            15
+        } else {
+            13
+        };
+        let util_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
+            0.798
+        } else {
+            0.785
+        };
+        let pro_seed = if n_target <= n_cap
+            && cur_prev_util < util_cap
             && Instant::now() + Duration::from_millis(900) < shared.hard_deadline
         {
             let pro_dl = (Instant::now() + Duration::from_millis(340)).min(shared.hard_deadline);
@@ -1779,6 +1797,7 @@ fn separate_loop(
     let restart_limit = 4usize;
     let mut ruins_without_global_improve = 0usize;
     let mut restart_count = 0usize;
+    let mut breathed_this_cycle = false;
 
     let mut steps_since_best = 0usize;
     let mut best_local_raw = f64::INFINITY;
@@ -1815,8 +1834,8 @@ fn separate_loop(
                         .iter()
                         .map(|inst| inst.aabb.max_x)
                         .fold(sheet_l, f64::max);
-                    // Phase 4: Simultaneous separating-axis leftward flow on `0.0`-loss extended strip
-                    if n_pieces <= 680
+                    // Phase 4 + 5: Simultaneous separating-axis leftward flow on `0.0`-loss extended strip (`<= 520` pieces)
+                    if n_pieces <= 520
                         && max_x <= sheet_l + 65.0
                         && Instant::now() + Duration::from_millis(140) < shared.hard_deadline
                     {
@@ -2027,6 +2046,27 @@ fn separate_loop(
                 }
                 steps_since_best = 0;
                 ruins_without_global_improve = 0;
+                breathed_this_cycle = false;
+                continue;
+            }
+
+            // Phase 5 (Sparrow 2025 Two-Phase Breathing): When an in-sheet worker stalls on topological crossings,
+            // temporarily breathe `active_length = 1.024 * L` (Exploration Phase) so wedged panels slide past one
+            // another to `0.0` loss, then smoothly compress back to `L` via Simultaneous Separating-Axis Flow!
+            if !breathed_this_cycle
+                && state.active_length <= sheet_l + 1e-9
+                && n_pieces <= 520
+                && (4.0..=190.0).contains(&best_local_raw)
+                && Instant::now() + Duration::from_secs(3) < shared.hard_deadline
+            {
+                breathed_this_cycle = true;
+                for (idx, &tf) in best_snapshot.iter().enumerate() {
+                    state.move_piece(prep, idx, tf);
+                }
+                state.gls.decay(0.65);
+                state.set_active_length(prep, sheet_l * 1.024);
+                best_local_raw = state.total_raw_loss;
+                steps_since_best = 0;
                 continue;
             }
 
@@ -2181,10 +2221,10 @@ fn run_compress_worker_until(
             }
         }
 
-        // Mode A0 (Phase 4): Simultaneous Separating-Axis Flow, Critical-Arch Keystone Torque,
+        // Mode A0 (Phase 4 + 5): Simultaneous Separating-Axis Flow, Critical-Arch Keystone Torque,
         // and 14..32-piece 2D NFP Cluster LNS to dissolve interior arches & right-frontier jams!
         if n_pieces >= 6
-            && n_pieces <= 760
+            && n_pieces <= 560
             && (round == 1 || round.is_multiple_of(3))
             && !shared.should_stop()
         {

@@ -1628,18 +1628,33 @@ pub struct MacroClusterTemplate {
     pub fill_gain: f64,
 }
 
-/// Extracts up to 8 directed boundary tangent & concave-bay chord angles `(weight_len, psi_rad)` from a polygon.
+/// Extracts up to 8 directed boundary tangent & concave-bay angles `(weight, psi_rad)` from a polygon,
+/// prioritizing inner concave bay walls and bay mouth chords over flat outer hull edges.
 pub fn extract_directed_boundary_features(clean_poly: &[Vec2]) -> Vec<(f64, f64)> {
     let n = clean_poly.len();
     if n < 3 {
         return Vec::new();
     }
+    let hull = convex_hull(clean_poly);
     let mut edges: Vec<(f64, f64)> = Vec::with_capacity(n);
     for i in 0..n {
-        let e = clean_poly[(i + 1) % n] - clean_poly[i];
+        let a = clean_poly[i];
+        let b = clean_poly[(i + 1) % n];
+        let e = b - a;
         let len = e.norm();
         if len >= 8.0 {
-            edges.push((len, e.y.atan2(e.x)));
+            let mid = (a + b) * 0.5;
+            let depth = if hull.len() >= 3 {
+                point_to_polygon_boundary_dist(mid, &hull)
+            } else {
+                0.0
+            };
+            let w = if depth > 1.5 {
+                len * 2.2 + depth * 1.5
+            } else {
+                len
+            };
+            edges.push((w, e.y.atan2(e.x)));
         }
     }
     edges.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1659,7 +1674,6 @@ pub fn extract_directed_boundary_features(clean_poly: &[Vec2]) -> Vec<(f64, f64)
     };
 
     // High-priority concave bay mouth chords from `Conv(P) \ P`
-    let hull = convex_hull(clean_poly);
     let mut chords: Vec<(f64, f64)> = Vec::new();
     for i in 0..hull.len() {
         let a = hull[i];
@@ -1670,12 +1684,15 @@ pub fn extract_directed_boundary_features(clean_poly: &[Vec2]) -> Vec<(f64, f64)
             let mid = (a + b) * 0.5;
             let sag = point_to_polygon_boundary_dist(mid, clean_poly);
             if sag >= 3.0 {
-                chords.push((len * 1.4 + sag * 2.0, e.y.atan2(e.x)));
+                chords.push((len * 1.3 + sag * 1.8, e.y.atan2(e.x)));
             }
         }
     }
     chords.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (w, ang) in chords.into_iter().take(3) {
+    for (w, ang) in edges.iter().copied().take(4) {
+        push_feat(&mut feats, w, ang, 8);
+    }
+    for (w, ang) in chords.into_iter().take(2) {
         push_feat(&mut feats, w, ang, 8);
     }
     for (w, ang) in edges {
@@ -1687,6 +1704,57 @@ pub fn extract_directed_boundary_features(clean_poly: &[Vec2]) -> Vec<(f64, f64)
 #[inline]
 fn rotate_pt(p: Vec2, sin: f64, cos: f64) -> Vec2 {
     Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)
+}
+
+#[inline]
+fn nfp_part_seg_intersection(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> Option<Vec2> {
+    let r = a1 - a0;
+    let s = b1 - b0;
+    let rxs = r.cross(s);
+    if rxs.abs() <= 1e-9 {
+        return None;
+    }
+    let qp = b0 - a0;
+    let t = qp.cross(s) / rxs;
+    let u = qp.cross(r) / rxs;
+    if (-1e-7..=1.0 + 1e-7).contains(&t) && (-1e-7..=1.0 + 1e-7).contains(&u) {
+        Some(a0 + r * t.clamp(0.0, 1.0))
+    } else {
+        None
+    }
+}
+
+/// Exact minimum-area oriented bounding box of a CCW convex hull (`<= 32` vertices).
+#[inline]
+fn convex_hull_min_mbr_area(chull: &[Vec2]) -> f64 {
+    let m = chull.len();
+    if m < 3 {
+        let bx = Aabb::from_points(chull);
+        return bx.width().max(1.0) * bx.height().max(1.0);
+    }
+    let mut best = f64::INFINITY;
+    let stride = (m / 18).max(1);
+    for i in (0..m).step_by(stride) {
+        let e = chull[(i + 1) % m] - chull[i];
+        let len_sq = e.norm_sq();
+        if len_sq <= 1e-9 {
+            continue;
+        }
+        let inv_len = 1.0 / len_sq.sqrt();
+        let cs = e.x * inv_len;
+        let sn = -e.y * inv_len;
+        let mut bx = Aabb::EMPTY;
+        for &p in chull {
+            let rx = cs * p.x - sn * p.y;
+            let ry = sn * p.x + cs * p.y;
+            bx.min_x = bx.min_x.min(rx);
+            bx.max_x = bx.max_x.max(rx);
+            bx.min_y = bx.min_y.min(ry);
+            bx.max_y = bx.max_y.max(ry);
+        }
+        best = best.min(bx.width().max(1.0) * bx.height().max(1.0));
+    }
+    best
 }
 
 /// Discovers continuous tangent-locked 2..3-piece `MacroClusterTemplate`s using exact NFP orbital contacts
@@ -1738,19 +1806,7 @@ pub fn discover_continuous_macro_clusters(
         let pp = &prep.pieces[s];
         let h_world = convex_hull(&pp.clean_poly);
         let h_loc: Vec<Vec2> = h_world.into_iter().map(|v| v - pp.pivot).collect();
-        let mut best_ba = f64::INFINITY;
-        for &ang in pp.candidate_angles.iter().take(8) {
-            let (sn, cs) = ang.sin_cos();
-            let mut b = Aabb::EMPTY;
-            for &v in &h_loc {
-                let r = rotate_pt(v, sn, cs);
-                b.min_x = b.min_x.min(r.x);
-                b.max_x = b.max_x.max(r.x);
-                b.min_y = b.min_y.min(r.y);
-                b.max_y = b.max_y.max(r.y);
-            }
-            best_ba = best_ba.min(b.width().max(1.0) * b.height().max(1.0));
-        }
+        let best_ba = convex_hull_min_mbr_area(&h_loc);
         solo_mbr_area[s] = best_ba.max(pp.area);
         features[s] = extract_directed_boundary_features(&pp.clean_poly);
         local_hulls[s] = h_loc;
@@ -1794,22 +1850,24 @@ pub fn discover_continuous_macro_clusters(
         }
 
         // Seed relative angles `theta_b - theta_a = psi_a - psi_b + pi` (anti-parallel tangent lock, det = +1)
-        let mut seeds: Vec<f64> = Vec::with_capacity(8);
-        for &(_, psi_a) in features[sa].iter().take(4) {
-            for &(_, psi_b) in features[sb].iter().take(4) {
-                let rel = (psi_a - psi_b + pi).rem_euclid(tau);
-                if !seeds.iter().any(|&e| {
-                    let d = (e - rel).abs().rem_euclid(tau);
-                    d < 0.07 || (tau - d) < 0.07
-                }) {
-                    seeds.push(rel);
-                    if seeds.len() >= 6 {
-                        break;
-                    }
-                }
+        // ranked by feature weight product `w_a * w_b` so inner concave pocket walls get top priority.
+        let mut raw_seeds: Vec<(f64, f64)> = Vec::with_capacity(36);
+        for &(wa, psi_a) in features[sa].iter().take(6) {
+            for &(wb, psi_b) in features[sb].iter().take(6) {
+                raw_seeds.push((wa * wb, (psi_a - psi_b + pi).rem_euclid(tau)));
             }
-            if seeds.len() >= 6 {
-                break;
+        }
+        raw_seeds.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut seeds: Vec<f64> = Vec::with_capacity(10);
+        for (_, rel) in raw_seeds {
+            if !seeds.iter().any(|&e| {
+                let d = (e - rel).abs().rem_euclid(tau);
+                d < 0.065 || (tau - d) < 0.065
+            }) {
+                seeds.push(rel);
+                if seeds.len() >= 10 {
+                    break;
+                }
             }
         }
         if seeds.is_empty() {
@@ -1832,10 +1890,11 @@ pub fn discover_continuous_macro_clusters(
             let mut best_obj = f64::INFINITY;
             let mut best_off = Vec2::new(box_a.max_x - box_b0.min_x + safe_gap, 0.0);
             let mut union_pts = Vec::with_capacity(local_hulls[sa].len() + hb_rot.len());
+            let mut cand_pts: Vec<Vec2> = Vec::with_capacity(96);
 
-            // Sample non-interior outer NFP vertices (stride-bounded on high-part pairs for speed)
+            // 1. Non-interior outer NFP vertices
             let total_verts: usize = nfp.parts.iter().map(|p| p.verts_ccw.len()).sum();
-            let stride = (total_verts / 44).max(1);
+            let stride = (total_verts / 48).max(1);
             let mut seen = 0usize;
             for part in &nfp.parts {
                 for &v in &part.verts_ccw {
@@ -1843,30 +1902,64 @@ pub fn discover_continuous_macro_clusters(
                     if stride > 1 && (seen % stride) != 0 {
                         continue;
                     }
-                    if nfp.contains_interior(v) {
+                    if !nfp.contains_interior(v) {
+                        cand_pts.push(v);
+                    }
+                }
+            }
+
+            // 2. Pairwise convex-part edge-edge NFP intersections: exact 2-wall concave pocket corners!
+            let n_parts = nfp.parts.len().min(8);
+            for p1 in 0..n_parts {
+                let part1 = &nfp.parts[p1];
+                for p2 in (p1 + 1)..n_parts {
+                    let part2 = &nfp.parts[p2];
+                    if !part1.aabb.expanded(0.05).intersects(part2.aabb) {
                         continue;
                     }
-                    let comb_box = box_a.union(Aabb {
-                        min_x: box_b0.min_x + v.x,
-                        max_x: box_b0.max_x + v.x,
-                        min_y: box_b0.min_y + v.y,
-                        max_y: box_b0.max_y + v.y,
-                    });
-                    let ba = comb_box.width() * comb_box.height();
-                    if ba * 0.58 >= best_obj {
-                        continue;
+                    let m1 = part1.verts_ccw.len();
+                    let m2 = part2.verts_ccw.len();
+                    let s1 = (m1 / 20).max(1);
+                    let s2 = (m2 / 20).max(1);
+                    for e1 in (0..m1).step_by(s1) {
+                        let a0 = part1.verts_ccw[e1];
+                        let a1 = part1.verts_ccw[(e1 + 1) % m1];
+                        for e2 in (0..m2).step_by(s2) {
+                            let b0 = part2.verts_ccw[e2];
+                            let b1 = part2.verts_ccw[(e2 + 1) % m2];
+                            if let Some(pt) = nfp_part_seg_intersection(a0, a1, b0, b1) {
+                                if !nfp.contains_interior(pt) {
+                                    cand_pts.push(pt);
+                                }
+                            }
+                        }
                     }
-                    union_pts.clear();
-                    union_pts.extend_from_slice(&local_hulls[sa]);
-                    for &p in &hb_rot {
-                        union_pts.push(p + v);
-                    }
-                    let chull = convex_hull(&union_pts);
-                    let obj = polygon_area(&chull) + 0.14 * ba;
-                    if obj < best_obj {
-                        best_obj = obj;
-                        best_off = v;
-                    }
+                }
+            }
+
+            for v in cand_pts {
+                let comb_box = box_a.union(Aabb {
+                    min_x: box_b0.min_x + v.x,
+                    max_x: box_b0.max_x + v.x,
+                    min_y: box_b0.min_y + v.y,
+                    max_y: box_b0.max_y + v.y,
+                });
+                // Any oriented MBR has area >= 0.5 * axis-aligned AABB area (since sin(2*theta) <= 1)
+                let ba_upper = comb_box.width() * comb_box.height();
+                if ba_upper * 0.45 >= best_obj {
+                    continue;
+                }
+                union_pts.clear();
+                union_pts.extend_from_slice(&local_hulls[sa]);
+                for &p in &hb_rot {
+                    union_pts.push(p + v);
+                }
+                let chull = convex_hull(&union_pts);
+                let min_mbr = convex_hull_min_mbr_area(&chull);
+                let obj = 0.72 * min_mbr + 0.28 * polygon_area(&chull);
+                if obj < best_obj {
+                    best_obj = obj;
+                    best_off = v;
                 }
             }
             (best_obj, best_off)

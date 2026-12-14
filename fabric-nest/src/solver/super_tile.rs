@@ -1275,6 +1275,70 @@ fn rotate_column_180_rigid(prep: &PreparedProblem, col: &SuperColumn) -> Option<
     Some(out)
 }
 
+/// Ray-casts horizontally from `+inf` (`start_x`, strictly to the right of `placed`) leftward along `y = piv_b_y`,
+/// returning the rightmost 1D NFP barrier `>= x_min` so a rigid column slides flush without jumping across obstacles.
+#[allow(clippy::too_many_arguments)]
+fn rightmost_nfp_barrier_x(
+    prep: &PreparedProblem,
+    placed: &[PlacedInstance],
+    grid: &mut SpatialIndex,
+    moving_spec: usize,
+    moving_theta: f64,
+    b_local_aabb: Aabb,
+    piv_b_y: f64,
+    x_min: f64,
+    start_x: f64,
+    safe_gap: f64,
+    scratch_cands: &mut Vec<usize>,
+) -> f64 {
+    if placed.is_empty() {
+        return x_min;
+    }
+    let pad = safe_gap + 0.08;
+    let swept = Aabb {
+        min_x: x_min + b_local_aabb.min_x - pad,
+        max_x: start_x.max(x_min) + b_local_aabb.max_x + pad,
+        min_y: piv_b_y + b_local_aabb.min_y - pad,
+        max_y: piv_b_y + b_local_aabb.max_y + pad,
+    };
+    grid.query(swept, usize::MAX, scratch_cands);
+    let mut barrier = x_min;
+    let by_lo = piv_b_y + b_local_aabb.min_y - pad;
+    let by_hi = piv_b_y + b_local_aabb.max_y + pad;
+
+    for &nid in scratch_cands.iter() {
+        let obs = &placed[nid];
+        if obs.aabb.max_y < by_lo || obs.aabb.min_y > by_hi {
+            continue;
+        }
+        let nfp = prep.nfp_cache.get_or_compute(
+            prep,
+            obs.spec_idx,
+            obs.tf.theta,
+            moving_spec,
+            moving_theta,
+            safe_gap,
+        );
+        let dy = piv_b_y - obs.world_center.y;
+        if dy <= nfp.full_aabb.min_y + 1e-9 || dy >= nfp.full_aabb.max_y - 1e-9 {
+            continue;
+        }
+        let ox = obs.world_center.x;
+        if ox + nfp.full_aabb.max_x <= barrier {
+            continue;
+        }
+        for part in &nfp.parts {
+            if let Some((_, xr)) = part.forbidden_x_at_y(dy) {
+                let hi = ox + xr;
+                if hi > barrier {
+                    barrier = hi;
+                }
+            }
+        }
+    }
+    barrier
+}
+
 /// Topology B: Multi-type `Super-Column` Lagrangian Reduced-Cost Pricing + Integer Branch-and-Bound Set Cover
 /// with `0 / 180 deg` rigid column seam interlocking via 1D NFP horizontal rays.
 pub fn solve_super_column_cover(
@@ -1421,7 +1485,7 @@ pub fn solve_super_column_cover(
                 .map(|i| translate_instance(&i, 1, Vec2::new(start_shift, 0.0)))
                 .collect();
 
-            // Exact rigid column slide distance `max_rigid_slide = min_{b in col} (b.piv_x - leftmost_feasible_x_nfp(b))`
+            // Exact rigid column slide distance from `+inf` leftward up to the rightmost 1D NFP barrier
             let mut max_rigid_slide = f64::INFINITY;
             for b in &shifted {
                 let proto_min_x = b.aabb.min_x - b.world_center.x;
@@ -1433,9 +1497,8 @@ pub fn solve_super_column_cover(
                     max_y: b.aabb.max_y - b.world_center.y,
                 };
                 let x_min = -proto_min_x + pad;
-                if let Some(nx) = leftmost_feasible_x_nfp(
+                let bx = rightmost_nfp_barrier_x(
                     prep,
-                    &prep.nfp_cache,
                     &placed,
                     &mut grid,
                     b.spec_idx,
@@ -1446,22 +1509,33 @@ pub fn solve_super_column_cover(
                     b.world_center.x,
                     safe_gap,
                     &mut scratch_cands,
-                    &mut scratch_ivs,
-                ) {
-                    max_rigid_slide = max_rigid_slide.min((b.world_center.x - nx).max(0.0));
-                } else {
-                    max_rigid_slide = 0.0;
-                }
+                );
+                max_rigid_slide = max_rigid_slide.min((b.world_center.x - bx).max(0.0));
             }
             let slide = if max_rigid_slide.is_finite() {
                 max_rigid_slide
             } else {
                 0.0
             };
-            let slid: Vec<PlacedInstance> = shifted
-                .into_iter()
-                .map(|i| translate_instance(&i, 1, Vec2::new(-slide, 0.0)))
+            let mut slid: Vec<PlacedInstance> = shifted
+                .iter()
+                .map(|i| translate_instance(i, 1, Vec2::new(-slide, 0.0)))
                 .collect();
+            let valid_rigid = slid.iter().all(|b| {
+                if b.aabb.min_x < margin
+                    || b.aabb.min_y < margin
+                    || b.aabb.max_y > sheet_w - margin
+                {
+                    return false;
+                }
+                grid.query(b.aabb.expanded(safe_gap), usize::MAX, &mut scratch_cands);
+                scratch_cands
+                    .iter()
+                    .all(|&nid| !instances_violate_gap(b, &placed[nid], prep, safe_gap))
+            });
+            if !valid_rigid {
+                slid = shifted;
+            }
             let end_x = layout_used_max_x(&slid);
             if best_slid.as_ref().is_none_or(|(bx, _)| end_x < *bx) {
                 best_slid = Some((end_x, slid));
@@ -1511,6 +1585,38 @@ pub fn solve_super_column_cover(
                     {
                         inst = cand;
                     }
+                }
+            }
+            // Guarantee `inst` itself is 100% gap-free against all previously committed `placed` pieces
+            grid.query(inst.aabb.expanded(safe_gap), usize::MAX, &mut scratch_cands);
+            let inst_ok = inst.aabb.min_x >= margin
+                && inst.aabb.min_y >= margin
+                && inst.aabb.max_y <= sheet_w - margin
+                && scratch_cands
+                    .iter()
+                    .all(|&nid| !instances_violate_gap(&inst, &placed[nid], prep, safe_gap));
+            if !inst_ok {
+                let bx = rightmost_nfp_barrier_x(
+                    prep,
+                    &placed,
+                    &mut grid,
+                    inst.spec_idx,
+                    inst.tf.theta,
+                    proto_box,
+                    inst.world_center.y,
+                    x_min,
+                    layout_used_max_x(&placed) + inst.aabb.width() + safe_gap + 2.0,
+                    safe_gap,
+                    &mut scratch_cands,
+                );
+                inst = translate_instance(&inst, 1, Vec2::new(bx - inst.world_center.x, 0.0));
+                grid.query(inst.aabb.expanded(safe_gap), usize::MAX, &mut scratch_cands);
+                if inst.aabb.min_x < margin
+                    || scratch_cands
+                        .iter()
+                        .any(|&nid| instances_violate_gap(&inst, &placed[nid], prep, safe_gap))
+                {
+                    return None;
                 }
             }
             if inst.aabb.max_x > sheet_l + 32.0 {

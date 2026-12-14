@@ -1919,14 +1919,30 @@ pub fn discover_continuous_macro_clusters(
                     }
                     let m1 = part1.verts_ccw.len();
                     let m2 = part2.verts_ccw.len();
-                    let s1 = (m1 / 20).max(1);
-                    let s2 = (m2 / 20).max(1);
-                    for e1 in (0..m1).step_by(s1) {
+                    for e1 in 0..m1 {
                         let a0 = part1.verts_ccw[e1];
                         let a1 = part1.verts_ccw[(e1 + 1) % m1];
-                        for e2 in (0..m2).step_by(s2) {
+                        let ea_min_x = a0.x.min(a1.x) - 1e-6;
+                        let ea_max_x = a0.x.max(a1.x) + 1e-6;
+                        let ea_min_y = a0.y.min(a1.y) - 1e-6;
+                        let ea_max_y = a0.y.max(a1.y) + 1e-6;
+                        if ea_max_x < part2.aabb.min_x
+                            || ea_min_x > part2.aabb.max_x
+                            || ea_max_y < part2.aabb.min_y
+                            || ea_min_y > part2.aabb.max_y
+                        {
+                            continue;
+                        }
+                        for e2 in 0..m2 {
                             let b0 = part2.verts_ccw[e2];
                             let b1 = part2.verts_ccw[(e2 + 1) % m2];
+                            if b0.x.max(b1.x) < ea_min_x
+                                || b0.x.min(b1.x) > ea_max_x
+                                || b0.y.max(b1.y) < ea_min_y
+                                || b0.y.min(b1.y) > ea_max_y
+                            {
+                                continue;
+                            }
                             if let Some(pt) = nfp_part_seg_intersection(a0, a1, b0, b1) {
                                 if !nfp.contains_interior(pt) {
                                     cand_pts.push(pt);
@@ -2235,7 +2251,7 @@ pub fn discover_continuous_macro_clusters(
         }
 
         let fill_gain = mbr_fill - base_solo_fill;
-        if (mbr_fill >= 0.78 && fill_gain >= 0.03) || fill_gain >= 0.065 {
+        if (mbr_fill >= 0.78 && fill_gain >= 0.03) || (mbr_fill >= 0.74 && fill_gain >= 0.065) {
             for m in &members {
                 for rot in [0.0, std::f64::consts::FRAC_PI_2, pi] {
                     let a = (m.theta + rot).rem_euclid(tau);
@@ -2260,8 +2276,8 @@ pub fn discover_continuous_macro_clusters(
     }
 
     clusters.sort_by(|a, b| {
-        let sa_score = (a.mbr_fill + 0.40 * a.fill_gain) * a.total_area;
-        let sb_score = (b.mbr_fill + 0.40 * b.fill_gain) * b.total_area;
+        let sa_score = (a.mbr_fill + 0.30 * a.fill_gain) * a.total_area.max(1.0).powf(0.12);
+        let sb_score = (b.mbr_fill + 0.30 * b.fill_gain) * b.total_area.max(1.0).powf(0.12);
         sb_score.total_cmp(&sa_score)
     });
     clusters.truncate(24);

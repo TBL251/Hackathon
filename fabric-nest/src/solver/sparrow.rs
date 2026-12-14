@@ -58,6 +58,8 @@ struct LevelShared {
     shortest_prev_len_bits: AtomicU64,
     /// Precomputed shortest extended-strip lattice seeds for `n_target` (computed once in parallel per level).
     lattice_seeds: Vec<(f64, Vec<PlacedInstance>)>,
+    /// Cooperative cancellation flag set by the CLI watchdog.
+    cancel: Option<std::sync::Arc<AtomicBool>>,
 }
 
 impl LevelShared {
@@ -112,6 +114,7 @@ impl LevelShared {
             shortest_prev: Mutex::new(None),
             shortest_prev_len_bits: AtomicU64::new(f64::INFINITY.to_bits()),
             lattice_seeds: Vec::new(),
+            cancel: None,
         }
     }
 
@@ -145,7 +148,12 @@ impl LevelShared {
 
     #[inline]
     fn should_stop(&self) -> bool {
-        if self.found_valid.load(Ordering::Relaxed) {
+        if self.found_valid.load(Ordering::Relaxed)
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
             return true;
         }
         let now = Instant::now();
@@ -932,6 +940,7 @@ pub fn repair_near_valid_layout(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_stage2_portfolio(
     prep: &PreparedProblem,
     lattice_cells: &crate::solver::lattice::LatticeCellSets,
@@ -940,6 +949,7 @@ pub fn run_stage2_portfolio(
     mut best_n: usize,
     base_seed: u64,
     early_stop: bool,
+    cancel: Option<&std::sync::Arc<AtomicBool>>,
     deadline: Instant,
 ) -> (Solution, usize) {
     let num_workers = rayon::current_num_threads().clamp(1, 32);
@@ -951,8 +961,12 @@ pub fn run_stage2_portfolio(
     let mut lead_rank: Vec<usize> = vec![0, 4, 17, 1, 6, 15, 23, 24, 3, 7, 16, 18];
     let trace = std::env::var_os("FABRIC_NEST_TRACE").is_some();
     let has_lattice = lattice_cells.iter().any(|c| !c.is_empty());
+    let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
 
-    while best_n < prep.n_max_strict && Instant::now() + Duration::from_millis(80) < deadline {
+    while !is_cancelled()
+        && best_n < prep.n_max_strict
+        && Instant::now() + Duration::from_millis(80) < deadline
+    {
         // Compact previous valid layout leftward before fanning out workers (throttled when > 650 pieces & tail is wide open)
         if !best_instances.is_empty()
             && (best_instances.len() <= 650
@@ -1006,6 +1020,7 @@ pub fn run_stage2_portfolio(
             n_target,
             prev_util,
         );
+        shared.cancel = cancel.cloned();
 
         // Precompute extended-strip V9 lattice seeds (16 regimes) + Bidirectional Jostle & MacroBrick seeds in parallel
         let mut instant_win: Option<(Vec<PlacedInstance>, Solution)> = None;
@@ -1311,7 +1326,7 @@ pub fn run_stage2_portfolio(
             best_n = n_target;
             epoch = 0;
             cached_seeds.clear();
-        } else if !early_stop && Instant::now() + Duration::from_secs(4) < deadline {
+        } else if !early_stop && !is_cancelled() && Instant::now() + Duration::from_secs(4) < deadline {
             epoch += 1;
         } else {
             break;
@@ -4730,6 +4745,7 @@ mod tests {
                 time_limit_secs: 6.0,
                 seed: 42,
                 early_stop: false,
+                ..crate::solver::SolveConfig::default()
             },
         );
         let rep = verify_solution(&prob, &outcome.solution);

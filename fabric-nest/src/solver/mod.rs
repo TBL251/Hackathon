@@ -13,6 +13,8 @@ pub mod strip_pack;
 pub mod strip_pack_v9;
 pub mod tiling;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -42,10 +44,22 @@ pub const STAGE2_SHEET_MARGIN: f64 = 1e-4;
 pub struct SolveConfig {
     pub time_limit_secs: f64,
     pub seed: u64,
-    /// `false` (default, V11): Stage 2 never gives up on a stalled `n + 1` level before the deadline; it restarts
-    /// the level with fresh RNG seeds and rotated lattice seeds. Ranking is by total WA, and time only breaks
-    /// exact ties, so idle seconds have no value. `true` restores the V7-V10 stagnation early stop.
+    /// `false` (default, V11+): Stage 2 never gives up on a stalled `n + 1` level before the deadline; it restarts
+    /// the level with fresh RNG seeds and rotated lattice seeds. `true` restores V7-V10 stagnation early stop.
     pub early_stop: bool,
+    /// Cooperative cancellation flag set by the CLI watchdog on hard timeout so `--dir` mode never leaks threads.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Monotonic solver invocation epoch (`0` = auto-assign) isolating `BEST_SNAPSHOT` across sequential `--dir` runs.
+    pub run_epoch: u64,
+}
+
+impl SolveConfig {
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    }
 }
 
 impl Default for SolveConfig {
@@ -54,6 +68,88 @@ impl Default for SolveConfig {
             time_limit_secs: crate::DEFAULT_TIME_LIMIT_SECS,
             seed: 2026_1211,
             early_stop: false,
+            cancel: None,
+            run_epoch: 0,
+        }
+    }
+}
+
+/// Deterministic work-unit counter decoupling Stage 1 / seed synthesis from cloud VM CPU jitter,
+/// backed by a generous emergency wall-clock deadline and cooperative cancellation check.
+pub struct WorkBudget {
+    remaining: i64,
+    emergency_dl: Instant,
+    cancel: Option<Arc<AtomicBool>>,
+    checks: u32,
+}
+
+impl WorkBudget {
+    pub fn new(units: i64, emergency_dl: Instant, cancel: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            remaining: units.max(1),
+            emergency_dl,
+            cancel,
+            checks: 0,
+        }
+    }
+
+    #[inline]
+    pub fn consume(&mut self, units: i64) -> bool {
+        self.remaining -= units.max(0);
+        if self.remaining <= 0 {
+            return false;
+        }
+        self.checks = self.checks.wrapping_add(1);
+        if (self.checks & 63) == 0 {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+                || Instant::now() >= self.emergency_dl
+            {
+                self.remaining = 0;
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub fn exhausted(&mut self) -> bool {
+        !self.consume(0)
+    }
+}
+
+/// Dimensionless scale-normalized geometric parameters adapting area/grid thresholds across arbitrary `L x W` sheets.
+#[derive(Copy, Clone, Debug)]
+pub struct ScaleProfile {
+    pub sheet_area: f64,
+    pub char_len: f64,
+    pub mean_piece_area: f64,
+    pub w_scale: f64,
+    pub host_min_area: f64,
+    pub guest_max_area: f64,
+    pub small_piece_area: f64,
+    pub adaptive_bitset_cell: f64,
+}
+
+impl ScaleProfile {
+    pub fn from_problem(problem: &Problem) -> Self {
+        let sheet_area = problem.sheet_area().max(1.0);
+        let pps = problem.pieces_per_set().max(1) as f64;
+        let set_area = problem.set_area().max(1.0);
+        let mean_piece_area = set_area / pps;
+        let char_len = mean_piece_area.sqrt().max(1.0);
+        let w_scale = (problem.width / 1500.0).clamp(0.15, 8.0);
+        Self {
+            sheet_area,
+            char_len,
+            mean_piece_area,
+            w_scale,
+            host_min_area: (sheet_area * (12_000.0 / 9_000_000.0)).min(mean_piece_area * 0.65),
+            guest_max_area: (sheet_area * (38_000.0 / 9_000_000.0)).max(mean_piece_area * 1.35),
+            small_piece_area: (sheet_area * (7_500.0 / 9_000_000.0)).min(mean_piece_area * 0.45),
+            adaptive_bitset_cell: (problem.width / 250.0).clamp(1.5, 12.0),
         }
     }
 }
@@ -93,6 +189,7 @@ pub struct PreparedProblem {
     pub pieces_per_set: usize,
     pub n_max_strict: usize,
     pub peer_pairs: Vec<PeerPairTemplate>,
+    pub scale: ScaleProfile,
 }
 
 impl PreparedProblem {
@@ -442,12 +539,14 @@ impl PreparedProblem {
             wb.total_cmp(&wa)
         });
 
+        let scale = ScaleProfile::from_problem(&problem);
         Self {
             problem,
             pieces,
             pieces_per_set,
             n_max_strict,
             peer_pairs,
+            scale,
         }
     }
 }
@@ -785,40 +884,276 @@ pub(crate) fn layout_used_max_x(instances: &[PlacedInstance]) -> f64 {
     instances.iter().map(|i| i.aabb.max_x).fold(0.0_f64, f64::max)
 }
 
-/// Anytime snapshot of the best VERIFIED solution of the current `solve_problem` call; `main`'s watchdog
-/// writes it if the solver overruns its hard cap or panics.
-static BEST_SNAPSHOT: std::sync::Mutex<Option<(usize, Solution)>> = std::sync::Mutex::new(None);
+/// Epoch-scoped anytime snapshot of the best VERIFIED solution of the active `solve_problem` call;
+/// `main`'s watchdog writes it on hard timeout or panic, while stale epochs from prior `--dir` files are ignored.
+static ACTIVE_RUN_EPOCH: AtomicU64 = AtomicU64::new(0);
+static BEST_SNAPSHOT: std::sync::Mutex<(u64, Option<(usize, Solution)>)> =
+    std::sync::Mutex::new((0, None));
 
-fn snapshot_guard() -> std::sync::MutexGuard<'static, Option<(usize, Solution)>> {
+fn snapshot_guard() -> std::sync::MutexGuard<'static, (u64, Option<(usize, Solution)>)> {
     BEST_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Records `sol` (already verified valid with `n` sets) if it beats the current snapshot.
-pub fn publish_best(n: usize, sol: &Solution) {
+/// Allocates a fresh monotonic run epoch and clears any prior snapshot.
+pub fn begin_run_epoch() -> u64 {
+    let ep = ACTIVE_RUN_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1)
+        .max(1);
     let mut g = snapshot_guard();
-    if g.as_ref().is_none_or(|(bn, _)| n > *bn) {
-        *g = Some((n, sol.clone()));
+    *g = (ep, None);
+    ep
+}
+
+/// Records `sol` (already verified valid with `n` sets) if it belongs to the active epoch and beats the current snapshot.
+pub fn publish_best(n: usize, sol: &Solution) {
+    let active = ACTIVE_RUN_EPOCH.load(Ordering::Relaxed);
+    let mut g = snapshot_guard();
+    if g.0 == active && g.1.as_ref().is_none_or(|(bn, _)| n > *bn) {
+        g.1 = Some((n, sol.clone()));
     }
 }
 
-/// Takes the best verified solution published so far (if any).
-pub fn take_best_snapshot() -> Option<(usize, Solution)> {
-    snapshot_guard().take()
+/// Takes the best verified solution published for `epoch` (or any current epoch when `epoch == 0`).
+pub fn take_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
+    let mut g = snapshot_guard();
+    if epoch == 0 || g.0 == epoch {
+        g.1.take()
+    } else {
+        None
+    }
 }
 
-/// Non-blocking variant for the panic hook (the panicking thread may hold the lock).
-pub fn try_take_best_snapshot() -> Option<(usize, Solution)> {
+pub fn take_best_snapshot() -> Option<(usize, Solution)> {
+    take_best_snapshot_for(0)
+}
+
+/// Non-blocking epoch-checked variant for the panic hook.
+pub fn try_take_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
+    let take_if = |g: &mut (u64, Option<(usize, Solution)>)| {
+        if epoch == 0 || g.0 == epoch {
+            g.1.take()
+        } else {
+            None
+        }
+    };
     match BEST_SNAPSHOT.try_lock() {
-        Ok(mut g) => g.take(),
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().take(),
+        Ok(mut g) => take_if(&mut g),
+        Err(std::sync::TryLockError::Poisoned(e)) => take_if(&mut e.into_inner()),
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+pub fn try_take_best_snapshot() -> Option<(usize, Solution)> {
+    try_take_best_snapshot_for(0)
+}
+
+/// Exact zero-margin (`margin = 0`), exact-gap (`gap`, without `+0.001 mm` padding) cardinal packing pass.
+/// Unlocks zero-slack boundary problems (`6000x1500` full sheet, `749.5 + 1.0 + 749.5 = 1500.0`, `r = 750` circles)
+/// in `< 1 ms`, gated strictly through `verify_solution`.
+fn solve_zero_slack_exact(prep: &PreparedProblem) -> Option<Vec<PlacedInstance>> {
+    if prep.n_max_strict == 0
+        || prep.pieces_per_set == 0
+        || prep.pieces_per_set > 64
+        || !prep.problem.constraints.defect_zones.is_empty()
+    {
+        return None;
+    }
+    let sheet_l = prep.problem.length;
+    let sheet_w = prep.problem.width;
+    let gap = prep.problem.constraints.gap.max(0.0);
+    let tol = 1e-7;
+
+    let angle_ok = |theta: f64| -> bool {
+        match &prep.problem.constraints.rotation {
+            RotationPolicy::Continuous => true,
+            RotationPolicy::AllowedAnglesRad(angs) => angs.iter().any(|&a| {
+                let d = (a - theta).abs().rem_euclid(std::f64::consts::TAU);
+                d <= 1e-4 || (std::f64::consts::TAU - d) <= 1e-4
+            }),
+        }
+    };
+
+    let mut spec_protos: Vec<Vec<(PlacedInstance, f64, f64)>> =
+        Vec::with_capacity(prep.pieces.len());
+    for (spec_idx, pp) in prep.pieces.iter().enumerate() {
+        if prep.problem.pieces[spec_idx].quantity == 0 {
+            spec_protos.push(Vec::new());
+            continue;
+        }
+        let mut list = Vec::with_capacity(4);
+        match &prep.problem.pieces[spec_idx].shape {
+            Shape::Circle { radius } => {
+                let r = *radius;
+                let d = 2.0 * r;
+                if d <= sheet_l + tol && d <= sheet_w + tol {
+                    let inst = build_instance(prep, spec_idx, 1, RigidTransform::new(0.0, r, r));
+                    list.push((inst, d, d));
+                }
+            }
+            Shape::Polygon { .. } => {
+                for &th in &[
+                    0.0_f64,
+                    std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::PI,
+                    3.0 * std::f64::consts::FRAC_PI_2,
+                ] {
+                    if !angle_ok(th) {
+                        continue;
+                    }
+                    let raw = if th == 0.0 {
+                        build_instance(prep, spec_idx, 1, RigidTransform::new(0.0, 0.0, 0.0))
+                    } else {
+                        build_instance(
+                            prep,
+                            spec_idx,
+                            1,
+                            RigidTransform::around_pivot(th, pp.pivot, Vec2::ZERO),
+                        )
+                    };
+                    let pw = raw.aabb.width();
+                    let ph = raw.aabb.height();
+                    if pw <= sheet_l + tol && ph <= sheet_w + tol {
+                        let norm = translate_instance(
+                            &raw,
+                            1,
+                            Vec2::new(-raw.aabb.min_x, -raw.aabb.min_y),
+                        );
+                        if !list
+                            .iter()
+                            .any(|(_, w0, h0): &(_, f64, f64)| (w0 - pw).abs() < 1e-5 && (h0 - ph).abs() < 1e-5)
+                        {
+                            list.push((norm, pw, ph));
+                        }
+                    }
+                }
+            }
+        }
+        if list.is_empty() {
+            return None;
+        }
+        spec_protos.push(list);
+    }
+
+    let mut order: Vec<usize> = (0..prep.pieces.len())
+        .filter(|&s| prep.problem.pieces[s].quantity > 0)
+        .collect();
+    order.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
+
+    let try_pack_n = |n_try: usize, by_columns: bool| -> Option<Vec<PlacedInstance>> {
+        let mut out = Vec::with_capacity(n_try * prep.pieces_per_set);
+        if by_columns {
+            let mut cur_x = 0.0_f64;
+            for &s in &order {
+                let qty = prep.problem.pieces[s].quantity;
+                let need = n_try * qty;
+                let mut best_choice: Option<(usize, usize, usize, f64)> = None;
+                for (pi, &(_, pw, ph)) in spec_protos[s].iter().enumerate() {
+                    if ph > sheet_w + tol {
+                        continue;
+                    }
+                    let rows = (((sheet_w + gap + tol) / (ph + gap)).floor() as usize).max(1);
+                    if (rows as f64) * ph + ((rows.saturating_sub(1)) as f64) * gap > sheet_w + tol {
+                        continue;
+                    }
+                    let cols = need.div_ceil(rows);
+                    let span_x = (cols as f64) * pw + ((cols.saturating_sub(1)) as f64) * gap;
+                    if cur_x + span_x <= sheet_l + tol
+                        && best_choice.is_none_or(|(_, _, _, bs)| span_x < bs)
+                    {
+                        best_choice = Some((pi, rows, cols, span_x));
+                    }
+                }
+                let (pi, rows, _cols, span_x) = best_choice?;
+                let (ref proto, pw, ph) = spec_protos[s][pi];
+                for k in 0..need {
+                    let c = k / rows;
+                    let r = k % rows;
+                    let dx = cur_x + (c as f64) * (pw + gap);
+                    let dy = (r as f64) * (ph + gap);
+                    let set_id = (k / qty) + 1;
+                    out.push(translate_instance(proto, set_id, Vec2::new(dx, dy)));
+                }
+                cur_x += span_x + gap;
+            }
+        } else {
+            let mut cur_y = 0.0_f64;
+            for &s in &order {
+                let qty = prep.problem.pieces[s].quantity;
+                let need = n_try * qty;
+                let mut best_choice: Option<(usize, usize, usize, f64)> = None;
+                for (pi, &(_, pw, ph)) in spec_protos[s].iter().enumerate() {
+                    if pw > sheet_l + tol {
+                        continue;
+                    }
+                    let cols = (((sheet_l + gap + tol) / (pw + gap)).floor() as usize).max(1);
+                    if (cols as f64) * pw + ((cols.saturating_sub(1)) as f64) * gap > sheet_l + tol {
+                        continue;
+                    }
+                    let rows = need.div_ceil(cols);
+                    let span_y = (rows as f64) * ph + ((rows.saturating_sub(1)) as f64) * gap;
+                    if cur_y + span_y <= sheet_w + tol
+                        && best_choice.is_none_or(|(_, _, _, bs)| span_y < bs)
+                    {
+                        best_choice = Some((pi, rows, cols, span_y));
+                    }
+                }
+                let (pi, _rows, cols, span_y) = best_choice?;
+                let (ref proto, pw, ph) = spec_protos[s][pi];
+                for k in 0..need {
+                    let r = k / cols;
+                    let c = k % cols;
+                    let dx = (c as f64) * (pw + gap);
+                    let dy = cur_y + (r as f64) * (ph + gap);
+                    let set_id = (k / qty) + 1;
+                    out.push(translate_instance(proto, set_id, Vec2::new(dx, dy)));
+                }
+                cur_y += span_y + gap;
+            }
+        }
+        Some(out)
+    };
+
+    let pack_either = |n_try: usize| -> Option<Vec<PlacedInstance>> {
+        match (try_pack_n(n_try, true), try_pack_n(n_try, false)) {
+            (Some(a), Some(b)) => {
+                if layout_used_max_x(&a) <= layout_used_max_x(&b) {
+                    Some(a)
+                } else {
+                    Some(b)
+                }
+            }
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    };
+
+    let n_cap = prep.n_max_strict.min(2048);
+    let mut best = pack_either(1)?;
+    let mut lo = 2usize;
+    let mut hi = n_cap;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        if let Some(cand) = pack_either(mid) {
+            best = cand;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(best)
 }
 
 /// Full end-to-end two-stage solver with mandatory Exact Vector Verifier gate before returning.
 pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let start = Instant::now();
-    *snapshot_guard() = None;
+    if cfg.run_epoch != 0 {
+        ACTIVE_RUN_EPOCH.store(cfg.run_epoch, Ordering::SeqCst);
+        *snapshot_guard() = (cfg.run_epoch, None);
+    } else {
+        let _ = begin_run_epoch();
+    }
     // Guard the official 120s hard exam cutoff (< 110s soft cap) so final verification + JSON output never overrun 120s
     let safe_secs = if cfg.time_limit_secs > 109.0 && cfg.time_limit_secs <= 120.5 {
         109.0
@@ -829,9 +1164,14 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let deadline = start + soft_budget;
     let num_threads = rayon::current_num_threads().max(1);
     let thread_scale = (8.0 / (num_threads as f64)).clamp(0.65, 2.20);
-    let prep_cap = Duration::from_secs_f64((safe_secs * 0.10 * thread_scale).clamp(0.14, 2.60));
-    let prep = PreparedProblem::new_with_deadline(problem.clone(), (start + prep_cap).min(deadline));
-    if prep.n_max_strict == 0 {
+    // On full-budget runs (>= 25s), raise Stage 1 prep/cell emergency ceilings so fixed candidate sweeps
+    // finish 100% deterministically across cloud VM speed fluctuations instead of truncating mid-loop.
+    let prep_max = if safe_secs >= 25.0 { 6.50 } else { 2.60 };
+    let prep_cap =
+        Duration::from_secs_f64((safe_secs * 0.12 * thread_scale).clamp(0.14, prep_max));
+    let prep =
+        PreparedProblem::new_with_deadline(problem.clone(), (start + prep_cap).min(deadline));
+    if prep.n_max_strict == 0 || cfg.is_cancelled() {
         let rep = verify_solution(problem, &Solution::empty());
         return SolveOutcome {
             solution: Solution::empty(),
@@ -847,14 +1187,15 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let mut best_sol = Solution::empty();
     let mut best_insts: Vec<PlacedInstance> = Vec::new();
     let mut best_n = 0usize;
+    let mut best_published_n = 0usize;
     let mut best_used_max_x = f64::INFINITY;
 
-    let consider_stage1_cand = |cand: Vec<PlacedInstance>,
-                                best_n: &mut usize,
-                                best_used_max_x: &mut f64,
-                                best_sol: &mut Solution,
-                                best_insts: &mut Vec<PlacedInstance>| {
-        if cand.is_empty() {
+    let mut consider_stage1_cand = |cand: Vec<PlacedInstance>,
+                                    best_n: &mut usize,
+                                    best_used_max_x: &mut f64,
+                                    best_sol: &mut Solution,
+                                    best_insts: &mut Vec<PlacedInstance>| {
+        if cand.is_empty() || cfg.is_cancelled() {
             return;
         }
         let n_cand = cand.len() / prep.pieces_per_set;
@@ -874,7 +1215,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             {
                 *best_n = rep.n;
                 *best_used_max_x = cand_max_x;
-                publish_best(rep.n, &sol);
+                if rep.n > best_published_n {
+                    best_published_n = rep.n;
+                    publish_best(rep.n, &sol);
+                }
                 *best_sol = sol;
                 *best_insts = cand;
             } else if !rep.valid {
@@ -898,7 +1242,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                         }
                         *best_n = n_cand;
                         *best_used_max_x = rep_max_x;
-                        publish_best(n_cand, &rep_sol);
+                        if n_cand > best_published_n {
+                            best_published_n = n_cand;
+                            publish_best(n_cand, &rep_sol);
+                        }
                         *best_sol = rep_sol;
                         *best_insts = rep_insts;
                     }
@@ -907,12 +1254,25 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     };
 
+    // --- STAGE 0: Fast Exact Zero-Slack Boundary & Grid Solver (< 1 ms, solves adv_06/08/10 & exact stacks) ---
+    if let Some(exact_cand) = solve_zero_slack_exact(&prep) {
+        consider_stage1_cand(
+            exact_cand,
+            &mut best_n,
+            &mut best_used_max_x,
+            &mut best_sol,
+            &mut best_insts,
+        );
+    }
+
     // --- STAGE 1C: Dedicated Uncontested Lattice Cell Synthesis + Multi-Band V7 Nesting ---
     // Running 1C with full Rayon threads before 1A prevents 4-vCPU starvation where 1C timed out mid-angle-sweep.
     let now_s1c = Instant::now();
-    let cell_cap = Duration::from_secs_f64((safe_secs * 0.085 * thread_scale).clamp(0.20, 7.20));
+    let cell_max = if safe_secs >= 25.0 { 12.0 } else { 7.20 };
+    let cell_cap =
+        Duration::from_secs_f64((safe_secs * 0.11 * thread_scale).clamp(0.20, cell_max));
     // V11: classic (V9) cells keep the exact V9 budget; V10 extended cells get their own extra slice
-    let ext_extra = Duration::from_secs_f64((cell_cap.as_secs_f64() * 0.12).clamp(0.05, 0.85));
+    let ext_extra = Duration::from_secs_f64((cell_cap.as_secs_f64() * 0.12).clamp(0.05, 1.10));
     let classic_cell_dl = (now_s1c + cell_cap).min(deadline);
     let lattice_cells = lattice::compute_lattice_cell_sets(
         &prep,
@@ -928,34 +1288,38 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             start.elapsed().as_secs_f64()
         );
     }
-    let now_lat_pack = Instant::now();
-    let lat_pack_cap =
-        Duration::from_secs_f64((safe_secs * 0.125 * thread_scale).clamp(0.25, 8.20));
-    let lattice_cand = lattice::solve_from_cells(
-        &prep,
-        &lattice_cells,
-        (now_lat_pack + lat_pack_cap).min(deadline),
-    );
-    if std::env::var_os("FABRIC_NEST_TRACE").is_some() && !lattice_cand.is_empty() {
-        eprintln!(
-            "[trace] stage1c lattice n={} used_max_x={:.1} at {:.2}s",
-            lattice_cand.len() / prep.pieces_per_set.max(1),
-            layout_used_max_x(&lattice_cand),
-            start.elapsed().as_secs_f64()
+    if !cfg.is_cancelled() {
+        let now_lat_pack = Instant::now();
+        let pack_max = if safe_secs >= 25.0 { 11.50 } else { 8.20 };
+        let lat_pack_cap =
+            Duration::from_secs_f64((safe_secs * 0.14 * thread_scale).clamp(0.25, pack_max));
+        let lattice_cand = lattice::solve_from_cells(
+            &prep,
+            &lattice_cells,
+            (now_lat_pack + lat_pack_cap).min(deadline),
+        );
+        if std::env::var_os("FABRIC_NEST_TRACE").is_some() && !lattice_cand.is_empty() {
+            eprintln!(
+                "[trace] stage1c lattice n={} used_max_x={:.1} at {:.2}s",
+                lattice_cand.len() / prep.pieces_per_set.max(1),
+                layout_used_max_x(&lattice_cand),
+                start.elapsed().as_secs_f64()
+            );
+        }
+        consider_stage1_cand(
+            lattice_cand,
+            &mut best_n,
+            &mut best_used_max_x,
+            &mut best_sol,
+            &mut best_insts,
         );
     }
-    consider_stage1_cand(
-        lattice_cand,
-        &mut best_n,
-        &mut best_used_max_x,
-        &mut best_sol,
-        &mut best_insts,
-    );
 
     // --- STAGE 1C-ORTH (W5): Dedicated Pure-Orthogonal Flat-Seam Safety Floor ---
     // Guarantees zero-shear 0/90-deg MBR variants are always evaluated head-to-head against tilted bands.
     let now_orth = Instant::now();
-    if best_n < prep.n_max_strict
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
         && best_n * prep.pieces_per_set <= 650
         && now_orth + Duration::from_millis(120) < deadline
     {
@@ -984,7 +1348,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
     let cur_util_after_1c = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1e = Instant::now();
-    if best_n < prep.n_max_strict
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
         && best_n * prep.pieces_per_set <= 520
         && (best_n <= 18 || cur_util_after_1c < 0.80)
         && now_s1e + Duration::from_millis(160) < deadline
@@ -1030,7 +1395,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // Huge layouts (micro pieces, > `LATTICE_SEQ_PIECES` instances): stages 1A/1B/1D and Stage 2 scale with the
     // instance count, overrun their caps and multiply peak memory while adding ~0 sets; the lattice result stands.
     let huge = |n: usize| n * prep.pieces_per_set > lattice::LATTICE_SEQ_PIECES;
-    if best_n < prep.n_max_strict
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
         && !skip_s1a
         && !huge(best_n)
         && (best_n < 3 || cur_util < 0.855)
@@ -1059,7 +1425,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on low-n high-type sets!) ---
     let now_after_tiling = Instant::now();
     let low_n_high_types = best_n <= 9 && problem.pieces.len() >= 10;
-    if best_n < prep.n_max_strict
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
         && (best_n == 0 || !huge(best_n))
         && now_after_tiling + Duration::from_millis(120) < deadline
     {
@@ -1099,7 +1466,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
-    if best_n > 0
+    if !cfg.is_cancelled()
+        && best_n > 0
         && best_n < prep.n_max_strict
         && !huge(best_n)
         && now_tail + Duration::from_millis(120) < deadline
@@ -1136,7 +1504,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     // --- STAGE 2: Multi-threaded Sparrow Overlap Minimization + Strip-Shrink + Periodic Block + LatticeSeed ---
-    if best_n < prep.n_max_strict && !huge(best_n) && Instant::now() + Duration::from_millis(80) < deadline {
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
+        && !huge(best_n)
+        && Instant::now() + Duration::from_millis(80) < deadline
+    {
         let (s2_sol, _s2_n) = sparrow::run_stage2_portfolio(
             &prep,
             &lattice_cells,
@@ -1145,6 +1517,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             best_n,
             cfg.seed,
             cfg.early_stop,
+            cfg.cancel.as_ref(),
             deadline,
         );
         best_sol = s2_sol;
@@ -1191,7 +1564,7 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 2.0,
                 seed: 1,
-                early_stop: false,
+                ..SolveConfig::default()
             },
         );
         assert_eq!(out0.n, 0);
@@ -1209,7 +1582,7 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 4.0,
                 seed: 7,
-                early_stop: false,
+                ..SolveConfig::default()
             },
         );
         assert!(out_diag.n >= 1, "expected >= 1 diagonal beam, got {}", out_diag.n);
@@ -1228,11 +1601,62 @@ mod tests {
             &SolveConfig {
                 time_limit_secs: 2.5,
                 seed: 42,
-                early_stop: false,
+                ..SolveConfig::default()
             },
         );
         assert!(out_spec.n >= 350, "expected >= 350 sets, got {}", out_spec.n);
         assert!(verify_solution(&p_spec, &out_spec.solution).valid);
+    }
+
+    #[test]
+    fn zero_slack_exact_solves_full_sheet_two_halves_and_exact_width_circles() {
+        // 1. adv_06: Exact 6000 x 1500 full sheet -> n = 1, 100% utilization
+        let p_full = read_problem_str(
+            r#"{"L":6000,"W":1500,"pieces":[{"id":"F","quantity":1,"vertices":[[0,0],[6000,0],[6000,1500],[0,1500]]}]}"#,
+        )
+        .unwrap();
+        let o_full = solve_problem(
+            &p_full,
+            &SolveConfig {
+                time_limit_secs: 1.0,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        assert_eq!(o_full.n, 1);
+        assert!(verify_solution(&p_full, &o_full.solution).valid);
+
+        // 2. adv_08: Two 5999 x 749.5 halves with exact 1.0 mm gap in W = 1500 -> n = 1
+        let p_halves = read_problem_str(
+            r#"{"L":6000,"W":1500,"pieces":[{"id":"H","quantity":2,"vertices":[[0,0],[5999,0],[5999,749.5],[0,749.5]]}]}"#,
+        )
+        .unwrap();
+        let o_halves = solve_problem(
+            &p_halves,
+            &SolveConfig {
+                time_limit_secs: 1.0,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        assert_eq!(o_halves.n, 1);
+        assert!(verify_solution(&p_halves, &o_halves.solution).valid);
+
+        // 3. adv_10: Two r = 750 circles (diameter 1500 == W) -> n = 1
+        let p_circ = read_problem_str(
+            r#"{"L":6000,"W":1500,"pieces":[{"id":"C","quantity":2,"radius":750}]}"#,
+        )
+        .unwrap();
+        let o_circ = solve_problem(
+            &p_circ,
+            &SolveConfig {
+                time_limit_secs: 1.0,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        assert_eq!(o_circ.n, 1);
+        assert!(verify_solution(&p_circ, &o_circ.solution).valid);
     }
 
     #[test]
@@ -1257,6 +1681,7 @@ mod tests {
                         time_limit_secs: 6.0,
                         seed: 5,
                         early_stop,
+                        ..SolveConfig::default()
                     },
                 )
             });

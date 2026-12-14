@@ -2261,6 +2261,13 @@ fn collect_lattice_sites_in_y_window(
     if y_hi <= y_lo + 1.0 || need == 0 {
         return;
     }
+    let placed_empty = placed.is_empty();
+    let fast_circle_box_ok = placed_empty
+        && prep.problem.constraints.defect_zones.is_empty()
+        && matches!(
+            prep.problem.pieces[cell.spec_idx].shape,
+            Shape::Circle { .. }
+        );
     let y_span = y_hi - y_lo;
     if cell.u.y.abs() <= 1e-9 {
         // Horizontal rows: `u = (ux, 0)`, `v = (vx, vy)`
@@ -2303,8 +2310,10 @@ fn collect_lattice_sites_in_y_window(
                         continue;
                     }
                     let cand = translate_instance(m, 0, delta);
-                    if instance_inside_sheet_len(&cand, prep, max_sheet_len, margin, safe_gap)
-                        && clear_against_placed(&cand, placed, grid, cands, prep, safe_gap)
+                    if fast_circle_box_ok
+                        || (instance_inside_sheet_len(&cand, prep, max_sheet_len, margin, safe_gap)
+                            && (placed_empty
+                                || clear_against_placed(&cand, placed, grid, cands, prep, safe_gap)))
                     {
                         out_sites.push(cand);
                     }
@@ -2350,8 +2359,10 @@ fn collect_lattice_sites_in_y_window(
                         continue;
                     }
                     let cand = translate_instance(m, 0, delta);
-                    if instance_inside_sheet_len(&cand, prep, max_sheet_len, margin, safe_gap)
-                        && clear_against_placed(&cand, placed, grid, cands, prep, safe_gap)
+                    if fast_circle_box_ok
+                        || (instance_inside_sheet_len(&cand, prep, max_sheet_len, margin, safe_gap)
+                            && (placed_empty
+                                || clear_against_placed(&cand, placed, grid, cands, prep, safe_gap)))
                     {
                         out_sites.push(cand);
                     }
@@ -4783,6 +4794,9 @@ pub fn pack_lattice_for_n(
                 }
             }
         }
+        if total_pieces > LATTICE_SEQ_PIECES {
+            try_indices.truncate(1);
+        }
         for &pick_idx in &try_indices {
             let cell = &cells[spec_idx][pick_idx];
             if cell.comb_h > y_body_hi - margin {
@@ -4821,8 +4835,14 @@ pub fn pack_lattice_for_n(
                 top_oy,
             ];
 
-            let n_xp = if ux < 90.0 { 2 } else { 3 };
-            let n_yp = if vy < 90.0 { 2 } else { 3 };
+            let (n_xp, n_yp) = if total_pieces > LATTICE_SEQ_PIECES {
+                (1usize, 1usize)
+            } else {
+                (
+                    if ux < 90.0 { 2 } else { 3 },
+                    if vy < 90.0 { 2 } else { 3 },
+                )
+            };
             for &ox in &x_phases[..n_xp] {
                 for &oy in &y_phases[..n_yp] {
                     collect_lattice_sites_in_y_window(
@@ -5058,6 +5078,11 @@ pub fn pack_lattice_for_n(
                 deadline,
             );
         }
+        let skip_final_huge_grid = total_pieces > LATTICE_SEQ_PIECES
+            && band_pos + 1 == lattice_specs.len()
+            && placed_by_spec[spec_idx] + body_part.len() >= full_need
+            && cells[spec_idx][win_cell_idx].co_guests.is_empty()
+            && (placed_cnt == full_need);
         let mut body_end_x = prev_max_x;
         for mut inst in body_part {
             if placed_by_spec[spec_idx] >= full_need {
@@ -5067,8 +5092,10 @@ pub fn pack_lattice_for_n(
             placed_by_spec[spec_idx] += 1;
             band_top_y = band_top_y.max(inst.aabb.max_y);
             body_end_x = body_end_x.max(inst.aabb.max_x);
-            let id = placed.len();
-            grid.upsert(id, inst.aabb);
+            if !skip_final_huge_grid {
+                let id = placed.len();
+                grid.upsert(id, inst.aabb);
+            }
             placed.push(inst);
         }
         let band_end_idx = placed.len();
@@ -5338,12 +5365,9 @@ fn try_variants_for_n(
         return None;
     }
     let sheet_l = prep.problem.length;
-    let found = AtomicBool::new(false);
-    let abort_ref = if n_sets * prep.pieces_per_set > 700 {
-        Some(&found)
-    } else {
-        None
-    };
+    // Eliminate cross-thread OS-scheduler race on normal layouts (`<= LATTICE_SEQ_PIECES`):
+    // every variant runs to completion and deterministic `(used_max_x, variant_id)` tie-break picks the winner.
+    let abort_ref: Option<&AtomicBool> = None;
 
     // V11: V9 10-probe portfolio (`PROBES_10`) and V9 full set `0..22`; V10 extended variants are appended
     // only on small instances (`<= 650` pieces) where their extra cost cannot starve the V9 search.
@@ -5364,14 +5388,10 @@ fn try_variants_for_n(
     }
 
     let pack = |v: usize| {
-        let res = pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline);
-        if res.is_some() {
-            found.store(true, Ordering::Relaxed);
-        }
-        res
+        pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline).map(|lay| (v, lay))
     };
-    let cands: Vec<Vec<PlacedInstance>> = if n_sets * prep.pieces_per_set > LATTICE_SEQ_PIECES {
-        // Huge probe: one layout in memory at a time; first fit wins (the parallel path aborts siblings too).
+    let cands: Vec<(usize, Vec<PlacedInstance>)> = if n_sets * prep.pieces_per_set > LATTICE_SEQ_PIECES {
+        // Huge probe: one layout in memory at a time; first fit wins.
         variant_list.into_iter().find_map(pack).into_iter().collect()
     } else {
         variant_list.into_par_iter().filter_map(pack).collect()
@@ -5379,7 +5399,12 @@ fn try_variants_for_n(
 
     cands
         .into_iter()
-        .min_by(|a, b| layout_used_max_x(a).partial_cmp(&layout_used_max_x(b)).unwrap())
+        .min_by(|(va, a), (vb, b)| {
+            layout_used_max_x(a)
+                .total_cmp(&layout_used_max_x(b))
+                .then_with(|| va.cmp(vb))
+        })
+        .map(|(_, lay)| lay)
 }
 
 /// Largest instance count one Stage 1C lattice probe may pack.
@@ -5407,12 +5432,17 @@ pub fn solve_from_cells(
     for (s, pp) in prep.pieces.iter().enumerate() {
         if let Some(c0) = cells[s].first() {
             let a = pp.area * (prep.problem.pieces[s].quantity as f64);
-            weighted_inv += a / c0.strip_density.max(0.25);
+            weighted_inv += a / c0.strip_density.max(0.04);
             covered_area += a;
         }
     }
+    let min_dens_clamp = if prep.n_max_strict * prep.pieces_per_set > LATTICE_SEQ_PIECES {
+        0.04
+    } else {
+        0.45
+    };
     let est_dens = if weighted_inv > 1e-6 {
-        (covered_area / weighted_inv).clamp(0.45, 0.94)
+        (covered_area / weighted_inv).clamp(min_dens_clamp, 0.94)
     } else {
         0.68
     };
@@ -6112,6 +6142,26 @@ mod tests {
         let sol = instances_to_solution(&prep, &packed);
         let rep = verify_solution(&prob, &sol);
         assert!(rep.valid && rep.n >= 12, "expected valid n >= 12, got n={} errs={:?}", rep.n, rep.errors);
+    }
+
+    #[test]
+    fn hex_micro_circles_pack_near_theoretical_cap_quickly() {
+        // Scaled-down micro-circle stress test (r = 1, gap = 1 -> hex pitch 3 mm, max theoretical ~40.3%)
+        // On 600 x 150 sheet (90,000 mm^2), hex lattice fits ~200 x 58 = 11,600 circles -> 290 sets of 40!
+        let json = r#"{"L": 600, "W": 150, "pieces": [{"id": "C1", "quantity": 40, "radius": 1}]}"#;
+        let prob = read_problem_str(json).unwrap();
+        let prep = PreparedProblem::new(prob.clone());
+        let dl = Instant::now() + Duration::from_secs(2);
+        let cells = compute_all_lattice_cells(&prep, dl);
+        let packed = solve_from_cells(&prep, &cells, dl);
+        let sol = instances_to_solution(&prep, &packed);
+        let rep = verify_solution(&prob, &sol);
+        assert!(
+            rep.valid && rep.n >= 270,
+            "expected >= 270 valid hex micro-circle sets on 600x150, got n={} errs={:?}",
+            rep.n,
+            rep.errors
+        );
     }
 }
 

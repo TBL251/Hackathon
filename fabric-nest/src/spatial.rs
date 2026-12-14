@@ -10,6 +10,23 @@ struct CellSpan {
     active: bool,
 }
 
+const INLINE_FINE_CAP: usize = 16;
+/// Maximum instance capacity for enabling the 50x50 mm fine density grid; above this (`adversarial` micro-pieces),
+/// Stage 2 / Global Jump are bypassed, so disabling fine-grid tracking saves >120 MB and speeds up `upsert`.
+pub const DENSE_FINE_MAX_INSTANCES: usize = 12_000;
+
+#[derive(Clone, Debug)]
+enum FineCellsStorage {
+    /// Contiguous flat storage (~850 KB max) with zero per-upsert heap allocations for normal layouts (`<= 12,000` pieces).
+    InlineFlat {
+        slots: Vec<[u32; INLINE_FINE_CAP]>,
+        lens: Vec<u16>,
+        overflow: Vec<Vec<u32>>,
+    },
+    /// Zero-overhead mode for giant micro-piece layouts (`> 12,000` pieces).
+    Disabled,
+}
+
 /// Zero-allocation O(1) incremental Uniform Spatial Grid for broad-phase collision queries
 /// together with a 2-level static hierarchical density grid for Global Jump sparse-region sampling.
 #[derive(Clone, Debug)]
@@ -23,14 +40,14 @@ pub struct SpatialIndex {
     spans: Vec<CellSpan>,
     query_stamp: Vec<u32>,
     cur_stamp: u32,
-    // Fine density grid (50 x 50 mm) & coarse density grid (200 x 187.5 mm) for Global Jump
+    // Fine density grid (50 x 50 mm) for Global Jump & cavity detection
     fine_cols: usize,
     fine_rows: usize,
     fine_dx: f64,
     fine_dy: f64,
     fine_counts: Vec<u16>,
     fine_spans: Vec<CellSpan>,
-    fine_cells_of: Vec<Vec<u32>>,
+    fine_storage: FineCellsStorage,
 }
 
 impl SpatialIndex {
@@ -46,6 +63,19 @@ impl SpatialIndex {
 
         let fine_cols = ((length / 50.0).ceil() as usize).max(4);
         let fine_rows = ((width / 50.0).ceil() as usize).max(4);
+        let (fine_counts, fine_spans, fine_storage) = if capacity <= DENSE_FINE_MAX_INSTANCES {
+            (
+                vec![0; fine_cols * fine_rows],
+                vec![CellSpan::default(); capacity],
+                FineCellsStorage::InlineFlat {
+                    slots: vec![[0u32; INLINE_FINE_CAP]; capacity],
+                    lens: vec![0u16; capacity],
+                    overflow: Vec::new(),
+                },
+            )
+        } else {
+            (Vec::new(), Vec::new(), FineCellsStorage::Disabled)
+        };
 
         Self {
             length,
@@ -61,10 +91,9 @@ impl SpatialIndex {
             fine_rows,
             fine_dx: length / (fine_cols as f64),
             fine_dy: width / (fine_rows as f64),
-            fine_counts: vec![0; fine_cols * fine_rows],
-            fine_spans: vec![CellSpan::default(); capacity],
-            // Lazy: one pre-sized Vec per slot cost ~120 B x capacity (GBs at 10^6 pieces) even when unused.
-            fine_cells_of: (0..capacity).map(|_| Vec::new()).collect(),
+            fine_counts,
+            fine_spans,
+            fine_storage,
         }
     }
 
@@ -72,20 +101,46 @@ impl SpatialIndex {
         for c in &mut self.cells {
             c.clear();
         }
-        self.fine_counts.fill(0);
         self.spans.clear();
         self.spans.resize(new_capacity, CellSpan::default());
-        self.fine_spans.clear();
-        self.fine_spans.resize(new_capacity, CellSpan::default());
-        for fc in &mut self.fine_cells_of {
-            fc.clear();
-        }
-        if self.fine_cells_of.len() < new_capacity {
-            self.fine_cells_of
-                .resize_with(new_capacity, Vec::new);
-        }
         if self.query_stamp.len() < new_capacity {
             self.query_stamp.resize(new_capacity, 0);
+        }
+        if new_capacity <= DENSE_FINE_MAX_INSTANCES {
+            let need_counts = self.fine_cols * self.fine_rows;
+            if self.fine_counts.len() != need_counts {
+                self.fine_counts.resize(need_counts, 0);
+            }
+            self.fine_counts.fill(0);
+            self.fine_spans.clear();
+            self.fine_spans.resize(new_capacity, CellSpan::default());
+            match &mut self.fine_storage {
+                FineCellsStorage::InlineFlat {
+                    slots,
+                    lens,
+                    overflow,
+                } => {
+                    if slots.len() < new_capacity {
+                        slots.resize(new_capacity, [0u32; INLINE_FINE_CAP]);
+                    }
+                    lens.clear();
+                    lens.resize(new_capacity, 0);
+                    for ov in overflow.iter_mut() {
+                        ov.clear();
+                    }
+                }
+                FineCellsStorage::Disabled => {
+                    self.fine_storage = FineCellsStorage::InlineFlat {
+                        slots: vec![[0u32; INLINE_FINE_CAP]; new_capacity],
+                        lens: vec![0u16; new_capacity],
+                        overflow: Vec::new(),
+                    };
+                }
+            }
+        } else {
+            self.fine_counts.clear();
+            self.fine_spans.clear();
+            self.fine_storage = FineCellsStorage::Disabled;
         }
     }
 
@@ -122,14 +177,38 @@ impl SpatialIndex {
     }
 
     #[inline]
-    fn clear_fine_for(&mut self, id: usize) {
-        if !self.fine_cells_of[id].is_empty() {
-            for &cid in &self.fine_cells_of[id] {
-                let idx = cid as usize;
-                self.fine_counts[idx] = self.fine_counts[idx].saturating_sub(1);
+    fn clear_precise_cells_only(&mut self, id: usize) {
+        if let FineCellsStorage::InlineFlat {
+            slots,
+            lens,
+            overflow,
+        } = &mut self.fine_storage
+        {
+            let n = lens[id] as usize;
+            if n > 0 {
+                let inline_n = n.min(INLINE_FINE_CAP);
+                for &cid in &slots[id][..inline_n] {
+                    let idx = cid as usize;
+                    self.fine_counts[idx] = self.fine_counts[idx].saturating_sub(1);
+                }
+                if n > INLINE_FINE_CAP && id < overflow.len() {
+                    for &cid in &overflow[id] {
+                        let idx = cid as usize;
+                        self.fine_counts[idx] = self.fine_counts[idx].saturating_sub(1);
+                    }
+                    overflow[id].clear();
+                }
+                lens[id] = 0;
             }
-            self.fine_cells_of[id].clear();
         }
+    }
+
+    #[inline]
+    fn clear_fine_for(&mut self, id: usize) {
+        if matches!(self.fine_storage, FineCellsStorage::Disabled) {
+            return;
+        }
+        self.clear_precise_cells_only(id);
         let fold = self.fine_spans[id];
         if fold.active {
             for fy in fold.y0..=fold.y1 {
@@ -189,14 +268,10 @@ impl SpatialIndex {
     /// Incremental O(1) AABB update without heap allocation.
     pub fn upsert(&mut self, id: usize, aabb: Aabb) {
         self.upsert_broad_only(id, aabb);
-
-        if !self.fine_cells_of[id].is_empty() {
-            for &cid in &self.fine_cells_of[id] {
-                let idx = cid as usize;
-                self.fine_counts[idx] = self.fine_counts[idx].saturating_sub(1);
-            }
-            self.fine_cells_of[id].clear();
+        if matches!(self.fine_storage, FineCellsStorage::Disabled) {
+            return;
         }
+        self.clear_precise_cells_only(id);
         let fnext = self.compute_fine_span(aabb);
         let fold = self.fine_spans[id];
         if !fold.active || fold != fnext {
@@ -229,6 +304,10 @@ impl SpatialIndex {
         chunks: &[EdgeChunk],
         world_poly: &[Vec2],
     ) {
+        if matches!(self.fine_storage, FineCellsStorage::Disabled) {
+            self.upsert_broad_only(id, aabb);
+            return;
+        }
         let fnext = self.compute_fine_span(aabb);
         let span_cells = (fnext.x1 - fnext.x0 + 1) * (fnext.y1 - fnext.y0 + 1);
         if world_poly.is_empty() || span_cells <= 6 {
@@ -240,20 +319,40 @@ impl SpatialIndex {
         self.clear_fine_for(id);
 
         let half_diag = 0.5 * self.fine_dx.hypot(self.fine_dy);
+        let fine_cols = self.fine_cols;
+        let fine_dx = self.fine_dx;
+        let fine_dy = self.fine_dy;
+        let FineCellsStorage::InlineFlat {
+            slots,
+            lens,
+            overflow,
+        } = &mut self.fine_storage
+        else {
+            return;
+        };
         for fy in fnext.y0..=fnext.y1 {
-            let cy0 = (fy as f64) * self.fine_dy;
-            let cy1 = cy0 + self.fine_dy;
-            let row_off = fy * self.fine_cols;
+            let cy0 = (fy as f64) * fine_dy;
+            let cy1 = cy0 + fine_dy;
+            let row_off = fy * fine_cols;
             for fx in fnext.x0..=fnext.x1 {
-                let cx0 = (fx as f64) * self.fine_dx;
-                let cx1 = cx0 + self.fine_dx;
+                let cx0 = (fx as f64) * fine_dx;
+                let cx1 = cx0 + fine_dx;
                 let center = Vec2::new(0.5 * (cx0 + cx1), 0.5 * (cy0 + cy1));
                 let near_edge = chunks.is_empty()
                     || point_to_polygon_boundary_dist(center, world_poly) <= half_diag;
                 if near_edge || point_in_polygon(center, world_poly) {
                     let cid = row_off + fx;
                     self.fine_counts[cid] = self.fine_counts[cid].saturating_add(1);
-                    self.fine_cells_of[id].push(cid as u32);
+                    let cur = lens[id] as usize;
+                    if cur < INLINE_FINE_CAP {
+                        slots[id][cur] = cid as u32;
+                    } else {
+                        if overflow.len() <= id {
+                            overflow.resize_with(id + 1, Vec::new);
+                        }
+                        overflow[id].push(cid as u32);
+                    }
+                    lens[id] = lens[id].saturating_add(1);
                 }
             }
         }
@@ -294,6 +393,9 @@ impl SpatialIndex {
         out: &mut Vec<Vec2>,
     ) {
         out.clear();
+        if self.fine_counts.is_empty() {
+            return;
+        }
         let max_fx = (((active_length.min(self.length)) / self.fine_dx).ceil() as usize)
             .clamp(1, self.fine_cols);
         let total = max_fx * self.fine_rows;
@@ -358,7 +460,7 @@ impl SpatialIndex {
         out: &mut Vec<Vec2>,
     ) {
         out.clear();
-        if max_points == 0 || max_x_limit <= 0.0 {
+        if max_points == 0 || max_x_limit <= 0.0 || self.fine_counts.is_empty() {
             return;
         }
         let max_fx = ((max_x_limit.min(self.length) / self.fine_dx).floor() as usize)

@@ -33,8 +33,8 @@ struct BitsetSheet {
 
 impl BitsetSheet {
     fn new(length: f64, width: f64) -> Self {
-        // V9 resolution (6.0 mm cells across W = 1500); ROWS = 252 keeps rounding headroom for any W
-        let cell = (width / 250.0).max(2.0);
+        // Adaptive dimensionless resolution (`W / 250`, down to 0.5 mm on narrow sheets, <= 250 rows in [u64; 4])
+        let cell = (width / 250.0).max(0.5);
         let cols = ((length / cell).ceil() as usize).max(1);
         let rows = ((width / cell).floor() as usize).clamp(1, ROWS);
         let mut data = vec![[0u64; 4]; cols];
@@ -566,37 +566,80 @@ fn slide_pocket_tuck(
     sheet_len: f64,
     margin: f64,
 ) -> PlacedInstance {
-    // 1. Bracket & bisect leftward (-x) up to 380+ mm into deep concave / tapered pockets
+    // 1. Exact 1D NFP ray jump into deep leftward concave pockets (even past blocking arms!), then bracket-and-bisect fallback
     let mut good_x = valid_x0;
+    let mut nfp_jumped = false;
+    if good_x > 1.0 && prep.problem.constraints.defect_zones.is_empty() {
+        let mut nfp_ivs = Vec::with_capacity(32);
+        if let Some(piv_x) = crate::geom::nfp::leftmost_feasible_x_nfp(
+            prep,
+            &prep.nfp_cache,
+            placed,
+            grid,
+            rp.proto.spec_idx,
+            rp.theta,
+            rp.proto.aabb,
+            valid_y0 + rp.off_y,
+            rp.off_x,
+            good_x + rp.off_x,
+            STAGE1_SAFE_GAP,
+            cands,
+            &mut nfp_ivs,
+        ) {
+            let cand_x0 = (piv_x - rp.off_x).max(0.0);
+            if cand_x0 + 0.05 < good_x {
+                let test = translate_instance(
+                    &rp.proto,
+                    set_id,
+                    Vec2::new(cand_x0 + rp.off_x, valid_y0 + rp.off_y),
+                );
+                if is_valid_placement_len(
+                    &test,
+                    placed,
+                    grid,
+                    cands,
+                    prep,
+                    sheet_len,
+                    margin,
+                    STAGE1_SAFE_GAP,
+                ) {
+                    good_x = cand_x0;
+                    nfp_jumped = true;
+                }
+            }
+        }
+    }
     let mut bad_x = 0.0_f64;
     let mut found_bad_x = false;
     let mut step = 20.0_f64;
-    for _ in 0..6 {
-        let try_x = (good_x - step).max(0.0);
-        let test = translate_instance(
-            &rp.proto,
-            set_id,
-            Vec2::new(try_x + rp.off_x, valid_y0 + rp.off_y),
-        );
-        if is_valid_placement_len(
-            &test,
-            placed,
-            grid,
-            cands,
-            prep,
-            sheet_len,
-            margin,
-            STAGE1_SAFE_GAP,
-        ) {
-            good_x = try_x;
-            if good_x <= 1e-6 {
+    if !nfp_jumped {
+        for _ in 0..6 {
+            let try_x = (good_x - step).max(0.0);
+            let test = translate_instance(
+                &rp.proto,
+                set_id,
+                Vec2::new(try_x + rp.off_x, valid_y0 + rp.off_y),
+            );
+            if is_valid_placement_len(
+                &test,
+                placed,
+                grid,
+                cands,
+                prep,
+                sheet_len,
+                margin,
+                STAGE1_SAFE_GAP,
+            ) {
+                good_x = try_x;
+                if good_x <= 1e-6 {
+                    break;
+                }
+                step *= 1.85;
+            } else {
+                bad_x = try_x;
+                found_bad_x = true;
                 break;
             }
-            step *= 1.85;
-        } else {
-            bad_x = try_x;
-            found_bad_x = true;
-            break;
         }
     }
     if found_bad_x {
@@ -785,6 +828,47 @@ fn slide_pocket_tuck(
                     good_y = ty;
                 } else {
                     step_d *= 0.5;
+                }
+            }
+        }
+    }
+
+    // Final 1D NFP leftward snap after vertical/diagonal settle
+    if good_x > 0.5 && prep.problem.constraints.defect_zones.is_empty() {
+        let mut nfp_ivs = Vec::with_capacity(32);
+        if let Some(piv_x) = crate::geom::nfp::leftmost_feasible_x_nfp(
+            prep,
+            &prep.nfp_cache,
+            placed,
+            grid,
+            rp.proto.spec_idx,
+            rp.theta,
+            rp.proto.aabb,
+            good_y + rp.off_y,
+            rp.off_x,
+            good_x + rp.off_x,
+            STAGE1_SAFE_GAP,
+            cands,
+            &mut nfp_ivs,
+        ) {
+            let cand_x0 = (piv_x - rp.off_x).max(0.0);
+            if cand_x0 + 0.05 < good_x {
+                let test = translate_instance(
+                    &rp.proto,
+                    set_id,
+                    Vec2::new(cand_x0 + rp.off_x, good_y + rp.off_y),
+                );
+                if is_valid_placement_len(
+                    &test,
+                    placed,
+                    grid,
+                    cands,
+                    prep,
+                    sheet_len,
+                    margin,
+                    STAGE1_SAFE_GAP,
+                ) {
+                    good_x = cand_x0;
                 }
             }
         }

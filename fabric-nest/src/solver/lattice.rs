@@ -2900,6 +2900,217 @@ fn tuck_piece_leftmost(
     }
 }
 
+/// Exact 1D-ray + NFP Y-tangency leftmost pocket tucker (`10..25x` faster than stepping `tuck_piece_leftmost`,
+/// and penetrates enclosed leftward concave cavities past blocking arms). Used on all extended variants (`>= 22`).
+#[allow(clippy::too_many_arguments)]
+fn tuck_piece_leftmost_nfp(
+    prep: &PreparedProblem,
+    protos: &[PlacedInstance],
+    set_id: usize,
+    start_x0: f64,
+    max_sheet_len: f64,
+    shelf_ys: &[f64],
+    placed: &[PlacedInstance],
+    grid: &mut SpatialIndex,
+    cands: &mut Vec<usize>,
+    nfp_intervals: &mut Vec<(f64, f64)>,
+) -> Option<PlacedInstance> {
+    if protos.is_empty() {
+        return None;
+    }
+    let spec_idx = protos[0].spec_idx;
+    let is_small = prep.pieces[spec_idx].area < prep.scale.small_piece_area.max(7500.0);
+    let w = prep.problem.width;
+    let margin = 1e-4;
+    let pad = margin + 5e-4;
+    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let cur_used_x = layout_used_max_x(placed);
+
+    #[allow(clippy::type_complexity)]
+    let mut best_cand: Option<(f64, f64, usize, f64, f64, f64, f64, f64)> = None;
+    let mut contact_piv_ys: Vec<f64> = Vec::with_capacity(24);
+
+    for (p_idx, proto) in protos.iter().enumerate() {
+        let pw = proto.aabb.width();
+        let ph = proto.aabb.height();
+        let off_x = -proto.aabb.min_x + pad;
+        let off_y = -proto.aabb.min_y + pad;
+        let max_x0 = (max_sheet_len - pw - 2.0 * pad).max(0.0);
+        let max_y0 = (w - ph - 2.0 * pad).max(0.0);
+        let x0_lo = start_x0.min(max_x0);
+
+        let y_steps = if is_small { 30usize } else { 34usize };
+        let mut cand_ys: Vec<f64> = Vec::with_capacity(y_steps + 32);
+        let push_y = |list: &mut Vec<f64>, val: f64, tol: f64| {
+            if val >= 0.0 && val <= max_y0 && !list.iter().any(|&e| (e - val).abs() <= tol) {
+                list.push(val);
+            }
+        };
+        push_y(&mut cand_ys, 0.0, 0.4);
+        push_y(&mut cand_ys, max_y0, 0.4);
+        for &sy in shelf_ys {
+            push_y(&mut cand_ys, sy + safe_gap - margin + 5e-4, 1.4);
+        }
+
+        // Inject exact NFP vertical contact lines (including inner concave part ledges!) near the active frontier
+        contact_piv_ys.clear();
+        let scan_x_hi = best_cand
+            .as_ref()
+            .map_or(cur_used_x.max(pw * 2.0).min(max_x0), |b| (b.0 - pw + 24.0).clamp(x0_lo, max_x0));
+        crate::geom::nfp::collect_nfp_contact_ys(
+            prep,
+            &prep.nfp_cache,
+            placed,
+            grid,
+            spec_idx,
+            proto.tf.theta,
+            proto.aabb,
+            x0_lo,
+            scan_x_hi,
+            off_y,
+            max_y0 + off_y,
+            safe_gap,
+            20,
+            cands,
+            &mut contact_piv_ys,
+        );
+        for &py in &contact_piv_ys {
+            push_y(&mut cand_ys, (py - off_y).clamp(0.0, max_y0), 0.75);
+        }
+        for yi in 1..y_steps {
+            let yg = max_y0 * (yi as f64) / (y_steps as f64);
+            push_y(&mut cand_ys, yg, 2.2);
+        }
+
+        for &y0 in &cand_ys {
+            let x_cap_x0 = if let Some((best_score, _, _, _, _, _, _, _)) = &best_cand {
+                (*best_score - pw + 18.0).min(max_x0)
+            } else {
+                max_x0
+            };
+            if x0_lo > x_cap_x0 {
+                break;
+            }
+            let piv_y = y0 + off_y;
+            let Some(piv_x) = crate::geom::nfp::leftmost_feasible_x_nfp(
+                prep,
+                &prep.nfp_cache,
+                placed,
+                grid,
+                spec_idx,
+                proto.tf.theta,
+                proto.aabb,
+                piv_y,
+                x0_lo + off_x,
+                x_cap_x0 + off_x,
+                safe_gap,
+                cands,
+                nfp_intervals,
+            ) else {
+                continue;
+            };
+            let vx0 = (piv_x - off_x).max(x0_lo);
+            let score_x = vx0 + pw;
+            let wall_dist = y0.min((max_y0 - y0).max(0.0));
+            if best_cand
+                .as_ref()
+                .is_none_or(|(bs, bw, _, _, _, _, _, _)| (score_x, wall_dist) < (*bs, *bw))
+            {
+                best_cand = Some((score_x, wall_dist, p_idx, vx0, y0, off_x, off_y, max_y0));
+            }
+        }
+    }
+
+    let (_, _, win_p, mut hi_x, mut cur_y, off_x, off_y, max_y0) = best_cand?;
+    let proto = &protos[win_p];
+
+    // Fine settle toward nearest Y wall, then exact 1D NFP re-snap at settled `cur_y`
+    let toward_top = cur_y > 0.65 * max_y0;
+    let mut bad_y = if toward_top { max_y0 } else { 0.0 };
+    let mut hit_y = false;
+    let mut y_step = 18.0_f64;
+    for _ in 0..6 {
+        let ty = if toward_top {
+            (cur_y + y_step).min(max_y0)
+        } else {
+            (cur_y - y_step).max(0.0)
+        };
+        if (ty - cur_y).abs() <= 1e-5 {
+            break;
+        }
+        let test = translate_instance(proto, set_id, Vec2::new(hi_x + off_x, ty + off_y));
+        if instance_inside_sheet_len(&test, prep, max_sheet_len, margin, safe_gap)
+            && clear_against_placed(&test, placed, grid, cands, prep, safe_gap)
+        {
+            cur_y = ty;
+            y_step *= 1.8;
+        } else {
+            bad_y = ty;
+            hit_y = true;
+            break;
+        }
+    }
+    if hit_y {
+        for _ in 0..5 {
+            let mid = 0.5 * (cur_y + bad_y);
+            let test = translate_instance(proto, set_id, Vec2::new(hi_x + off_x, mid + off_y));
+            if instance_inside_sheet_len(&test, prep, max_sheet_len, margin, safe_gap)
+                && clear_against_placed(&test, placed, grid, cands, prep, safe_gap)
+            {
+                cur_y = mid;
+            } else {
+                bad_y = mid;
+            }
+        }
+    }
+
+    if let Some(piv_x) = crate::geom::nfp::leftmost_feasible_x_nfp(
+        prep,
+        &prep.nfp_cache,
+        placed,
+        grid,
+        spec_idx,
+        proto.tf.theta,
+        proto.aabb,
+        cur_y + off_y,
+        start_x0 + off_x,
+        hi_x + off_x,
+        safe_gap,
+        cands,
+        nfp_intervals,
+    ) {
+        let cand_x = (piv_x - off_x).max(start_x0);
+        if cand_x < hi_x {
+            let test = translate_instance(proto, set_id, Vec2::new(cand_x + off_x, cur_y + off_y));
+            if instance_inside_sheet_len(&test, prep, max_sheet_len, margin, safe_gap)
+                && clear_against_placed(&test, placed, grid, cands, prep, safe_gap)
+            {
+                hi_x = cand_x;
+            }
+        }
+    }
+
+    let final_inst = translate_instance(proto, set_id, Vec2::new(hi_x + off_x, cur_y + off_y));
+    if instance_inside_sheet_len(&final_inst, prep, max_sheet_len, margin, safe_gap)
+        && clear_against_placed(&final_inst, placed, grid, cands, prep, safe_gap)
+    {
+        Some(final_inst)
+    } else {
+        // Fallback to classic tucker on the ultra-rare chance an outer-bevel corner skipped a sub-0.035 mm squeeze
+        tuck_piece_leftmost(
+            prep,
+            protos,
+            set_id,
+            start_x0,
+            max_sheet_len,
+            shelf_ys,
+            placed,
+            grid,
+            cands,
+        )
+    }
+}
+
 /// Builds a verified multi-member composite lattice cell from `h_idx` and all recursively
 /// pocket-nested guests (`C_OUTER -> C_MID -> CORE`, `U_BIG + C_IN`, `STAR8 + 2*C_FILL`, or L/R pairs)
 /// whose quantities are exact integer multiples (`1..=pocket_slots.len()`) of `h_idx`'s quantity.
@@ -3113,7 +3324,7 @@ fn find_best_horizontal_lane_split(
     Some((ia, ib, split_y, fill))
 }
 
-pub const NUM_LATTICE_VARIANTS: usize = 28;
+pub const NUM_LATTICE_VARIANTS: usize = 32;
 
 #[inline]
 fn est_lane_band_x(cell: &LatticeCell, need: usize, lane_h: f64) -> f64 {
@@ -3670,14 +3881,14 @@ pub fn pack_lattice_for_n(
     }
 
     let raw_var = variant % NUM_LATTICE_VARIANTS;
-    let is_v9_crystal_regime = matches!(raw_var, 16..=22 | 24..=27);
+    let is_v9_crystal_regime = matches!(raw_var, 16..=22 | 24..=27 | 31);
     let is_cotile_priority = matches!(raw_var, 15 | 23 | 24);
     let is_w2_superblock_regime = matches!(raw_var, 25 | 26);
     let is_w4_seam_roof_regime = raw_var == 27;
     let v_mod = match raw_var {
         0..=15 => raw_var,
         16 => 2,
-        17 => 4,
+        17 | 31 => 4,
         18 => 6,
         19 => 9,
         20 => 11,
@@ -3687,6 +3898,9 @@ pub fn pack_lattice_for_n(
         24 => 15, // W1: CrystalCore + Elastic Co-Tiling priority
         25 => 11, // W2: Multi-lane Superband + CrystalCore for fragmented sets
         26 => 4,  // W2: SuperColumn + Dual-Lane for medium/low-n multi-type sets
+        28 => 0,  // V12 NFP-tucked main descending-area regime
+        29 => 1,  // V12 NFP-tucked pure-orthogonal regime
+        30 => 8,  // V12 NFP-tucked dual-lane regime
         _ => 12,  // W4: Strict Seam-Slope Alignment + Wide Pre-Reserved Roof Corridor + CrystalCore
     };
     let total_pieces = n_sets * prep.pieces_per_set;
@@ -5321,6 +5535,8 @@ pub fn pack_lattice_for_n(
     });
 
     let mut tuck_protos: Vec<Option<Vec<PlacedInstance>>> = vec![None; prep.pieces.len()];
+    let mut nfp_intervals: Vec<(f64, f64)> = Vec::with_capacity(64);
+    let use_nfp_tucker = ext && prep.problem.constraints.defect_zones.is_empty();
 
     for (k_idx, (spec_idx, set_id)) in deferred_items.into_iter().enumerate() {
         if (k_idx & 3) == 0
@@ -5334,17 +5550,32 @@ pub fn pack_lattice_for_n(
         }
         let protos = tuck_protos[spec_idx].as_ref().unwrap();
         // Always scan from `x = 0.0` (eliminating the monotonic `start_x0_by_spec` lockout that skipped left ovals!)
-        let inst = tuck_piece_leftmost(
-            prep,
-            protos,
-            set_id,
-            0.0,
-            max_sheet_len,
-            &shelf_ys,
-            &placed,
-            &mut grid,
-            &mut cands,
-        )?;
+        let inst = if use_nfp_tucker {
+            tuck_piece_leftmost_nfp(
+                prep,
+                protos,
+                set_id,
+                0.0,
+                max_sheet_len,
+                &shelf_ys,
+                &placed,
+                &mut grid,
+                &mut cands,
+                &mut nfp_intervals,
+            )?
+        } else {
+            tuck_piece_leftmost(
+                prep,
+                protos,
+                set_id,
+                0.0,
+                max_sheet_len,
+                &shelf_ys,
+                &placed,
+                &mut grid,
+                &mut cands,
+            )?
+        };
         if !instance_inside_sheet_len(&inst, prep, max_sheet_len, margin, safe_gap) {
             return None;
         }

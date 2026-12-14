@@ -2,6 +2,7 @@ use std::ops::{Add, Mul, Sub};
 
 pub mod decompose;
 pub mod distance;
+pub mod nfp;
 pub mod offset;
 pub mod poles;
 
@@ -138,6 +139,11 @@ impl Aabb {
             max_x: self.max_x.max(other.max_x),
             max_y: self.max_y.max(other.max_y),
         }
+    }
+
+    #[inline]
+    pub fn contains_point(self, pt: Vec2) -> bool {
+        pt.x >= self.min_x && pt.x <= self.max_x && pt.y >= self.min_y && pt.y <= self.max_y
     }
 
     #[inline]

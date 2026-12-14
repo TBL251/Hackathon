@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use crate::geom::decompose::triangulate_polygon;
+use crate::geom::decompose::{decompose_convex_polygons, triangulate_polygon};
+use crate::geom::nfp::NfpCache;
 use crate::geom::distance::{
     build_edge_chunks, circle_circle_dist, circle_inside_sheet, polygon_circle_dist,
     polygon_inside_sheet, polygon_polygon_dist, polygon_polygon_dist_chunked_upto, EdgeChunk,
@@ -149,7 +150,7 @@ impl ScaleProfile {
             host_min_area: (sheet_area * (12_000.0 / 9_000_000.0)).min(mean_piece_area * 0.65),
             guest_max_area: (sheet_area * (38_000.0 / 9_000_000.0)).max(mean_piece_area * 1.35),
             small_piece_area: (sheet_area * (7_500.0 / 9_000_000.0)).min(mean_piece_area * 0.45),
-            adaptive_bitset_cell: (problem.width / 250.0).clamp(1.5, 12.0),
+            adaptive_bitset_cell: (problem.width / 250.0).max(0.5),
         }
     }
 }
@@ -171,6 +172,7 @@ pub struct PreparedPiece {
     pub pivot: Vec2,
     pub bounding_radius: f64,
     pub clean_poly: Vec<Vec2>,
+    pub convex_parts_local: Vec<Vec<Vec2>>,
     pub triangles: Vec<[Vec2; 3]>,
     pub tri_aabbs: Vec<Aabb>,
     pub outer_surrogate: Option<Vec<Vec2>>,
@@ -190,6 +192,7 @@ pub struct PreparedProblem {
     pub n_max_strict: usize,
     pub peer_pairs: Vec<PeerPairTemplate>,
     pub scale: ScaleProfile,
+    pub nfp_cache: NfpCache,
 }
 
 impl PreparedProblem {
@@ -223,6 +226,7 @@ impl PreparedProblem {
                         pivot: Vec2::ZERO,
                         bounding_radius: *radius,
                         clean_poly: Vec::new(),
+                        convex_parts_local: Vec::new(),
                         triangles: Vec::new(),
                         tri_aabbs: Vec::new(),
                         outer_surrogate: None,
@@ -240,6 +244,10 @@ impl PreparedProblem {
                             .map(|v| v.dist(pivot))
                             .fold(1.0_f64, f64::max);
                         let triangles = triangulate_polygon(&clean_poly);
+                        let convex_parts_local: Vec<Vec<Vec2>> = decompose_convex_polygons(&clean_poly)
+                            .into_iter()
+                            .map(|part| part.into_iter().map(|v| v - pivot).collect())
+                            .collect();
                         let tri_aabbs: Vec<Aabb> = triangles
                             .iter()
                             .map(|t| Aabb {
@@ -276,6 +284,7 @@ impl PreparedProblem {
                             pivot,
                             bounding_radius,
                             clean_poly,
+                            convex_parts_local,
                             triangles,
                             tri_aabbs,
                             outer_surrogate,
@@ -540,6 +549,7 @@ impl PreparedProblem {
         });
 
         let scale = ScaleProfile::from_problem(&problem);
+        let nfp_cache = NfpCache::new(8_192);
         Self {
             problem,
             pieces,
@@ -547,6 +557,7 @@ impl PreparedProblem {
             n_max_strict,
             peer_pairs,
             scale,
+            nfp_cache,
         }
     }
 }

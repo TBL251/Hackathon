@@ -986,6 +986,7 @@ pub fn run_stage2_portfolio(
                             );
                         }
                         best_n = rep.n;
+                        crate::solver::publish_best(rep.n, &sol);
                         best_sol = sol;
                         best_instances = appended;
                         continue;
@@ -1031,24 +1032,35 @@ pub fn run_stage2_portfolio(
             // `fit_found` lets the remaining variants of a batch stop as soon as one of them fits `L`.
             let fit_found = std::sync::atomic::AtomicBool::new(false);
             let lat_seed_pack = |vars: Vec<usize>, dl: Instant| -> Vec<(usize, f64, Vec<PlacedInstance>)> {
-                vars.into_par_iter()
-                    .filter_map(|v| {
-                        let insts = crate::solver::lattice::pack_lattice_for_n(
-                            prep,
-                            lattice_cells,
-                            n_target,
-                            ext_cap,
-                            v,
-                            Some(&fit_found),
-                            dl,
-                        )?;
-                        let mx = used_length(&insts);
-                        if mx <= sheet_l {
-                            fit_found.store(true, std::sync::atomic::Ordering::Relaxed);
+                let pack = |v: usize| {
+                    let insts = crate::solver::lattice::pack_lattice_for_n(
+                        prep,
+                        lattice_cells,
+                        n_target,
+                        ext_cap,
+                        v,
+                        Some(&fit_found),
+                        dl,
+                    )?;
+                    let mx = used_length(&insts);
+                    if mx <= sheet_l {
+                        fit_found.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Some((v, mx, insts))
+                };
+                if total_pieces > crate::solver::lattice::LATTICE_SEQ_PIECES {
+                    // Huge level: one layout in memory at a time (see `LATTICE_SEQ_PIECES`).
+                    let mut out = Vec::new();
+                    for v in vars {
+                        if fit_found.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
                         }
-                        Some((v, mx, insts))
-                    })
-                    .collect()
+                        out.extend(pack(v));
+                    }
+                    out
+                } else {
+                    vars.into_par_iter().filter_map(pack).collect()
+                }
             };
             let mut cands: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
             let mut ranked: Vec<(f64, usize)> = Vec::new();
@@ -1293,6 +1305,7 @@ pub fn run_stage2_portfolio(
             );
         }
         if let Some((new_insts, new_sol)) = won {
+            crate::solver::publish_best(n_target, &new_sol);
             best_instances = new_insts;
             best_sol = new_sol;
             best_n = n_target;

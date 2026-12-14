@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fabric_nest::io::{read_problem, read_solution, write_solution};
-use fabric_nest::solver::{solve_problem, SolveConfig};
+use fabric_nest::model::Solution;
+use fabric_nest::solver::{solve_problem, take_best_snapshot, try_take_best_snapshot, SolveConfig};
 use fabric_nest::verifier::verify_solution;
 use fabric_nest::DEFAULT_TIME_LIMIT_SECS;
 
@@ -187,22 +188,50 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
             return false;
         }
     };
-    let outcome = solve_problem(&prob, cfg);
-    if let Err(e) = write_solution(output, &outcome.solution) {
+    // Anytime watchdog: the solver runs on its own thread; if it overruns `soft + 5 s` or panics, the best
+    // verified snapshot it published is written instead (no timeout, no crash without output).
+    let soft = if cfg.time_limit_secs > 109.0 && cfg.time_limit_secs <= 120.5 { 109.0 } else { cfg.time_limit_secs };
+    let hard = std::time::Duration::from_secs_f64(soft.max(0.2) + 5.0);
+    let t0 = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (prob_t, cfg_t) = (prob.clone(), cfg.clone());
+    // shortcut: on overrun the solver thread is abandoned, not killed; in --dir mode it keeps CPU until its own
+    // deadlines stop it, which only slows the following files.
+    // Release builds use `panic = "abort"`: the hook still runs first and writes the best snapshot.
+    let out_hook = output.to_path_buf();
+    std::panic::set_hook(Box::new(move |info| {
+        let (n, sol) = try_take_best_snapshot().unwrap_or((0, Solution::empty()));
+        eprintln!("error: solver panic ({info}); writing best verified snapshot (n={n})");
+        let _ = write_solution(&out_hook, &sol);
+    }));
+    // 64 MiB stack: the solver previously ran on the main thread (8 MiB on Linux); spawned threads get 2 MiB.
+    let spawned = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        let _ = tx.send(solve_problem(&prob_t, &cfg_t));
+    });
+    if let Err(e) = spawned {
+        eprintln!("error: cannot start solver thread: {e}");
+        return false;
+    }
+    let (solution, stats) = match rx.recv_timeout(hard) {
+        Ok(o) => {
+            let stats = format!(
+                "n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
+                o.n, o.n_stage1, o.n_max_strict, o.waste_area, o.utilization, o.elapsed_secs
+            );
+            (o.solution, stats)
+        }
+        Err(e) => {
+            let (n, sol) = take_best_snapshot().unwrap_or((0, Solution::empty()));
+            let why = if matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout) { "overrun" } else { "solver crashed" };
+            eprintln!("warning: {why}; writing best verified snapshot (n={n})");
+            (sol, format!("n={n} | watchdog ({why}) | time={:.2}s", t0.elapsed().as_secs_f64()))
+        }
+    };
+    if let Err(e) = write_solution(output, &solution) {
         eprintln!("error writing {}: {e}", output.display());
         return false;
     }
-    println!(
-        "SOLVED {} -> {} | n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
-        input.display(),
-        output.display(),
-        outcome.n,
-        outcome.n_stage1,
-        outcome.n_max_strict,
-        outcome.waste_area,
-        outcome.utilization,
-        outcome.elapsed_secs
-    );
+    println!("SOLVED {} -> {} | {stats}", input.display(), output.display());
     true
 }
 

@@ -5363,21 +5363,29 @@ fn try_variants_for_n(
         }
     }
 
-    let cands: Vec<Vec<PlacedInstance>> = variant_list
-        .into_par_iter()
-        .filter_map(|v| {
-            let res = pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline);
-            if res.is_some() {
-                found.store(true, Ordering::Relaxed);
-            }
-            res
-        })
-        .collect();
+    let pack = |v: usize| {
+        let res = pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline);
+        if res.is_some() {
+            found.store(true, Ordering::Relaxed);
+        }
+        res
+    };
+    let cands: Vec<Vec<PlacedInstance>> = if n_sets * prep.pieces_per_set > LATTICE_SEQ_PIECES {
+        // Huge probe: one layout in memory at a time; first fit wins (the parallel path aborts siblings too).
+        variant_list.into_iter().find_map(pack).into_iter().collect()
+    } else {
+        variant_list.into_par_iter().filter_map(pack).collect()
+    };
 
     cands
         .into_iter()
         .min_by(|a, b| layout_used_max_x(a).partial_cmp(&layout_used_max_x(b)).unwrap())
 }
+
+/// Largest instance count one Stage 1C lattice probe may pack.
+pub const LATTICE_MAX_PIECES: usize = 1_000_000;
+/// Above this instance count lattice variants run one at a time (peak memory ~1 layout instead of ~threads).
+pub const LATTICE_SEQ_PIECES: usize = 100_000;
 
 /// Searches for the highest valid `n` (with minimum `used_max_x`) across V8's 16 orthogonalized lattice regimes.
 pub fn solve_from_cells(
@@ -5408,8 +5416,11 @@ pub fn solve_from_cells(
     } else {
         0.68
     };
+    // Memory/time guard for micro pieces (10^5..10^6 per sheet): every probe packs `n * pieces_per_set`
+    // instances in parallel per variant, so cap the searched `n` (no train/holdout test comes near the cap).
+    let n_cap = (LATTICE_MAX_PIECES / prep.pieces_per_set.max(1)).clamp(1, prep.n_max_strict);
     let n_est = (((prep.problem.sheet_area() * est_dens * 0.94) / set_area).floor() as usize)
-        .clamp(1, prep.n_max_strict);
+        .clamp(1, n_cap);
 
     let sheet_l = prep.problem.length;
     let probe_vars = 10usize;
@@ -5422,16 +5433,18 @@ pub fn solve_from_cells(
         best_n = n_est;
         best_layout = lay;
         let mut lo = n_est + 1;
+        // `max(lo).min(cap)`, not `clamp(lo, cap)`: clamp panics when `n_est` already sits at the cap.
         let mut hi = (((n_est as f64) * (sheet_l * 1.055) / ux.max(100.0)).ceil() as usize)
-            .clamp(lo, prep.n_max_strict);
+            .max(lo)
+            .min(n_cap);
         while lo <= hi && Instant::now() < deadline {
             let mid = lo + (hi - lo) / 2;
             if let Some(higher) = try_variants_for_n(prep, cells, mid, probe_vars, deadline) {
                 best_n = mid;
                 best_layout = higher;
                 lo = mid + 1;
-                if mid == hi && hi < prep.n_max_strict {
-                    hi = (hi + 2).min(prep.n_max_strict);
+                if mid == hi && hi < n_cap {
+                    hi = (hi + 2).min(n_cap);
                 }
             } else {
                 hi = mid - 1;
@@ -5456,7 +5469,7 @@ pub fn solve_from_cells(
     }
 
     if best_n > 0 && Instant::now() < deadline {
-        while best_n < prep.n_max_strict && Instant::now() < deadline {
+        while best_n < n_cap && Instant::now() < deadline {
             if let Some(higher) = try_variants_for_n(prep, cells, best_n + 1, full_vars, deadline) {
                 best_n += 1;
                 best_layout = higher;

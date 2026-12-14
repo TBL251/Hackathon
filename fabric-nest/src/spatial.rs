@@ -63,7 +63,8 @@ impl SpatialIndex {
             fine_dy: width / (fine_rows as f64),
             fine_counts: vec![0; fine_cols * fine_rows],
             fine_spans: vec![CellSpan::default(); capacity],
-            fine_cells_of: (0..capacity).map(|_| Vec::with_capacity(24)).collect(),
+            // Lazy: one pre-sized Vec per slot cost ~120 B x capacity (GBs at 10^6 pieces) even when unused.
+            fine_cells_of: (0..capacity).map(|_| Vec::new()).collect(),
         }
     }
 
@@ -81,7 +82,7 @@ impl SpatialIndex {
         }
         if self.fine_cells_of.len() < new_capacity {
             self.fine_cells_of
-                .resize_with(new_capacity, || Vec::with_capacity(24));
+                .resize_with(new_capacity, Vec::new);
         }
         if self.query_stamp.len() < new_capacity {
             self.query_stamp.resize(new_capacity, 0);

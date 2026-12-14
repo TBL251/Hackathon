@@ -785,9 +785,40 @@ pub(crate) fn layout_used_max_x(instances: &[PlacedInstance]) -> f64 {
     instances.iter().map(|i| i.aabb.max_x).fold(0.0_f64, f64::max)
 }
 
+/// Anytime snapshot of the best VERIFIED solution of the current `solve_problem` call; `main`'s watchdog
+/// writes it if the solver overruns its hard cap or panics.
+static BEST_SNAPSHOT: std::sync::Mutex<Option<(usize, Solution)>> = std::sync::Mutex::new(None);
+
+fn snapshot_guard() -> std::sync::MutexGuard<'static, Option<(usize, Solution)>> {
+    BEST_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Records `sol` (already verified valid with `n` sets) if it beats the current snapshot.
+pub fn publish_best(n: usize, sol: &Solution) {
+    let mut g = snapshot_guard();
+    if g.as_ref().is_none_or(|(bn, _)| n > *bn) {
+        *g = Some((n, sol.clone()));
+    }
+}
+
+/// Takes the best verified solution published so far (if any).
+pub fn take_best_snapshot() -> Option<(usize, Solution)> {
+    snapshot_guard().take()
+}
+
+/// Non-blocking variant for the panic hook (the panicking thread may hold the lock).
+pub fn try_take_best_snapshot() -> Option<(usize, Solution)> {
+    match BEST_SNAPSHOT.try_lock() {
+        Ok(mut g) => g.take(),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().take(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Full end-to-end two-stage solver with mandatory Exact Vector Verifier gate before returning.
 pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let start = Instant::now();
+    *snapshot_guard() = None;
     // Guard the official 120s hard exam cutoff (< 110s soft cap) so final verification + JSON output never overrun 120s
     let safe_secs = if cfg.time_limit_secs > 109.0 && cfg.time_limit_secs <= 120.5 {
         109.0
@@ -843,6 +874,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             {
                 *best_n = rep.n;
                 *best_used_max_x = cand_max_x;
+                publish_best(rep.n, &sol);
                 *best_sol = sol;
                 *best_insts = cand;
             } else if !rep.valid {
@@ -866,6 +898,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                         }
                         *best_n = n_cand;
                         *best_used_max_x = rep_max_x;
+                        publish_best(n_cand, &rep_sol);
                         *best_sol = rep_sol;
                         *best_insts = rep_insts;
                     }
@@ -994,8 +1027,12 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let cur_util = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1a = Instant::now();
     let skip_s1a = best_n >= 10 && cur_util >= 0.815;
+    // Huge layouts (micro pieces, > `LATTICE_SEQ_PIECES` instances): stages 1A/1B/1D and Stage 2 scale with the
+    // instance count, overrun their caps and multiply peak memory while adding ~0 sets; the lattice result stands.
+    let huge = |n: usize| n * prep.pieces_per_set > lattice::LATTICE_SEQ_PIECES;
     if best_n < prep.n_max_strict
         && !skip_s1a
+        && !huge(best_n)
         && (best_n < 3 || cur_util < 0.855)
         && now_s1a + Duration::from_millis(100) < deadline
     {
@@ -1022,7 +1059,10 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on low-n high-type sets!) ---
     let now_after_tiling = Instant::now();
     let low_n_high_types = best_n <= 9 && problem.pieces.len() >= 10;
-    if best_n < prep.n_max_strict && now_after_tiling + Duration::from_millis(120) < deadline {
+    if best_n < prep.n_max_strict
+        && (best_n == 0 || !huge(best_n))
+        && now_after_tiling + Duration::from_millis(120) < deadline
+    {
         let s1b_cap = if low_n_high_types {
             Duration::from_secs_f64((safe_secs * 0.24 * thread_scale).clamp(0.95, 4.4))
         } else if best_n >= 3 && safe_secs >= 8.0 {
@@ -1059,7 +1099,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
-    if best_n > 0 && best_n < prep.n_max_strict && now_tail + Duration::from_millis(120) < deadline {
+    if best_n > 0
+        && best_n < prep.n_max_strict
+        && !huge(best_n)
+        && now_tail + Duration::from_millis(120) < deadline
+    {
         let free_ratio = (problem.sheet_area() - (best_n as f64) * problem.set_area())
             / problem.set_area().max(1.0);
         let tail_frac = if free_ratio >= 0.85 { 0.085 } else { 0.05 };
@@ -1092,7 +1136,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     // --- STAGE 2: Multi-threaded Sparrow Overlap Minimization + Strip-Shrink + Periodic Block + LatticeSeed ---
-    if best_n < prep.n_max_strict && Instant::now() + Duration::from_millis(80) < deadline {
+    if best_n < prep.n_max_strict && !huge(best_n) && Instant::now() + Duration::from_millis(80) < deadline {
         let (s2_sol, _s2_n) = sparrow::run_stage2_portfolio(
             &prep,
             &lattice_cells,

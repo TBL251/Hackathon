@@ -956,10 +956,10 @@ pub fn run_stage2_portfolio(
     // V11 level restarts: `epoch` counts restarts of the same `n_target`; seeds of epoch 0 are cached.
     let mut epoch: u64 = 0;
     let mut cached_seeds: Vec<(f64, Vec<PlacedInstance>)> = Vec::new();
-    // V12 ladder order of lattice variants (tightest first), seeding fast NFP-accelerated variants `22, 25, 26, 28`
-    // alongside top classic variants and re-ranking dynamically by measured `used_max_x` after every level.
+    // V12 ladder order of lattice variants (tightest first); preserves top 4 classic leads `[0, 4, 17, 1]` on 4-vCPU CI
+    // while allowing NFP-accelerated `ext` variants (`22..32`) to promote into top slots whenever measured shorter.
     let mut lead_rank: Vec<usize> =
-        vec![0, 4, 22, 17, 25, 1, 6, 15, 23, 24, 26, 28, 3, 7, 16, 18];
+        vec![0, 4, 17, 1, 6, 15, 22, 23, 24, 25, 3, 7, 16, 18];
     let trace = std::env::var_os("FABRIC_NEST_TRACE").is_some();
     let has_lattice = lattice_cells.iter().any(|c| !c.is_empty());
     let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
@@ -977,9 +977,9 @@ pub fn run_stage2_portfolio(
             let compact_cap = (Instant::now() + Duration::from_millis(650)).min(deadline);
             best_instances = compact_valid_layout_left(prep, &best_instances, compact_cap);
             // Phase 4 + 5: Simultaneous Multi-Piece Separating-Axis Flow + Arch Keystone Torque Relaxation
-            // (skipped on HighPieceCrystal > 520 pieces so pcs650 gives full budget to NFP Variant Ladder!)
+            // (active up to 720 pieces so 550..600-piece sets like set_000175 and set_000584 get full flow compaction!)
             if epoch == 0
-                && best_instances.len() <= 520
+                && best_instances.len() <= 720
                 && Instant::now() + Duration::from_millis(260) < deadline
             {
                 let cur_len = used_length(&best_instances);
@@ -1401,14 +1401,12 @@ fn assign_worker_kind(
         2
     } else if num_workers >= 6 {
         1
-    } else if num_workers >= 4
-        && (prev_len > sheet_l * 0.88 || (is_concave_reg && prev_len > sheet_l * 0.84))
-    {
+    } else if num_workers >= 4 && prev_len > sheet_l * 0.88 {
         1
     } else {
         0
     };
-    if base_n >= 3 && w_id + n_compress >= num_workers {
+    if base_n >= 4 && w_id + n_compress >= num_workers {
         return WorkerKind::Compress;
     }
     let low_n_fragmented =
@@ -1834,8 +1832,8 @@ fn separate_loop(
                         .iter()
                         .map(|inst| inst.aabb.max_x)
                         .fold(sheet_l, f64::max);
-                    // Phase 4 + 5: Simultaneous separating-axis leftward flow on `0.0`-loss extended strip (`<= 520` pieces)
-                    if n_pieces <= 520
+                    // Phase 4 + 5: Simultaneous separating-axis leftward flow on `0.0`-loss extended strip (`<= 680` pieces)
+                    if n_pieces <= 680
                         && max_x <= sheet_l + 65.0
                         && Instant::now() + Duration::from_millis(140) < shared.hard_deadline
                     {
@@ -2224,7 +2222,7 @@ fn run_compress_worker_until(
         // Mode A0 (Phase 4 + 5): Simultaneous Separating-Axis Flow, Critical-Arch Keystone Torque,
         // and 14..32-piece 2D NFP Cluster LNS to dissolve interior arches & right-frontier jams!
         if n_pieces >= 6
-            && n_pieces <= 560
+            && n_pieces <= 760
             && (round == 1 || round.is_multiple_of(3))
             && !shared.should_stop()
         {

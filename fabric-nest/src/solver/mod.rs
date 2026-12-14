@@ -4,6 +4,7 @@
 //! - Stage 1 (0.5-4s): Parallel Periodic Interlocking Strip Tiling + Global Multi-Set Constructive
 //! - Stage 2 (up to soft limit 105s): Lock-free multi-threaded Sparrow Portfolio + Conservative Early Stopping
 
+pub mod compaction;
 pub mod constructive;
 pub mod lattice;
 pub mod loss;

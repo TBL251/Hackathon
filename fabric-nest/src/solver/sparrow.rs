@@ -975,6 +975,46 @@ pub fn run_stage2_portfolio(
         {
             let compact_cap = (Instant::now() + Duration::from_millis(650)).min(deadline);
             best_instances = compact_valid_layout_left(prep, &best_instances, compact_cap);
+            // Phase 4: Simultaneous Multi-Piece Separating-Axis Flow + Arch Keystone Torque Relaxation
+            if epoch == 0
+                && best_instances.len() <= 720
+                && Instant::now() + Duration::from_millis(260) < deadline
+            {
+                let cur_len = used_length(&best_instances);
+                let cur_mass = right_tail_mass(&best_instances, cur_len);
+                let flow_cap = (Instant::now() + Duration::from_millis(280)).min(deadline);
+                let mut flowed = crate::solver::compaction::compact_simultaneous_flow(
+                    prep,
+                    &best_instances,
+                    cancel.map(|c| c.as_ref()),
+                    flow_cap,
+                );
+                if flowed.len() <= 520
+                    && (prep.problem.length - used_length(&flowed)) * prep.problem.width
+                        >= prep.problem.set_area() * 0.35
+                    && Instant::now() + Duration::from_millis(220) < deadline
+                {
+                    let mut krng = StdRng::seed_from_u64(base_seed ^ ((best_n as u64) * 0x9E37_79B9));
+                    let key_cap = (Instant::now() + Duration::from_millis(220)).min(deadline);
+                    let _ = crate::solver::compaction::unlock_critical_arch_keystones(
+                        prep,
+                        &mut flowed,
+                        &mut krng,
+                        cancel.map(|c| c.as_ref()),
+                        key_cap,
+                    );
+                }
+                let fl = used_length(&flowed);
+                let fm = right_tail_mass(&flowed, cur_len);
+                if fl + 0.05 < cur_len || (fl <= cur_len + 1e-3 && fm + 15.0 < cur_mass) {
+                    let sol_f = instances_to_solution(prep, &flowed);
+                    let rep_f = verify_solution(&prep.problem, &sol_f);
+                    if rep_f.valid && rep_f.n == best_n {
+                        best_instances = flowed;
+                        best_sol = sol_f;
+                    }
+                }
+            }
         }
 
         // Fast exact mixed-set Tail-Box & Cavity probe right after Left-Gravity compaction freed tail slack!
@@ -1770,11 +1810,42 @@ fn separate_loop(
                         return;
                     }
                 } else {
-                    let max_x = state
+                    let mut max_x = state
                         .instances
                         .iter()
                         .map(|inst| inst.aabb.max_x)
                         .fold(sheet_l, f64::max);
+                    // Phase 4: Simultaneous separating-axis leftward flow on `0.0`-loss extended strip
+                    if n_pieces <= 680
+                        && max_x <= sheet_l + 65.0
+                        && Instant::now() + Duration::from_millis(140) < shared.hard_deadline
+                    {
+                        let flow_dl =
+                            (Instant::now() + Duration::from_millis(85)).min(shared.hard_deadline);
+                        let flowed = crate::solver::compaction::compact_simultaneous_flow_len(
+                            prep,
+                            &state.instances,
+                            max_x + 1.0,
+                            shared.cancel.as_deref(),
+                            flow_dl,
+                        );
+                        let flow_mx = used_length(&flowed);
+                        if flow_mx + 0.25 < max_x {
+                            for (idx, finst) in flowed.iter().enumerate() {
+                                state.move_piece(prep, idx, finst.tf);
+                            }
+                            state.recompute_all_losses(prep);
+                            if state.total_raw_loss <= 1e-12 && flow_mx <= sheet_l {
+                                state.set_active_length(prep, sheet_l);
+                                if state.total_raw_loss <= 1e-12
+                                    && shared.try_publish_valid(prep, &state.instances, n_target)
+                                {
+                                    return;
+                                }
+                            }
+                            max_x = flow_mx.max(sheet_l);
+                        }
+                    }
                     shared.report_shrink_progress(max_x, sheet_l);
                     let excess = max_x - sheet_l;
                     let shrunk = if excess <= 14.0 {
@@ -2106,6 +2177,113 @@ fn run_compress_worker_until(
                     best_len = sl;
                     best_mass = right_tail_mass(&sh, best_len);
                     best = sh;
+                }
+            }
+        }
+
+        // Mode A0 (Phase 4): Simultaneous Separating-Axis Flow, Critical-Arch Keystone Torque,
+        // and 14..32-piece 2D NFP Cluster LNS to dissolve interior arches & right-frontier jams!
+        if n_pieces >= 6
+            && n_pieces <= 760
+            && (round == 1 || round.is_multiple_of(3))
+            && !shared.should_stop()
+        {
+            let mut a0_improved = false;
+            let flow_dl = (Instant::now() + Duration::from_millis(240)).min(shared.hard_deadline);
+            let mut cand_flow = crate::solver::compaction::compact_simultaneous_flow(
+                prep,
+                &best,
+                shared.cancel.as_deref(),
+                flow_dl,
+            );
+            if n_pieces <= 540 && !shared.should_stop() {
+                let key_dl =
+                    (Instant::now() + Duration::from_millis(220)).min(shared.hard_deadline);
+                let _ = crate::solver::compaction::unlock_critical_arch_keystones(
+                    prep,
+                    &mut cand_flow,
+                    rng,
+                    shared.cancel.as_deref(),
+                    key_dl,
+                );
+            }
+            let fl = used_length(&cand_flow);
+            let fm = right_tail_mass(&cand_flow, best_len);
+            if fl + 0.05 < best_len || (fl <= best_len + 1e-3 && fm + 25.0 < best_mass) {
+                let sol = instances_to_solution(prep, &cand_flow);
+                let rep = verify_solution(&prep.problem, &sol);
+                if rep.valid && rep.n == base_n {
+                    best = cand_flow;
+                    best_len = fl.min(best_len);
+                    best_mass = right_tail_mass(&best, best_len);
+                    a0_improved = true;
+                }
+            }
+
+            if n_pieces <= 560 && !shared.should_stop() {
+                for lns_pass in 0..2usize {
+                    if shared.should_stop() {
+                        break;
+                    }
+                    let focus_x = if lns_pass == 0 {
+                        (best_len - rng.gen_range(70.0..340.0)).max(60.0)
+                    } else {
+                        pick_low_density_seam(&best, best_len, rng)
+                    };
+                    let focus_y = prep.problem.width * rng.gen_range(0.16..0.84);
+                    let csize = rng.gen_range(14..=30);
+                    let lns_dl =
+                        (Instant::now() + Duration::from_millis(240)).min(shared.hard_deadline);
+                    if let Some(repacked) = crate::solver::compaction::ruin_and_recreate_nfp_cluster(
+                        prep,
+                        &best,
+                        best_len,
+                        csize,
+                        Vec2::new(focus_x, focus_y),
+                        rng,
+                        shared.cancel.as_deref(),
+                        lns_dl,
+                    ) {
+                        let rl = used_length(&repacked);
+                        let rm = right_tail_mass(&repacked, best_len);
+                        if rl + 0.05 < best_len || (rl <= best_len + 1e-3 && rm + 25.0 < best_mass)
+                        {
+                            let sol = instances_to_solution(prep, &repacked);
+                            let rep = verify_solution(&prep.problem, &sol);
+                            if rep.valid && rep.n == base_n {
+                                best = repacked;
+                                best_len = rl.min(best_len);
+                                best_mass = right_tail_mass(&best, best_len);
+                                a0_improved = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if a0_improved {
+                if let Some(pub_len) = shared.publish_shortest_prev(best.clone()) {
+                    if (prep.problem.length - pub_len) * prep.problem.width
+                        >= prep.problem.set_area() * 0.50
+                        && Instant::now() + Duration::from_millis(120) < shared.hard_deadline
+                    {
+                        let app_dl =
+                            (Instant::now() + Duration::from_millis(160)).min(shared.hard_deadline);
+                        if let Some(appended) =
+                            crate::solver::constructive::try_append_sets_into_tail_and_cavities(
+                                prep,
+                                lattice_cells,
+                                &best,
+                                app_dl,
+                            )
+                        {
+                            if appended.len() == (base_n + 1) * prep.pieces_per_set
+                                && shared.try_publish_valid(prep, &appended, base_n + 1)
+                            {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2602,6 +2780,63 @@ fn try_global_jump(
         else {
             continue;
         };
+
+        // Phase 4: Exact 2D NFP orbital pocket contact candidates around `sparse_pts[0]` on medium layouts
+        if a_step < 2
+            && !sparse_pts.is_empty()
+            && state.instances.len() <= 460
+            && prep.problem.constraints.defect_zones.is_empty()
+            && rng.gen_bool(0.45)
+        {
+            let proto_j = build_instance(
+                prep,
+                spec_idx,
+                1,
+                RigidTransform::around_pivot(theta, pp.pivot, Vec2::ZERO),
+            );
+            let sp0 = sparse_pts[0];
+            let reg = Aabb {
+                min_x: (sp0.x - 280.0).max(STAGE2_SHEET_MARGIN),
+                min_y: (sp0.y - 280.0).max(STAGE2_SHEET_MARGIN),
+                max_x: (sp0.x + 280.0).min(state.active_length - STAGE2_SHEET_MARGIN),
+                max_y: (sp0.y + 280.0).min(prep.problem.width - STAGE2_SHEET_MARGIN),
+            };
+            let mut near_ids = Vec::with_capacity(16);
+            state.grid.query(reg.expanded(2.0), 16, &mut near_ids);
+            near_ids.retain(|&oid| oid != idx);
+            if !near_ids.is_empty() {
+                let mut nfp_pts = Vec::with_capacity(8);
+                crate::geom::nfp::collect_orbital_contacts_2d(
+                    prep,
+                    &prep.nfp_cache,
+                    &state.instances,
+                    &near_ids,
+                    spec_idx,
+                    theta,
+                    proto_j.aabb,
+                    reg,
+                    STAGE2_SAFE_GAP,
+                    8,
+                    &mut nfp_pts,
+                );
+                for pt in nfp_pts {
+                    let target = Vec2::new(pt.x.clamp(lo_x, hi_x), pt.y.clamp(lo_y, hi_y));
+                    let tf = RigidTransform::around_pivot(theta, pp.pivot, target);
+                    if let Some((raw, w)) = state.eval_piece_at_bounded(prep, idx, tf, top_cand_w) {
+                        if raw == 0.0 {
+                            state.move_piece(prep, idx, tf);
+                            return;
+                        }
+                        if w + 1e-7 < best_w {
+                            best_w = w;
+                            best_tf = tf;
+                        }
+                        top_cand_w = w;
+                        top_cand = Some((theta, target, (lo_x, hi_x, lo_y, hi_y)));
+                    }
+                }
+            }
+        }
 
         for &pt in sparse_pts {
             let target = Vec2::new(

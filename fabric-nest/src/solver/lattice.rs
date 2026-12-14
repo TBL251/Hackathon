@@ -1291,7 +1291,8 @@ pub fn best_cells_for_spec_multi(
             RigidTransform::around_pivot(0.0, Vec2::ZERO, Vec2::new(*radius, *radius)),
         );
         let (members, cw, ch) = normalize_cluster(vec![p0]);
-        let d = 2.0 * (*radius) + safe_gap;
+        // +1e-6 prevents 1-ULP cancellation (`r - (r + d) < d`) in `PolesSoa::violates_gap`
+        let d = 2.0 * (*radius) + safe_gap + 1e-6;
         let h_hex = d * 0.866_025_403_784_438_7;
         let bases = [
             (Vec2::new(d, 0.0), Vec2::new(0.5 * d, h_hex)),
@@ -4794,7 +4795,12 @@ pub fn pack_lattice_for_n(
                 }
             }
         }
-        if total_pieces > LATTICE_SEQ_PIECES {
+        let is_huge_mono_circle = placed.is_empty()
+            && need >= 4000
+            && prep.pieces.len() == 1
+            && prep.problem.constraints.defect_zones.is_empty()
+            && matches!(prep.problem.pieces[spec_idx].shape, Shape::Circle { .. });
+        if total_pieces > LATTICE_SEQ_PIECES || is_huge_mono_circle {
             try_indices.truncate(1);
         }
         for &pick_idx in &try_indices {
@@ -5082,7 +5088,8 @@ pub fn pack_lattice_for_n(
                 deadline,
             );
         }
-        let skip_final_huge_grid = total_pieces > LATTICE_SEQ_PIECES
+        let skip_final_huge_grid = (total_pieces > LATTICE_SEQ_PIECES
+            || (total_pieces >= 4000 && placed.len() + body_part.len() == total_pieces && reserved_roof_specs.is_empty()))
             && band_pos + 1 == lattice_specs.len()
             && placed_by_spec[spec_idx] + body_part.len() >= full_need
             && cells[spec_idx][win_cell_idx].co_guests.is_empty()

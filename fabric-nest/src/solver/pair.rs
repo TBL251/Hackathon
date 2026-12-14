@@ -1610,6 +1610,571 @@ pub fn discover_peer_panel_pair(
     best.map(|(_, pp)| pp)
 }
 
+#[derive(Clone, Debug)]
+pub struct MacroClusterMember {
+    pub spec_idx: usize,
+    pub theta: f64,
+    /// Pivot world position (`world_center`) inside the cluster's normalized `[0, comb_w] x [0, comb_h]` AABB.
+    pub offset: Vec2,
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroClusterTemplate {
+    pub members: Vec<MacroClusterMember>,
+    pub comb_w: f64,
+    pub comb_h: f64,
+    pub total_area: f64,
+    pub mbr_fill: f64,
+    pub fill_gain: f64,
+}
+
+/// Extracts up to 8 directed boundary tangent & concave-bay chord angles `(weight_len, psi_rad)` from a polygon.
+pub fn extract_directed_boundary_features(clean_poly: &[Vec2]) -> Vec<(f64, f64)> {
+    let n = clean_poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut edges: Vec<(f64, f64)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let e = clean_poly[(i + 1) % n] - clean_poly[i];
+        let len = e.norm();
+        if len >= 8.0 {
+            edges.push((len, e.y.atan2(e.x)));
+        }
+    }
+    edges.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut feats: Vec<(f64, f64)> = Vec::with_capacity(8);
+    let push_feat = |list: &mut Vec<(f64, f64)>, w: f64, ang: f64, cap: usize| {
+        if list.len() >= cap {
+            return;
+        }
+        let t = ang.rem_euclid(std::f64::consts::TAU);
+        if !list.iter().any(|&(_, e)| {
+            let d = (e - t).abs().rem_euclid(std::f64::consts::TAU);
+            d < 0.05 || (std::f64::consts::TAU - d) < 0.05
+        }) {
+            list.push((w, t));
+        }
+    };
+
+    // High-priority concave bay mouth chords from `Conv(P) \ P`
+    let hull = convex_hull(clean_poly);
+    let mut chords: Vec<(f64, f64)> = Vec::new();
+    for i in 0..hull.len() {
+        let a = hull[i];
+        let b = hull[(i + 1) % hull.len()];
+        let e = b - a;
+        let len = e.norm();
+        if len >= 18.0 {
+            let mid = (a + b) * 0.5;
+            let sag = point_to_polygon_boundary_dist(mid, clean_poly);
+            if sag >= 3.0 {
+                chords.push((len * 1.4 + sag * 2.0, e.y.atan2(e.x)));
+            }
+        }
+    }
+    chords.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (w, ang) in chords.into_iter().take(3) {
+        push_feat(&mut feats, w, ang, 8);
+    }
+    for (w, ang) in edges {
+        push_feat(&mut feats, w, ang, 8);
+    }
+    feats
+}
+
+#[inline]
+fn rotate_pt(p: Vec2, sin: f64, cos: f64) -> Vec2 {
+    Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)
+}
+
+/// Discovers continuous tangent-locked 2..3-piece `MacroClusterTemplate`s using exact NFP orbital contacts
+/// and 10-step Golden-Section / Brent continuous relative-angle refinement (`det = +1`, zero reflection).
+/// Returns `(macro_clusters, per_spec_continuous_angles)` without mutating V9 `candidate_angles`.
+pub fn discover_continuous_macro_clusters(
+    prep: &crate::solver::PreparedProblem,
+    budget: &mut crate::solver::WorkBudget,
+) -> (Vec<MacroClusterTemplate>, Vec<Vec<f64>>) {
+    let n_specs = prep.pieces.len();
+    let mut extra_angles: Vec<Vec<f64>> = vec![Vec::new(); n_specs];
+    if prep.n_max_strict == 0 || n_specs == 0 || budget.exhausted() {
+        return (Vec::new(), extra_angles);
+    }
+    let continuous = matches!(
+        prep.problem.constraints.rotation,
+        crate::model::RotationPolicy::Continuous
+    );
+    if !continuous {
+        return (Vec::new(), extra_angles);
+    }
+
+    let safe_gap = crate::solver::STAGE1_SAFE_GAP;
+    let sheet_w = prep.problem.width;
+    let sheet_l = prep.problem.length;
+    let set_area = prep.problem.set_area().max(1.0);
+    let tau = std::f64::consts::TAU;
+    let pi = std::f64::consts::PI;
+
+    let mut poly_specs: Vec<usize> = (0..n_specs)
+        .filter(|&s| {
+            !prep.pieces[s].clean_poly.is_empty()
+                && prep.problem.pieces[s].quantity > 0
+                && prep.pieces[s].area >= (set_area * 0.01).min(2_500.0)
+        })
+        .collect();
+    poly_specs.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
+    poly_specs.truncate(12);
+    if poly_specs.is_empty() {
+        return (Vec::new(), extra_angles);
+    }
+
+    // Precompute pivot-centered convex hulls and solo MBR fill for fast continuous objective evaluation
+    let mut local_hulls: Vec<Vec<Vec2>> = vec![Vec::new(); n_specs];
+    let mut solo_mbr_area: Vec<f64> = vec![1.0; n_specs];
+    let mut features: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n_specs];
+
+    for &s in &poly_specs {
+        let pp = &prep.pieces[s];
+        let h_world = convex_hull(&pp.clean_poly);
+        let h_loc: Vec<Vec2> = h_world.into_iter().map(|v| v - pp.pivot).collect();
+        let mut best_ba = f64::INFINITY;
+        for &ang in pp.candidate_angles.iter().take(8) {
+            let (sn, cs) = ang.sin_cos();
+            let mut b = Aabb::EMPTY;
+            for &v in &h_loc {
+                let r = rotate_pt(v, sn, cs);
+                b.min_x = b.min_x.min(r.x);
+                b.max_x = b.max_x.max(r.x);
+                b.min_y = b.min_y.min(r.y);
+                b.max_y = b.max_y.max(r.y);
+            }
+            best_ba = best_ba.min(b.width().max(1.0) * b.height().max(1.0));
+        }
+        solo_mbr_area[s] = best_ba.max(pp.area);
+        features[s] = extract_directed_boundary_features(&pp.clean_poly);
+        local_hulls[s] = h_loc;
+    }
+
+    // Filler specs eligible as 3rd member inside a 2-piece MacroCluster notch
+    let mut filler_specs: Vec<usize> = (0..n_specs)
+        .filter(|&s| {
+            prep.problem.pieces[s].quantity > 0
+                && prep.pieces[s].area <= prep.scale.guest_max_area.max(24_000.0)
+        })
+        .collect();
+    filler_specs.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
+    filler_specs.truncate(6);
+
+    let mut pairs_to_eval: Vec<(usize, usize)> = Vec::new();
+    for (idx_a, &sa) in poly_specs.iter().enumerate() {
+        if prep.problem.pieces[sa].quantity >= 2 && local_hulls[sa].len() >= 3 {
+            let hull_a = polygon_area(&local_hulls[sa]).max(1.0);
+            if prep.pieces[sa].area / hull_a < 0.90 {
+                pairs_to_eval.push((sa, sa));
+            }
+        }
+        for &sb in poly_specs.iter().skip(idx_a + 1) {
+            let ratio = prep.pieces[sb].area / prep.pieces[sa].area.max(1.0);
+            if (0.20..=4.80).contains(&ratio) {
+                pairs_to_eval.push((sa, sb));
+            }
+        }
+    }
+
+    let mut clusters: Vec<MacroClusterTemplate> = Vec::new();
+    let mut orbital_buf: Vec<Vec2> = Vec::with_capacity(64);
+
+    for (sa, sb) in pairs_to_eval {
+        if !budget.consume(25) {
+            break;
+        }
+        if features[sa].is_empty() || features[sb].is_empty() {
+            continue;
+        }
+
+        // Seed relative angles `theta_b - theta_a = psi_a - psi_b + pi` (anti-parallel tangent lock, det = +1)
+        let mut seeds: Vec<f64> = Vec::with_capacity(8);
+        for &(_, psi_a) in features[sa].iter().take(4) {
+            for &(_, psi_b) in features[sb].iter().take(4) {
+                let rel = (psi_a - psi_b + pi).rem_euclid(tau);
+                if !seeds.iter().any(|&e| {
+                    let d = (e - rel).abs().rem_euclid(tau);
+                    d < 0.07 || (tau - d) < 0.07
+                }) {
+                    seeds.push(rel);
+                    if seeds.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            if seeds.len() >= 6 {
+                break;
+            }
+        }
+        if seeds.is_empty() {
+            continue;
+        }
+
+        let eval_rel_angle = |th_b: f64| -> (f64, Vec2) {
+            let ang_b = th_b.rem_euclid(tau);
+            let nfp = prep
+                .nfp_cache
+                .get_or_compute(prep, sa, 0.0, sb, ang_b, safe_gap);
+            let (snb, csb) = ang_b.sin_cos();
+            let hb_rot: Vec<Vec2> = local_hulls[sb]
+                .iter()
+                .map(|&v| rotate_pt(v, snb, csb))
+                .collect();
+            let box_a = Aabb::from_points(&local_hulls[sa]);
+            let box_b0 = Aabb::from_points(&hb_rot);
+
+            let mut best_obj = f64::INFINITY;
+            let mut best_off = Vec2::new(box_a.max_x - box_b0.min_x + safe_gap, 0.0);
+            let mut union_pts = Vec::with_capacity(local_hulls[sa].len() + hb_rot.len());
+
+            // Sample non-interior outer NFP vertices (stride-bounded on high-part pairs for speed)
+            let total_verts: usize = nfp.parts.iter().map(|p| p.verts_ccw.len()).sum();
+            let stride = (total_verts / 44).max(1);
+            let mut seen = 0usize;
+            for part in &nfp.parts {
+                for &v in &part.verts_ccw {
+                    seen += 1;
+                    if stride > 1 && (seen % stride) != 0 {
+                        continue;
+                    }
+                    if nfp.contains_interior(v) {
+                        continue;
+                    }
+                    let comb_box = box_a.union(Aabb {
+                        min_x: box_b0.min_x + v.x,
+                        max_x: box_b0.max_x + v.x,
+                        min_y: box_b0.min_y + v.y,
+                        max_y: box_b0.max_y + v.y,
+                    });
+                    let ba = comb_box.width() * comb_box.height();
+                    if ba * 0.58 >= best_obj {
+                        continue;
+                    }
+                    union_pts.clear();
+                    union_pts.extend_from_slice(&local_hulls[sa]);
+                    for &p in &hb_rot {
+                        union_pts.push(p + v);
+                    }
+                    let chull = convex_hull(&union_pts);
+                    let obj = polygon_area(&chull) + 0.14 * ba;
+                    if obj < best_obj {
+                        best_obj = obj;
+                        best_off = v;
+                    }
+                }
+            }
+            (best_obj, best_off)
+        };
+
+        let mut ranked_seeds: Vec<(f64, f64, Vec2)> = seeds
+            .into_iter()
+            .map(|s| {
+                let (obj, off) = eval_rel_angle(s);
+                (obj, s, off)
+            })
+            .collect();
+        ranked_seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut best_rel = ranked_seeds[0].1;
+        let mut best_off = ranked_seeds[0].2;
+        let mut best_obj = ranked_seeds[0].0;
+
+        // 10-step Golden-Section / Brent 1D continuous angle refinement (`+-13.75 deg` -> `0.02 deg`) on top 2 seeds
+        let inv_phi = 0.618_033_988_749_894_9_f64;
+        for &(_, seed_th, _) in ranked_seeds.iter().take(2) {
+            if !budget.consume(12) {
+                break;
+            }
+            let mut lo = seed_th - 0.24;
+            let mut hi = seed_th + 0.24;
+            let mut c = hi - (hi - lo) * inv_phi;
+            let mut d = lo + (hi - lo) * inv_phi;
+            let (mut fc, mut off_c) = eval_rel_angle(c);
+            let (mut fd, mut off_d) = eval_rel_angle(d);
+            for _ in 0..10 {
+                if fc < fd {
+                    if fc < best_obj {
+                        best_obj = fc;
+                        best_rel = c.rem_euclid(tau);
+                        best_off = off_c;
+                    }
+                    hi = d;
+                    d = c;
+                    fd = fc;
+                    off_d = off_c;
+                    c = hi - (hi - lo) * inv_phi;
+                    let res = eval_rel_angle(c);
+                    fc = res.0;
+                    off_c = res.1;
+                } else {
+                    if fd < best_obj {
+                        best_obj = fd;
+                        best_rel = d.rem_euclid(tau);
+                        best_off = off_d;
+                    }
+                    lo = c;
+                    c = d;
+                    fc = fd;
+                    off_c = off_d;
+                    d = lo + (hi - lo) * inv_phi;
+                    let res = eval_rel_angle(d);
+                    fd = res.0;
+                    off_d = res.1;
+                }
+            }
+            let mid = (0.5 * (lo + hi)).rem_euclid(tau);
+            let (fm, off_m) = eval_rel_angle(mid);
+            if fm < best_obj {
+                best_obj = fm;
+                best_rel = mid;
+                best_off = off_m;
+            }
+        }
+
+        // Global rigid MBR rotation `phi` aligning the docked pair `(A(0) at 0, B(best_rel) at best_off)` to sheet axes
+        let (snb, csb) = best_rel.sin_cos();
+        let mut pair_pts: Vec<Vec2> = Vec::with_capacity(
+            prep.pieces[sa].clean_poly.len() + prep.pieces[sb].clean_poly.len(),
+        );
+        for &v in &prep.pieces[sa].clean_poly {
+            pair_pts.push(v - prep.pieces[sa].pivot);
+        }
+        for &v in &prep.pieces[sb].clean_poly {
+            pair_pts.push(rotate_pt(v - prep.pieces[sb].pivot, snb, csb) + best_off);
+        }
+        let comb_hull = convex_hull(&pair_pts);
+        if comb_hull.len() < 3 {
+            continue;
+        }
+
+        let mut best_phi: Option<(f64, f64, Aabb)> = None;
+        for i in 0..comb_hull.len() {
+            let e = comb_hull[(i + 1) % comb_hull.len()] - comb_hull[i];
+            if e.norm_sq() <= 1e-9 {
+                continue;
+            }
+            let base_phi = (-e.y.atan2(e.x)).rem_euclid(tau);
+            for rot90 in [0.0, std::f64::consts::FRAC_PI_2] {
+                let phi = (base_phi + rot90).rem_euclid(tau);
+                let (snp, csp) = phi.sin_cos();
+                let mut bx = Aabb::EMPTY;
+                for &p in &comb_hull {
+                    let rp = rotate_pt(p, snp, csp);
+                    bx.min_x = bx.min_x.min(rp.x);
+                    bx.max_x = bx.max_x.max(rp.x);
+                    bx.min_y = bx.min_y.min(rp.y);
+                    bx.max_y = bx.max_y.max(rp.y);
+                }
+                let w_box = bx.width().max(1e-3);
+                let h_box = bx.height().max(1e-3);
+                if w_box > sheet_l - 0.5 || h_box > sheet_w - 0.5 {
+                    continue;
+                }
+                let area_box = w_box * h_box;
+                // Slight tie-break favoring upright column bricks (`h_box >= w_box`) for Super-Column packing
+                let score = area_box * (if h_box >= w_box { 0.995 } else { 1.0 });
+                if best_phi.as_ref().is_none_or(|(bs, _, _)| score < *bs) {
+                    best_phi = Some((score, phi, bx));
+                }
+            }
+        }
+        let Some((_, phi, mbr_box)) = best_phi else {
+            continue;
+        };
+
+        let (snp, csp) = phi.sin_cos();
+        let shift = Vec2::new(-mbr_box.min_x, -mbr_box.min_y);
+        let th_a = phi.rem_euclid(tau);
+        let th_b = (best_rel + phi).rem_euclid(tau);
+        let off_a = shift;
+        let off_b = rotate_pt(best_off, snp, csp) + shift;
+
+        let inst_a = crate::solver::build_instance(
+            prep,
+            sa,
+            1,
+            RigidTransform::around_pivot(th_a, prep.pieces[sa].pivot, off_a),
+        );
+        let inst_b = crate::solver::build_instance(
+            prep,
+            sb,
+            1,
+            RigidTransform::around_pivot(th_b, prep.pieces[sb].pivot, off_b),
+        );
+        if crate::solver::instances_violate_gap(&inst_a, &inst_b, prep, safe_gap) {
+            continue;
+        }
+
+        let exact_box = inst_a.aabb.union(inst_b.aabb);
+        let norm_shift = Vec2::new(-exact_box.min_x, -exact_box.min_y);
+        let mut members = vec![
+            MacroClusterMember {
+                spec_idx: sa,
+                theta: th_a,
+                offset: off_a + norm_shift,
+            },
+            MacroClusterMember {
+                spec_idx: sb,
+                theta: th_b,
+                offset: off_b + norm_shift,
+            },
+        ];
+        let mut comb_w = exact_box.width().max(1e-3);
+        let mut comb_h = exact_box.height().max(1e-3);
+        let mut total_area = prep.pieces[sa].area + prep.pieces[sb].area;
+        let mut mbr_fill = total_area / (comb_w * comb_h);
+        let base_solo_fill =
+            (prep.pieces[sa].area + prep.pieces[sb].area) / (solo_mbr_area[sa] + solo_mbr_area[sb]);
+
+        // Attempt 3rd heterogeneous filler piece `sc` inside remaining MBR pocket when `mbr_fill < 0.89`
+        let min_pair_qty = if sa == sb {
+            prep.problem.pieces[sa].quantity / 2
+        } else {
+            prep.problem.pieces[sa]
+                .quantity
+                .min(prep.problem.pieces[sb].quantity)
+        };
+        if mbr_fill < 0.89 && min_pair_qty >= 1 {
+            let obs_pair = [
+                crate::solver::translate_instance(&inst_a, 1, norm_shift),
+                crate::solver::translate_instance(&inst_b, 1, norm_shift),
+            ];
+            let void_area = (comb_w * comb_h - total_area).max(0.0);
+            let mut best_third: Option<(f64, MacroClusterMember, Vec2, f64, f64)> = None;
+
+            for &sc in &filler_specs {
+                if sc == sa
+                    || sc == sb
+                    || prep.problem.pieces[sc].quantity < min_pair_qty
+                    || prep.pieces[sc].area > void_area * 0.92
+                {
+                    continue;
+                }
+                for &th_c_raw in prep.pieces[sc].candidate_angles.iter().take(4) {
+                    let th_c = th_c_raw.rem_euclid(tau);
+                    let proto_c = crate::solver::build_instance(
+                        prep,
+                        sc,
+                        1,
+                        RigidTransform::around_pivot(th_c, prep.pieces[sc].pivot, Vec2::ZERO),
+                    );
+                    let reg = Aabb {
+                        min_x: 0.0,
+                        min_y: 0.0,
+                        max_x: (comb_w + proto_c.aabb.width() * 0.18).min(sheet_l - 0.5),
+                        max_y: (comb_h + proto_c.aabb.height() * 0.18).min(sheet_w - 0.5),
+                    };
+                    crate::geom::nfp::collect_orbital_contacts_2d(
+                        prep,
+                        &prep.nfp_cache,
+                        &obs_pair,
+                        &[0, 1],
+                        sc,
+                        th_c,
+                        proto_c.aabb,
+                        reg,
+                        safe_gap,
+                        16,
+                        &mut orbital_buf,
+                    );
+                    for &pt in &orbital_buf {
+                        let cand_c = crate::solver::translate_instance(&proto_c, 1, pt);
+                        if crate::solver::instances_violate_gap(&obs_pair[0], &cand_c, prep, safe_gap)
+                            || crate::solver::instances_violate_gap(
+                                &obs_pair[1],
+                                &cand_c,
+                                prep,
+                                safe_gap,
+                            )
+                        {
+                            continue;
+                        }
+                        let tri_box = Aabb {
+                            min_x: 0.0_f64.min(cand_c.aabb.min_x),
+                            min_y: 0.0_f64.min(cand_c.aabb.min_y),
+                            max_x: comb_w.max(cand_c.aabb.max_x),
+                            max_y: comb_h.max(cand_c.aabb.max_y),
+                        };
+                        let tw = tri_box.width().max(1e-3);
+                        let th = tri_box.height().max(1e-3);
+                        if tw > sheet_l - 0.5 || th > sheet_w - 0.5 {
+                            continue;
+                        }
+                        let tri_fill = (total_area + prep.pieces[sc].area) / (tw * th);
+                        if tri_fill > mbr_fill + 0.025
+                            && best_third
+                                .as_ref()
+                                .is_none_or(|(bf, _, _, _, _)| tri_fill > *bf)
+                        {
+                            let s3 = Vec2::new(-tri_box.min_x, -tri_box.min_y);
+                            best_third = Some((
+                                tri_fill,
+                                MacroClusterMember {
+                                    spec_idx: sc,
+                                    theta: th_c,
+                                    offset: pt,
+                                },
+                                s3,
+                                tw,
+                                th,
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some((tri_fill, mut m3, s3, tw, th)) = best_third {
+                for m in &mut members {
+                    m.offset = m.offset + s3;
+                }
+                m3.offset = m3.offset + s3;
+                total_area += prep.pieces[m3.spec_idx].area;
+                comb_w = tw;
+                comb_h = th;
+                mbr_fill = tri_fill;
+                members.push(m3);
+            }
+        }
+
+        let fill_gain = mbr_fill - base_solo_fill;
+        if (mbr_fill >= 0.78 && fill_gain >= 0.03) || fill_gain >= 0.065 {
+            for m in &members {
+                for rot in [0.0, std::f64::consts::FRAC_PI_2, pi] {
+                    let a = (m.theta + rot).rem_euclid(tau);
+                    if !extra_angles[m.spec_idx].iter().any(|&e| {
+                        let d = (e - a).abs().rem_euclid(tau);
+                        d < 0.025 || (tau - d) < 0.025
+                    }) && extra_angles[m.spec_idx].len() < 8
+                    {
+                        extra_angles[m.spec_idx].push(a);
+                    }
+                }
+            }
+            clusters.push(MacroClusterTemplate {
+                members,
+                comb_w,
+                comb_h,
+                total_area,
+                mbr_fill,
+                fill_gain,
+            });
+        }
+    }
+
+    clusters.sort_by(|a, b| {
+        let sa_score = (a.mbr_fill + 0.40 * a.fill_gain) * a.total_area;
+        let sb_score = (b.mbr_fill + 0.40 * b.fill_gain) * b.total_area;
+        sb_score.total_cmp(&sa_score)
+    });
+    clusters.truncate(24);
+    (clusters, extra_angles)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1820,6 +2385,62 @@ mod tests {
             "expected >80% combined fill and >10% gain on chiral pair, got fill={:.3} gain={:.3}",
             pp.combined_fill,
             pp.fill_gain
+        );
+    }
+
+    #[test]
+    fn continuous_macro_cluster_locks_arbitrary_tilted_concave_wedge_and_filler() {
+        // Asymmetric L-wedge pre-rotated by arbitrary prime tilt 19.37 deg (invisible to 15/22.5-deg discrete grids)
+        // plus complementary wedge and small filler block.
+        let tilt = 19.37_f64.to_radians();
+        let (sn, cs) = tilt.sin_cos();
+        let rot = |x: f64, y: f64| -> [f64; 2] { [cs * x - sn * y, sn * x + cs * y] };
+        let l_wedge: Vec<[f64; 2]> = [
+            (0.0, 0.0),
+            (240.0, 0.0),
+            (240.0, 62.0),
+            (88.0, 74.0),
+            (76.0, 190.0),
+            (0.0, 190.0),
+        ]
+        .into_iter()
+        .map(|(x, y)| rot(x, y))
+        .collect();
+        let plug: Vec<[f64; 2]> = [(0.0, 0.0), (145.0, 0.0), (145.0, 108.0), (12.0, 98.0)]
+            .into_iter()
+            .map(|(x, y)| rot(x * 0.96, y * 0.96))
+            .collect();
+
+        let prob = crate::model::Problem {
+            length: 3000.0,
+            width: 1200.0,
+            pieces: vec![
+                crate::model::PieceSpec {
+                    id: "WEDGE".to_string(),
+                    quantity: 2,
+                    shape: Shape::Polygon {
+                        vertices: l_wedge.into_iter().map(|[x, y]| Vec2::new(x, y)).collect(),
+                    },
+                },
+                crate::model::PieceSpec {
+                    id: "PLUG".to_string(),
+                    quantity: 2,
+                    shape: Shape::Polygon {
+                        vertices: plug.into_iter().map(|[x, y]| Vec2::new(x, y)).collect(),
+                    },
+                },
+            ],
+            constraints: crate::model::Constraints::default(),
+        };
+        let prep = crate::solver::PreparedProblem::new(prob);
+        assert!(
+            !prep.macro_clusters.is_empty(),
+            "expected continuous tangent-match + Brent refinement to discover MacroCluster"
+        );
+        assert!(
+            prep.macro_clusters[0].mbr_fill > 0.80,
+            "expected > 80% MBR fill on continuous MacroCluster, got {:.3}",
+            prep.macro_clusters[0].mbr_fill
         );
     }
 }

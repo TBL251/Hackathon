@@ -1557,10 +1557,48 @@ fn run_single_worker(
         return;
     }
 
-    if kind == WorkerKind::PeriodicBlock && n_target >= 4 {
-        if let Some(seed_insts) =
-            build_periodic_block_sparrow_seed(prep, n_target, worker_id, rng, shared)
-        {
+    if kind == WorkerKind::PeriodicBlock && n_target >= 2 {
+        let pro_dl = (Instant::now() + Duration::from_millis(480)).min(shared.hard_deadline);
+        let mut pro_budget =
+            crate::solver::WorkBudget::new(16_000, pro_dl, shared.cancel.clone());
+        let pro_seed = if worker_id.is_multiple_of(2) && n_target <= 20 && prep.pieces.len() >= 4 {
+            crate::solver::super_tile::solve_super_column_cover(
+                prep,
+                n_target.saturating_sub(1),
+                &mut pro_budget,
+                shared.cancel.as_deref(),
+            )
+            .filter(|v| v.len() == n_target * prep.pieces_per_set)
+            .or_else(|| {
+                crate::solver::super_tile::solve_toroidal_periodic_tiling(
+                    prep,
+                    n_target.saturating_sub(1),
+                    rng.gen(),
+                    &mut pro_budget,
+                    shared.cancel.as_deref(),
+                )
+                .filter(|v| v.len() == n_target * prep.pieces_per_set)
+            })
+        } else {
+            crate::solver::super_tile::solve_toroidal_periodic_tiling(
+                prep,
+                n_target.saturating_sub(1),
+                rng.gen(),
+                &mut pro_budget,
+                shared.cancel.as_deref(),
+            )
+            .filter(|v| v.len() == n_target * prep.pieces_per_set)
+        };
+
+        let chosen_seed = pro_seed.or_else(|| {
+            if n_target >= 4 {
+                build_periodic_block_sparrow_seed(prep, n_target, worker_id, rng, shared)
+            } else {
+                None
+            }
+        });
+
+        if let Some(seed_insts) = chosen_seed {
             let mut state = LayoutState::new(prep, seed_insts, sheet_l);
             separate_loop(
                 prep,

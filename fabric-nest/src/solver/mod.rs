@@ -11,6 +11,7 @@ pub mod pair;
 pub mod sparrow;
 pub mod strip_pack;
 pub mod strip_pack_v9;
+pub mod super_tile;
 pub mod tiling;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,9 +32,10 @@ use crate::geom::poles::{compute_poles, PolesSoa};
 use crate::geom::{clean_collinear, polygon_centroid, Aabb, RigidTransform, Vec2};
 use crate::model::{Placement, Problem, RotationPolicy, Shape, Solution};
 use crate::solver::pair::{
-    compute_candidate_angles, discover_hetero_mate, discover_pair_pocket_mate,
-    discover_peer_panel_pair, discover_pocket_mates, discover_self_pairs, PeerPairTemplate,
-    PocketMateTemplate, SelfPairTemplate,
+    compute_candidate_angles, discover_continuous_macro_clusters, discover_hetero_mate,
+    discover_pair_pocket_mate, discover_peer_panel_pair, discover_pocket_mates,
+    discover_self_pairs, MacroClusterTemplate, PeerPairTemplate, PocketMateTemplate,
+    SelfPairTemplate,
 };
 use crate::verifier::verify_solution;
 
@@ -178,6 +180,7 @@ pub struct PreparedPiece {
     pub outer_surrogate: Option<Vec<Vec2>>,
     pub poles: PolesSoa,
     pub candidate_angles: Vec<f64>,
+    pub continuous_pair_angles: Vec<f64>,
     pub self_pair: Option<SelfPairTemplate>,
     pub pocket_mate: Option<PocketMateTemplate>,
     /// Multi-cavity pocket slots on the same host (e.g. 2+ circles in a star's valleys).
@@ -191,6 +194,7 @@ pub struct PreparedProblem {
     pub pieces_per_set: usize,
     pub n_max_strict: usize,
     pub peer_pairs: Vec<PeerPairTemplate>,
+    pub macro_clusters: Vec<MacroClusterTemplate>,
     pub scale: ScaleProfile,
     pub nfp_cache: NfpCache,
 }
@@ -232,6 +236,7 @@ impl PreparedProblem {
                         outer_surrogate: None,
                         poles,
                         candidate_angles,
+                        continuous_pair_angles: Vec::new(),
                         self_pair: None,
                         pocket_mate: None,
                         pocket_slots: Vec::new(),
@@ -290,6 +295,7 @@ impl PreparedProblem {
                             outer_surrogate,
                             poles,
                             candidate_angles,
+                            continuous_pair_angles: Vec::new(),
                             self_pair,
                             pocket_mate: None,
                             pocket_slots: Vec::new(),
@@ -550,15 +556,25 @@ impl PreparedProblem {
 
         let scale = ScaleProfile::from_problem(&problem);
         let nfp_cache = NfpCache::new(8_192);
-        Self {
+        let mut prep = Self {
             problem,
             pieces,
             pieces_per_set,
             n_max_strict,
             peer_pairs,
+            macro_clusters: Vec::new(),
             scale,
             nfp_cache,
+        };
+        let mc_dl = prep_deadline.max(Instant::now() + Duration::from_millis(85));
+        let mut mc_budget = WorkBudget::new(8_500, mc_dl, None);
+        let (macro_clusters, extra_angs) =
+            discover_continuous_macro_clusters(&prep, &mut mc_budget);
+        for (s, angs) in extra_angs.into_iter().enumerate() {
+            prep.pieces[s].continuous_pair_angles = angs;
         }
+        prep.macro_clusters = macro_clusters;
+        prep
     }
 }
 
@@ -1427,6 +1443,63 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_sol,
                 &mut best_insts,
             );
+        }
+    }
+
+    // --- STAGE 1A-PRO: Multi-Type Toroidal Periodic Unit Cell & Super-Column Set-Cover ---
+    let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
+    let now_pro = Instant::now();
+    if !cfg.is_cancelled()
+        && best_n < prep.n_max_strict
+        && !huge(best_n)
+        && (best_n <= 18 || cur_util_pro < 0.805)
+        && now_pro + Duration::from_millis(180) < deadline
+    {
+        let pro_frac = if best_n <= 12 && problem.pieces.len() >= 8 {
+            0.16
+        } else {
+            0.10
+        };
+        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.30, 3.80));
+        let pro_dl = (now_pro + pro_cap).min(deadline);
+        let mut sc_budget = WorkBudget::new(36_000, pro_dl, cfg.cancel.clone());
+        if let Some(sc_cand) = super_tile::solve_super_column_cover(
+            &prep,
+            best_n,
+            &mut sc_budget,
+            cfg.cancel.as_deref(),
+        ) {
+            consider_stage1_cand(
+                sc_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+        if !cfg.is_cancelled() && best_n < prep.n_max_strict && Instant::now() < pro_dl {
+            let tor_cands: Vec<Vec<PlacedInstance>> = [0u64, 1]
+                .par_iter()
+                .filter_map(|&s_off| {
+                    let mut tb = WorkBudget::new(32_000, pro_dl, cfg.cancel.clone());
+                    super_tile::solve_toroidal_periodic_tiling(
+                        &prep,
+                        best_n,
+                        cfg.seed.wrapping_add(s_off * 7_919),
+                        &mut tb,
+                        cfg.cancel.as_deref(),
+                    )
+                })
+                .collect();
+            for cand in tor_cands {
+                consider_stage1_cand(
+                    cand,
+                    &mut best_n,
+                    &mut best_used_max_x,
+                    &mut best_sol,
+                    &mut best_insts,
+                );
+            }
         }
     }
 

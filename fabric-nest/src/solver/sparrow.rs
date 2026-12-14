@@ -1558,18 +1558,32 @@ fn run_single_worker(
     }
 
     if kind == WorkerKind::PeriodicBlock && n_target >= 2 {
-        let pro_dl = (Instant::now() + Duration::from_millis(480)).min(shared.hard_deadline);
-        let mut pro_budget =
-            crate::solver::WorkBudget::new(16_000, pro_dl, shared.cancel.clone());
-        let pro_seed = if worker_id.is_multiple_of(2) && n_target <= 20 && prep.pieces.len() >= 4 {
-            crate::solver::super_tile::solve_super_column_cover(
-                prep,
-                n_target.saturating_sub(1),
-                &mut pro_budget,
-                shared.cancel.as_deref(),
-            )
-            .filter(|v| v.len() == n_target * prep.pieces_per_set)
-            .or_else(|| {
+        let pro_seed = if n_target <= 13
+            && shared.prev_util < 0.785
+            && Instant::now() + Duration::from_millis(900) < shared.hard_deadline
+        {
+            let pro_dl = (Instant::now() + Duration::from_millis(340)).min(shared.hard_deadline);
+            let mut pro_budget =
+                crate::solver::WorkBudget::new(10_000, pro_dl, shared.cancel.clone());
+            if worker_id.is_multiple_of(2) && prep.pieces.len() >= 4 {
+                crate::solver::super_tile::solve_super_column_cover(
+                    prep,
+                    n_target.saturating_sub(1),
+                    &mut pro_budget,
+                    shared.cancel.as_deref(),
+                )
+                .filter(|v| v.len() == n_target * prep.pieces_per_set)
+                .or_else(|| {
+                    crate::solver::super_tile::solve_toroidal_periodic_tiling(
+                        prep,
+                        n_target.saturating_sub(1),
+                        rng.gen(),
+                        &mut pro_budget,
+                        shared.cancel.as_deref(),
+                    )
+                    .filter(|v| v.len() == n_target * prep.pieces_per_set)
+                })
+            } else {
                 crate::solver::super_tile::solve_toroidal_periodic_tiling(
                     prep,
                     n_target.saturating_sub(1),
@@ -1578,16 +1592,9 @@ fn run_single_worker(
                     shared.cancel.as_deref(),
                 )
                 .filter(|v| v.len() == n_target * prep.pieces_per_set)
-            })
+            }
         } else {
-            crate::solver::super_tile::solve_toroidal_periodic_tiling(
-                prep,
-                n_target.saturating_sub(1),
-                rng.gen(),
-                &mut pro_budget,
-                shared.cancel.as_deref(),
-            )
-            .filter(|v| v.len() == n_target * prep.pieces_per_set)
+            None
         };
 
         let chosen_seed = pro_seed.or_else(|| {

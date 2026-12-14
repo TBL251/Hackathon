@@ -1,5 +1,6 @@
 use crate::geom::distance::point_in_polygon;
-use crate::geom::{clean_collinear, polygon_signed_area, Vec2};
+use crate::geom::offset::convex_hull;
+use crate::geom::{clean_collinear, polygon_area, polygon_signed_area, Vec2};
 
 #[inline]
 fn point_in_triangle_strict(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
@@ -340,6 +341,222 @@ pub fn decompose_convex_polygons(pts: &[Vec2]) -> Vec<Vec<Vec2>> {
         .collect()
 }
 
+#[inline]
+fn segs_intersect_closed(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> bool {
+    let min_ax = a1.x.min(a2.x) - 1e-9;
+    let max_ax = a1.x.max(a2.x) + 1e-9;
+    let min_ay = a1.y.min(a2.y) - 1e-9;
+    let max_ay = a1.y.max(a2.y) + 1e-9;
+    if b1.x.max(b2.x) < min_ax
+        || b1.x.min(b2.x) > max_ax
+        || b1.y.max(b2.y) < min_ay
+        || b1.y.min(b2.y) > max_ay
+    {
+        return false;
+    }
+    let r = a2 - a1;
+    let s = b2 - b1;
+    let d1 = r.cross(b1 - a1);
+    let d2 = r.cross(b2 - a1);
+    let d3 = s.cross(a1 - b1);
+    let d4 = s.cross(a2 - b1);
+    if ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9))
+        && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9))
+    {
+        return true;
+    }
+    let on_seg = |p: Vec2, p0: Vec2, p1: Vec2| -> bool {
+        (p1 - p0).cross(p - p0).abs() <= 1e-8 * (p1 - p0).norm().max(1.0)
+            && p.x >= p0.x.min(p1.x) - 1e-8
+            && p.x <= p0.x.max(p1.x) + 1e-8
+            && p.y >= p0.y.min(p1.y) - 1e-8
+            && p.y <= p0.y.max(p1.y) + 1e-8
+    };
+    on_seg(b1, a1, a2) || on_seg(b2, a1, a2) || on_seg(a1, b1, b2) || on_seg(a2, b1, b2)
+}
+
+/// Strictly outer-enclosing reflex-ear simplifier (`P <= P_simplified`):
+/// Greedily bridges shallow reflex spline-discretization vertices `v_i` where the exterior triangle
+/// `(v_{i-1}, v_{i+1}, v_i)` contains no other polygon vertex and chord `(v_{i-1}, v_{i+1})` crosses
+/// no non-adjacent edge, eliminating 50-reflex spline blowup (`set_000364`/`set_000367`) with zero false negatives.
+fn outer_simplify_reflex_ears(pts_ccw: &[Vec2], max_reflex: usize, max_sag: f64) -> Vec<Vec2> {
+    let mut cur = pts_ccw.to_vec();
+    while cur.len() > 4 {
+        let n = cur.len();
+        let mut total_reflex = 0usize;
+        let mut best: Option<(f64, usize)> = None;
+
+        for i in 0..n {
+            let im1 = (i + n - 1) % n;
+            let ip1 = (i + 1) % n;
+            let a = cur[im1];
+            let b = cur[i];
+            let c = cur[ip1];
+            let cr = (b - a).cross(c - a);
+            if cr >= -1e-9 {
+                continue;
+            }
+            total_reflex += 1;
+            let base = (c - a).norm().max(1e-6);
+            let sag = cr.abs() / base;
+            if sag > max_sag {
+                continue;
+            }
+            if best.is_some_and(|(bs, _)| sag >= bs) {
+                continue;
+            }
+            // Exterior triangle `(a, c, b)` is CCW since `(c - a).cross(b - a) = -cr > 0`
+            let mut clear = true;
+            for (k, &pk) in cur.iter().enumerate() {
+                if k == im1 || k == i || k == ip1 {
+                    continue;
+                }
+                if point_in_triangle_strict(pk, a, c, b) {
+                    clear = false;
+                    break;
+                }
+            }
+            if !clear {
+                continue;
+            }
+            for e in 0..n {
+                let en = (e + 1) % n;
+                if e == im1 || en == im1 || e == ip1 || en == ip1 || e == i || en == i {
+                    continue;
+                }
+                if segs_intersect_closed(a, c, cur[e], cur[en]) {
+                    clear = false;
+                    break;
+                }
+            }
+            if clear {
+                best = Some((sag, i));
+            }
+        }
+
+        let Some((sag, idx)) = best else {
+            break;
+        };
+        if total_reflex <= max_reflex && sag > 0.12 {
+            break;
+        }
+        cur.remove(idx);
+    }
+    cur
+}
+
+/// Strictly outer-enclosing convex polygon vertex reducer (`C <= C_capped`, `len <= max_verts`):
+/// Drops one edge `(v_i -> v_{i+1})` at a time by intersecting its two neighboring tangent lines.
+fn outer_cap_convex_vertices(poly_ccw: &[Vec2], max_verts: usize) -> Vec<Vec2> {
+    let cap = max_verts.max(4);
+    if poly_ccw.len() <= cap {
+        return poly_ccw.to_vec();
+    }
+    let mut cur = poly_ccw.to_vec();
+    let orig_area = polygon_area(&cur).max(1.0);
+    while cur.len() > cap {
+        let m = cur.len();
+        let mut best: Option<(f64, usize, Vec2)> = None;
+        for i in 0..m {
+            let p0 = cur[(i + m - 1) % m];
+            let p1 = cur[i];
+            let p2 = cur[(i + 1) % m];
+            let p3 = cur[(i + 2) % m];
+            let r = p1 - p0;
+            let s = p2 - p3;
+            let rxs = r.cross(s);
+            if rxs >= -1e-8 {
+                continue;
+            }
+            let qp = p3 - p0;
+            let t = qp.cross(s) / rxs;
+            let u = qp.cross(r) / rxs;
+            if t < 1.0 - 1e-7 || u < 1.0 - 1e-7 {
+                continue;
+            }
+            let q = p0 + r * t;
+            let extra = 0.5 * (q - p1).cross(p2 - p1).abs();
+            if extra > orig_area * 0.04 {
+                continue;
+            }
+            if best.is_none_or(|(be, _, _)| extra < be) {
+                best = Some((extra, i, q));
+            }
+        }
+        let Some((_, idx, q)) = best else {
+            break;
+        };
+        if idx == m - 1 {
+            cur[m - 1] = q;
+            cur.remove(0);
+        } else {
+            cur[idx] = q;
+            cur.remove(idx + 1);
+        }
+    }
+    cur
+}
+
+/// Bounded, 100% outer-enclosing (`P <= U C_p`) convex decomposition dedicated to NFP & Separating-Axis engines.
+/// Returns the exact Hertel-Mehlhorn partition unchanged whenever `parts.len() <= max_parts` and every part has
+/// `<= max_verts_per_part` vertices (`0.0%` inflation on polygonal patterns), while compressing 75-vertex curved
+/// spline panels (`50+` reflex vertices) into `<= max_parts` convex parts of `<= max_verts_per_part` vertices.
+pub fn decompose_outer_convex_polygons_for_nfp(
+    pts: &[Vec2],
+    max_parts: usize,
+    max_verts_per_part: usize,
+) -> Vec<Vec<Vec2>> {
+    let p_cap = max_parts.max(1);
+    let v_cap = max_verts_per_part.max(4);
+    let exact = decompose_convex_polygons(pts);
+    if exact.len() <= p_cap && exact.iter().all(|c| c.len() <= v_cap) {
+        return exact;
+    }
+
+    let mut clean = clean_collinear(pts, 1e-8);
+    if clean.len() < 3 {
+        return exact;
+    }
+    if polygon_signed_area(&clean) < 0.0 {
+        clean.reverse();
+    }
+
+    let simplified = outer_simplify_reflex_ears(&clean, p_cap.saturating_sub(1), 3.8);
+    let mut parts = decompose_convex_polygons(&simplified);
+
+    // Hard outer cap on part count: merge pair `(a, b)` with smallest convex-hull void addition (`C_a U C_b <= Conv(C_a U C_b)`)
+    while parts.len() > p_cap {
+        let k = parts.len();
+        let areas: Vec<f64> = parts.iter().map(|p| polygon_area(p)).collect();
+        let mut best_pair: Option<(f64, usize, usize, Vec<Vec2>)> = None;
+        for i in 0..k {
+            for j in (i + 1)..k {
+                let mut union_pts = Vec::with_capacity(parts[i].len() + parts[j].len());
+                union_pts.extend_from_slice(&parts[i]);
+                union_pts.extend_from_slice(&parts[j]);
+                let mut h = convex_hull(&union_pts);
+                if polygon_signed_area(&h) < 0.0 {
+                    h.reverse();
+                }
+                let added = (polygon_area(&h) - (areas[i] + areas[j])).max(0.0);
+                if best_pair.as_ref().is_none_or(|(ba, _, _, _)| added < *ba) {
+                    best_pair = Some((added, i, j, h));
+                }
+            }
+        }
+        let Some((_, ia, ib, merged)) = best_pair else {
+            break;
+        };
+        parts[ia] = merged;
+        parts.swap_remove(ib);
+    }
+
+    parts
+        .into_iter()
+        .map(|part| outer_cap_convex_vertices(&part, v_cap))
+        .collect()
+}
+
 /// Exact Separating Axis Theorem (SAT) minimum translation penetration depth between two CCW triangles.
 /// Returns 0.0 when disjoint or merely touching, > 0.0 when interiors overlap.
 /// Zero allocations; used in Stage 2 `loss.rs` so sharp corners outside Poles never have flat gradient.
@@ -500,5 +717,45 @@ mod tests {
             }
         }
         assert!(total_parts < total_tris, "expected convex merge compression");
+    }
+
+    #[test]
+    fn outer_nfp_decomposition_caps_high_reflex_spline_panels_with_zero_false_negatives() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let p = root.join("train").join("set_000364.json");
+        if !p.exists() {
+            return;
+        }
+        let prob = read_problem(&p).unwrap();
+        for spec in &prob.pieces {
+            if let Shape::Polygon { vertices } = &spec.shape {
+                let parts = decompose_outer_convex_polygons_for_nfp(vertices, 7, 16);
+                assert!(
+                    !parts.is_empty() && parts.len() <= 7,
+                    "expected <= 7 outer convex parts on {}, got {}",
+                    spec.id,
+                    parts.len()
+                );
+                for part in &parts {
+                    assert!(part.len() <= 16, "expected <= 16 verts per part, got {}", part.len());
+                    assert!(is_ccw_convex(part, 1e-7), "non-convex outer part on {}", spec.id);
+                }
+                // Every original vertex of `spec` must lie inside or on at least one outer convex part
+                for &v in vertices {
+                    let covered = parts.iter().any(|part| {
+                        let m = part.len();
+                        (0..m).all(|i| {
+                            let a = part[i];
+                            let b = part[(i + 1) % m];
+                            (b - a).cross(v - a) >= -1e-4 * (b - a).norm().max(1.0)
+                        })
+                    });
+                    assert!(covered, "vertex {v:?} of {} not enclosed by outer convex cover", spec.id);
+                }
+            }
+        }
     }
 }

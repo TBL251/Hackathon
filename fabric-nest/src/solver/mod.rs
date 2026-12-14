@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use crate::geom::decompose::{decompose_convex_polygons, triangulate_polygon};
+use crate::geom::decompose::{decompose_outer_convex_polygons_for_nfp, triangulate_polygon};
 use crate::geom::nfp::NfpCache;
 use crate::geom::distance::{
     build_edge_chunks, circle_circle_dist, circle_inside_sheet, polygon_circle_dist,
@@ -103,7 +103,7 @@ impl WorkBudget {
             return false;
         }
         self.checks = self.checks.wrapping_add(1);
-        if (self.checks & 63) == 0 {
+        if (self.checks & 7) == 1 {
             if self
                 .cancel
                 .as_ref()
@@ -249,10 +249,11 @@ impl PreparedProblem {
                             .map(|v| v.dist(pivot))
                             .fold(1.0_f64, f64::max);
                         let triangles = triangulate_polygon(&clean_poly);
-                        let convex_parts_local: Vec<Vec<Vec2>> = decompose_convex_polygons(&clean_poly)
-                            .into_iter()
-                            .map(|part| part.into_iter().map(|v| v - pivot).collect())
-                            .collect();
+                        let convex_parts_local: Vec<Vec<Vec2>> =
+                            decompose_outer_convex_polygons_for_nfp(&clean_poly, 7, 16)
+                                .into_iter()
+                                .map(|part| part.into_iter().map(|v| v - pivot).collect())
+                                .collect();
                         let tri_aabbs: Vec<Aabb> = triangles
                             .iter()
                             .map(|t| Aabb {
@@ -566,8 +567,8 @@ impl PreparedProblem {
             scale,
             nfp_cache,
         };
-        let mc_dl = prep_deadline.max(Instant::now() + Duration::from_millis(85));
-        let mut mc_budget = WorkBudget::new(8_500, mc_dl, None);
+        let mc_dl = Instant::now() + Duration::from_millis(75);
+        let mut mc_budget = WorkBudget::new(3_200, mc_dl, None);
         let (macro_clusters, extra_angs) =
             discover_continuous_macro_clusters(&prep, &mut mc_budget);
         for (s, angs) in extra_angs.into_iter().enumerate() {
@@ -1447,22 +1448,24 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     // --- STAGE 1A-PRO: Multi-Type Toroidal Periodic Unit Cell & Super-Column Set-Cover ---
+    // Focused strictly on low-n / <78.5% multi-type sets so mid80_85/pcs650/dense85 keep full Stage 2 Sparrow time.
     let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_pro = Instant::now();
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && !huge(best_n)
-        && (best_n <= 18 || cur_util_pro < 0.805)
-        && now_pro + Duration::from_millis(180) < deadline
+        && best_n <= 13
+        && cur_util_pro < 0.785
+        && now_pro + Duration::from_millis(240) < deadline
     {
-        let pro_frac = if best_n <= 12 && problem.pieces.len() >= 8 {
-            0.16
+        let pro_frac = if best_n <= 10 && problem.pieces.len() >= 8 {
+            0.11
         } else {
-            0.10
+            0.07
         };
-        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.30, 3.80));
+        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.25, 2.20));
         let pro_dl = (now_pro + pro_cap).min(deadline);
-        let mut sc_budget = WorkBudget::new(36_000, pro_dl, cfg.cancel.clone());
+        let mut sc_budget = WorkBudget::new(24_000, pro_dl, cfg.cancel.clone());
         if let Some(sc_cand) = super_tile::solve_super_column_cover(
             &prep,
             best_n,

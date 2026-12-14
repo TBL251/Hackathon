@@ -222,16 +222,16 @@ fn build_rotated_protos(prep: &PreparedProblem, cell: f64) -> Vec<Vec<RotatedPro
             for &ha in &host_extra[spec_idx] {
                 push_uniq(&mut angles, ha);
             }
-            for &ca in pp.continuous_pair_angles.iter().take(4) {
-                push_uniq(&mut angles, ca);
-            }
             for &a in pp.candidate_angles.iter().take(16) {
                 push_uniq(&mut angles, a);
+            }
+            for &ca in pp.continuous_pair_angles.iter().take(3) {
+                push_uniq(&mut angles, ca);
             }
 
             angles
                 .into_iter()
-                .take(16)
+                .take(18)
                 .filter_map(|theta| {
                     let proto = build_instance(
                         prep,

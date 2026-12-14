@@ -270,6 +270,11 @@ pub fn dilate_convex_ccw_outer(poly: &[Vec2], radius: f64) -> Vec<Vec2> {
         // Outward normal of CCW edge `(e.x, e.y)` is `(e.y, -e.x) / len`
         normals.push((-e.x / len).atan2(e.y / len));
     }
+    let max_step = if radius <= 2.5 {
+        std::f64::consts::FRAC_PI_4
+    } else {
+        MAX_BEVEL_STEP_RAD
+    };
     let mut out = Vec::with_capacity(k * 3);
     for i in 0..k {
         let a0 = normals[(i + k - 1) % k];
@@ -278,7 +283,7 @@ pub fn dilate_convex_ccw_outer(poly: &[Vec2], radius: f64) -> Vec<Vec2> {
         if da > PI + 1e-6 {
             da = 0.0;
         }
-        let steps = ((da / MAX_BEVEL_STEP_RAD).ceil() as usize).max(1);
+        let steps = ((da / max_step).ceil() as usize).max(1);
         let step_ang = da / (steps as f64);
         let r_circum = radius / (0.5 * step_ang).cos().max(0.5);
         let v = clean[i];
@@ -776,9 +781,11 @@ pub fn collect_orbital_contacts_2d(
         }
     }
 
-    // Pairwise edge intersections across up to 22 leftmost relevant obstacles
-    let pair_lim = active.len().min(22);
-    for i in 0..pair_lim {
+    // Pairwise edge intersections across up to 14 relevant obstacles with hard segment-pair budget
+    let pair_lim = active.len().min(14);
+    let mut seg_checks = 0usize;
+    const MAX_SEG_CHECKS: usize = 90_000;
+    'pair_outer: for i in 0..pair_lim {
         let (ci, nfpi, box_i) = &active[i];
         for (cj, nfpj, box_j) in active.iter().take(pair_lim).skip(i + 1) {
             if !box_i.intersects(*box_j) {
@@ -806,6 +813,7 @@ pub fn collect_orbital_contacts_2d(
                     }
                     let ni = pi.verts_ccw.len();
                     let nj = pj.verts_ccw.len();
+                    seg_checks += ni * nj;
                     for ei in 0..ni {
                         let a1 = *ci + pi.verts_ccw[ei];
                         let a2 = *ci + pi.verts_ccw[(ei + 1) % ni];
@@ -818,6 +826,9 @@ pub fn collect_orbital_contacts_2d(
                                 }
                             }
                         }
+                    }
+                    if seg_checks >= MAX_SEG_CHECKS {
+                        break 'pair_outer;
                     }
                 }
             }

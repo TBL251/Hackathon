@@ -288,10 +288,10 @@ pub fn decompose_convex_polygons(pts: &[Vec2]) -> Vec<Vec<Vec2>> {
             let mq = rq.len();
             // `rp[pei] = u, rp[(pei+1)%mp] = v`; `rq[qei] = v, rq[(qei+1)%mq] = u`
             let mut combined = Vec::with_capacity(mp + mq - 2);
-            for k in 1..mp {
+            for k in 1..=mp {
                 combined.push(rp[(pei + k) % mp]);
             }
-            // `combined` now runs `v -> ... -> u`; append `rq` strictly between `u` and `v`
+            // `combined` now runs `v -> ... -> u` inclusive; append `rq` strictly between `u` and `v`
             for k in 2..mq {
                 combined.push(rq[(qei + k) % mq]);
             }

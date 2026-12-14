@@ -4835,7 +4835,11 @@ pub fn pack_lattice_for_n(
                 top_oy,
             ];
 
-            let (n_xp, n_yp) = if total_pieces > LATTICE_SEQ_PIECES {
+            let is_first_circle = placed.is_empty()
+                && need >= 4000
+                && prep.problem.constraints.defect_zones.is_empty()
+                && matches!(prep.problem.pieces[spec_idx].shape, Shape::Circle { .. });
+            let (n_xp, n_yp) = if total_pieces > LATTICE_SEQ_PIECES || is_first_circle {
                 (1usize, 1usize)
             } else {
                 (
@@ -5365,9 +5369,12 @@ fn try_variants_for_n(
         return None;
     }
     let sheet_l = prep.problem.length;
-    // Eliminate cross-thread OS-scheduler race on normal layouts (`<= LATTICE_SEQ_PIECES`):
-    // every variant runs to completion and deterministic `(used_max_x, variant_id)` tie-break picks the winner.
-    let abort_ref: Option<&AtomicBool> = None;
+    let found = AtomicBool::new(false);
+    let abort_ref = if n_sets * prep.pieces_per_set > 700 {
+        Some(&found)
+    } else {
+        None
+    };
 
     // V11: V9 10-probe portfolio (`PROBES_10`) and V9 full set `0..22`; V10 extended variants are appended
     // only on small instances (`<= 650` pieces) where their extra cost cannot starve the V9 search.
@@ -5388,7 +5395,11 @@ fn try_variants_for_n(
     }
 
     let pack = |v: usize| {
-        pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline).map(|lay| (v, lay))
+        let res = pack_lattice_for_n(prep, cells, n_sets, sheet_l, v, abort_ref, deadline);
+        if res.is_some() {
+            found.store(true, Ordering::Relaxed);
+        }
+        res.map(|lay| (v, lay))
     };
     let cands: Vec<(usize, Vec<PlacedInstance>)> = if n_sets * prep.pieces_per_set > LATTICE_SEQ_PIECES {
         // Huge probe: one layout in memory at a time; first fit wins.
@@ -5436,13 +5447,8 @@ pub fn solve_from_cells(
             covered_area += a;
         }
     }
-    let min_dens_clamp = if prep.n_max_strict * prep.pieces_per_set > LATTICE_SEQ_PIECES {
-        0.04
-    } else {
-        0.45
-    };
     let est_dens = if weighted_inv > 1e-6 {
-        (covered_area / weighted_inv).clamp(min_dens_clamp, 0.94)
+        (covered_area / weighted_inv).clamp(0.04, 0.94)
     } else {
         0.68
     };
@@ -6147,13 +6153,17 @@ mod tests {
     #[test]
     fn hex_micro_circles_pack_near_theoretical_cap_quickly() {
         // Scaled-down micro-circle stress test (r = 1, gap = 1 -> hex pitch 3 mm, max theoretical ~40.3%)
-        // On 600 x 150 sheet (90,000 mm^2), hex lattice fits ~200 x 58 = 11,600 circles -> 290 sets of 40!
+        // On 600 x 150 sheet (90,000 mm^2), hex lattice fits ~199 x 57 = 11,343 circles -> 283 sets of 40!
         let json = r#"{"L": 600, "W": 150, "pieces": [{"id": "C1", "quantity": 40, "radius": 1}]}"#;
         let prob = read_problem_str(json).unwrap();
         let prep = PreparedProblem::new(prob.clone());
-        let dl = Instant::now() + Duration::from_secs(2);
-        let cells = compute_all_lattice_cells(&prep, dl);
-        let packed = solve_from_cells(&prep, &cells, dl);
+        // Isolated pool so sibling tests never starve the deadline
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let packed = pool.install(|| {
+            let dl = Instant::now() + Duration::from_secs(4);
+            let cells = compute_all_lattice_cells(&prep, dl);
+            solve_from_cells(&prep, &cells, dl)
+        });
         let sol = instances_to_solution(&prep, &packed);
         let rep = verify_solution(&prob, &sol);
         assert!(

@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       subset:
-        description: "Benchmark subset (strat120, hard45, hard100, below80, holdout, full)"
+        description: "Benchmark subset (strat120, hard45, hard100, below80, holdout, full, stress, adversarial)"
         required: false
         type: choice
         options:
@@ -27,6 +27,8 @@ on:
           - below80
           - holdout
           - full
+          - stress
+          - adversarial
         default: "strat120"
       time_limit:
         description: "Per-test time limit in seconds (105 for contest benchmark)"

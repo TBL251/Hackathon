@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -30,6 +31,42 @@ def resolve_default_bin(root: Path) -> Path:
     if on_path:
         return Path(on_path)
     return local_bin
+
+
+def run_with_peak_mb(cmd):
+    """Run cmd; return (CompletedProcess, peak resident memory of that child in MB)."""
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+        p = subprocess.Popen(cmd, stdout=fo, stderr=fe)
+        if os.name == "nt":
+            p.wait()
+            peak = _win_peak_bytes(p._handle) / 2**20
+        else:
+            _, status, ru = os.wait4(p.pid, 0)
+            p.returncode = os.waitstatus_to_exitcode(status)
+            peak = ru.ru_maxrss / 1024  # Linux reports KiB
+        fo.seek(0)
+        fe.seek(0)
+        out, err = fo.read().decode(errors="replace"), fe.read().decode(errors="replace")
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err), peak
+
+
+def _win_peak_bytes(handle) -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class PMC(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (n, ctypes.c_size_t)
+            for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                      "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")
+        ]
+
+    c = PMC()
+    c.cb = ctypes.sizeof(PMC)
+    fn = ctypes.windll.psapi.GetProcessMemoryInfo
+    fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
+    ok = fn(int(handle), ctypes.byref(c), c.cb)
+    return c.PeakWorkingSetSize if ok else 0
 
 
 def main():
@@ -66,6 +103,7 @@ def main():
     valid_cnt = 0
     t_total = 0.0
     max_t = 0.0
+    max_mb = 0.0
 
     for idx, in_file in enumerate(files, 1):
         out_file = args.out_dir / in_file.name
@@ -81,7 +119,7 @@ def main():
         cmd += [str(in_file), str(out_file)]
 
         t0 = time.perf_counter()
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc, peak_mb = run_with_peak_mb(cmd)
         elapsed = time.perf_counter() - t0
 
         v_proc = subprocess.run(
@@ -119,11 +157,13 @@ def main():
             "waste_area": f"{wa_val:.2f}",
             "utilization": f"{util_val:.4f}",
             "elapsed_sec": f"{elapsed:.3f}",
+            "peak_mb": f"{peak_mb:.1f}",
         })
+        max_mb = max(max_mb, peak_mb)
         status = "OK" if valid else "FAIL"
         print(
             f"[{idx}/{len(files)}] {in_file.name}: {status} | n={n_val} | WA={wa_val:.2f} | "
-            f"util={util_val*100:.2f}% | {elapsed:.2f}s",
+            f"util={util_val*100:.2f}% | {elapsed:.2f}s | {peak_mb:.0f} MB",
             flush=True,
         )
 
@@ -131,7 +171,7 @@ def main():
         args.csv.parent.mkdir(parents=True, exist_ok=True)
         with args.csv.open("w", newline="", encoding="utf-8") as fp:
             writer = csv.DictWriter(
-                fp, fieldnames=["file", "valid", "n", "waste_area", "utilization", "elapsed_sec"]
+                fp, fieldnames=["file", "valid", "n", "waste_area", "utilization", "elapsed_sec", "peak_mb"]
             )
             writer.writeheader()
             writer.writerows(rows)
@@ -139,7 +179,7 @@ def main():
     cnt = max(len(files), 1)
     print(
         f"\nSUMMARY ({len(files)} files): valid={valid_cnt}/{len(files)} | total_n={total_n} | "
-        f"total_WA={total_wa:.2f} | avg_time={t_total/cnt:.2f}s | max_time={max_t:.2f}s"
+        f"total_WA={total_wa:.2f} | avg_time={t_total/cnt:.2f}s | max_time={max_t:.2f}s | max_mem={max_mb:.0f}MB"
     )
     sys.exit(0 if valid_cnt == len(files) else 1)
 

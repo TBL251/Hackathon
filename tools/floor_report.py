@@ -118,6 +118,9 @@ def select_subset(mode: str, baseline_path: Path, train_dir: Path, holdout_dir: 
         chosen = sorted(holdout_dir.glob("*.json"))
     elif mode == "full":
         chosen = sorted(train_dir.glob("set_*.json"))
+    elif mode in ("stress", "adversarial"):
+        # Robustness suites: tools/gen_stress_tests.py and tools/gen_adversarial.py (sibling dirs of train/).
+        chosen = sorted((train_dir.parent / f"{mode}_tests").glob("*.json"))
     elif mode == "hard45":
         chosen = [train_dir / fn for fn in sorted(HARD45_NAMES) if (train_dir / fn).exists()]
     elif mode == "below80":
@@ -227,7 +230,9 @@ def run_report(args) -> int:
 
     lines = []
     lines.append(f"# V10 Cloud Benchmark & Floor-80% Audit ({valid_cnt}/{cnt} VALID)\n")
-    lines.append(f"- Valid solutions: `{valid_cnt}/{cnt}` | Max elapsed: `{max(times):.2f}s` (mean `{statistics.mean(times):.2f}s`)")
+    peaks = [float(r["peak_mb"]) for r in raw_rows.values() if r.get("peak_mb")]
+    mem = f" | Peak memory: max `{max(peaks):.0f} MB` (mean `{statistics.mean(peaks):.0f} MB`)" if peaks else ""
+    lines.append(f"- Valid solutions: `{valid_cnt}/{cnt}` | Max elapsed: `{max(times):.2f}s` (mean `{statistics.mean(times):.2f}s`){mem}")
     lines.append(f"- Total complete sets (`total_n`): `{tot_n:,}` | Total waste (`WA`): `{tot_wa:,.2f} mm^2`")
     lines.append(
         f"- Utilization: mean `{statistics.mean(utils_pct):.2f}%` | median `{statistics.median(utils_pct):.2f}%` "
@@ -363,7 +368,7 @@ def run_report(args) -> int:
 def main():
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Floor-80% classifier, subset selector & CI benchmark reporter")
-    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120"], default=None)
+    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120", "stress", "adversarial"], default=None)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--baseline", type=Path, default=root / "tools" / "baseline.csv")
     ap.add_argument("--train-dir", type=Path, default=root / "train")

@@ -266,7 +266,7 @@ fn layout_is_strictly_valid_len(
 ) -> bool {
     let sheet_w = prep.problem.width;
     let check_defects = active_l <= prep.problem.length + 1e-9;
-    grid.clear();
+    grid.clear(cand.len() + 8);
     for (i, inst) in cand.iter().enumerate() {
         if inst.aabb.min_x < margin
             || inst.aabb.max_x > active_l - margin
@@ -448,7 +448,7 @@ pub fn compact_simultaneous_flow_len(
         let used_x = layout_used_max_x(&cur).max(1.0);
         let sum_x_before: f64 = cur.iter().map(|i| i.world_center.x).sum();
 
-        grid.clear();
+        grid.clear(n + 8);
         for (idx, inst) in cur.iter().enumerate() {
             grid.upsert(idx, inst.aabb);
             dx[idx] = 0.0;
@@ -685,7 +685,7 @@ pub fn unlock_critical_arch_keystones(
             is_group[g] = true;
         }
 
-        grid.clear();
+        grid.clear(n + 8);
         for (i, inst) in insts.iter().enumerate() {
             if !is_group[i] {
                 grid.upsert(i, inst.aabb);

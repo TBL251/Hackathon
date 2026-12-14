@@ -1558,8 +1558,10 @@ fn run_single_worker(
     }
 
     if kind == WorkerKind::PeriodicBlock && n_target >= 2 {
+        let cur_prev_util = ((n_target.saturating_sub(1) as f64) * prep.problem.set_area())
+            / prep.problem.sheet_area().max(1.0);
         let pro_seed = if n_target <= 13
-            && shared.prev_util < 0.785
+            && cur_prev_util < 0.785
             && Instant::now() + Duration::from_millis(900) < shared.hard_deadline
         {
             let pro_dl = (Instant::now() + Duration::from_millis(340)).min(shared.hard_deadline);

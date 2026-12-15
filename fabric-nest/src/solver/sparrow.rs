@@ -941,8 +941,11 @@ pub fn repair_near_valid_layout(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn run_stage2_portfolio(
     prep: &PreparedProblem,
+    compiled: &crate::cde::layout::CompiledProblem,
+    profile: &crate::solver::profile::SetProfile,
     lattice_cells: &crate::solver::lattice::LatticeCellSets,
     mut best_instances: Vec<PlacedInstance>,
     mut best_sol: Solution,
@@ -1308,7 +1311,54 @@ pub fn run_stage2_portfolio(
         let won = if let Some(win) = instant_win {
             Some(win)
         } else {
+            let has_close_crystal = shared
+                .lattice_seeds
+                .first()
+                .is_some_and(|(mx, _)| *mx <= sheet_l * 1.095);
+            let bandit = crate::solver::router::BanditLevelState::new(
+                profile,
+                n_target,
+                has_close_crystal,
+                !compiled.defects.is_empty(),
+            );
             (0..num_workers).into_par_iter().for_each(|w_id| {
+                let seed = base_seed
+                    .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                    .wrapping_add((w_id as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                    ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03);
+
+                if crate::solver::router::should_route_worker_to_v13_bandit(
+                    profile,
+                    w_id,
+                    num_workers,
+                    n_target,
+                    has_lattice || !shared.lattice_seeds.is_empty(),
+                ) {
+                    if let Some((_arm, win_insts, win_sol)) =
+                        crate::solver::router::run_v13_bandit_worker(
+                            compiled,
+                            profile,
+                            prep,
+                            &bandit,
+                            prev_layout,
+                            &shared.lattice_seeds,
+                            n_target,
+                            w_id,
+                            seed,
+                            shared.hard_deadline,
+                            &shared.found_valid,
+                            shared.cancel.as_deref(),
+                        )
+                    {
+                        let mut guard = shared.winner.lock().unwrap();
+                        if guard.is_none() {
+                            *guard = Some((win_insts, win_sol));
+                        }
+                        shared.found_valid.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+
                 let kind = assign_worker_kind(
                     w_id,
                     num_workers,
@@ -1320,10 +1370,6 @@ pub fn run_stage2_portfolio(
                     prev_len,
                     sheet_l,
                 );
-                let seed = base_seed
-                    .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                    .wrapping_add((w_id as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
-                    ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03);
                 let mut rng = StdRng::seed_from_u64(seed);
 
                 run_single_worker(

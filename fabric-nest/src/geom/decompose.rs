@@ -447,7 +447,7 @@ fn outer_simplify_reflex_ears(pts_ccw: &[Vec2], max_reflex: usize, max_sag: f64)
 
 /// Strictly outer-enclosing convex polygon vertex reducer (`C <= C_capped`, `len <= max_verts`):
 /// Drops one edge `(v_i -> v_{i+1})` at a time by intersecting its two neighboring tangent lines.
-fn outer_cap_convex_vertices(poly_ccw: &[Vec2], max_verts: usize) -> Vec<Vec2> {
+pub fn outer_cap_convex_vertices(poly_ccw: &[Vec2], max_verts: usize) -> Vec<Vec2> {
     let cap = max_verts.max(4);
     if poly_ccw.len() <= cap {
         return poly_ccw.to_vec();

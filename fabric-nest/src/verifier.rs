@@ -4,8 +4,10 @@ use crate::geom::distance::{
     circle_circle_dist, circle_inside_sheet, polygon_circle_dist, polygon_inside_sheet,
     polygon_polygon_dist,
 };
+use std::f64::consts::TAU;
+
 use crate::geom::{vertex_mean, Aabb, Vec2};
-use crate::model::{PlacedShape, Problem, Shape, Solution};
+use crate::model::{PlacedShape, Problem, RotationPolicy, Shape, Solution};
 
 #[derive(Clone, Debug)]
 pub struct VerifyReport {
@@ -66,6 +68,17 @@ pub fn fit_rigid_polygon(
     submitted: &[Vec2],
     eps: f64,
 ) -> Result<Vec<Vec2>, String> {
+    fit_rigid_or_flipped_polygon(orig, submitted, eps, false).map(|(vs, _, _)| vs)
+}
+
+/// Procrustes rigid fit returning `(fitted_ccw_vertices, theta_rad, was_flipped)`.
+/// When `allow_flip == false` (Qualifiers default), any mirror reflection is strictly rejected.
+pub fn fit_rigid_or_flipped_polygon(
+    orig: &[Vec2],
+    submitted: &[Vec2],
+    eps: f64,
+    allow_flip: bool,
+) -> Result<(Vec<Vec2>, f64, bool), String> {
     if orig.len() != submitted.len() {
         return Err(format!(
             "vertex count mismatch: expected {}, got {}",
@@ -73,47 +86,63 @@ pub fn fit_rigid_polygon(
             submitted.len()
         ));
     }
-    let mean_p = vertex_mean(orig);
-    let mean_q = vertex_mean(submitted);
+    let try_fit = |src: &[Vec2]| -> Result<(Vec<Vec2>, f64), String> {
+        let mean_p = vertex_mean(src);
+        let mean_q = vertex_mean(submitted);
 
-    let mut z_re = 0.0;
-    let mut z_im = 0.0;
-    for (&p, &q) in orig.iter().zip(submitted.iter()) {
-        let dp = p - mean_p;
-        let dq = q - mean_q;
-        z_re += dp.x * dq.x + dp.y * dq.y;
-        z_im += dp.x * dq.y - dp.y * dq.x;
-    }
-
-    let mag = z_re.hypot(z_im);
-    if mag <= 1e-12 {
-        return Err("degenerate polygon submission (zero rotational correlation)".to_string());
-    }
-    let cos = z_re / mag;
-    let sin = z_im / mag;
-
-    let mut fitted = Vec::with_capacity(orig.len());
-    let mut max_err = 0.0_f64;
-    for (&p, &q) in orig.iter().zip(submitted.iter()) {
-        let dp = p - mean_p;
-        let fq = Vec2::new(
-            mean_q.x + (cos * dp.x - sin * dp.y),
-            mean_q.y + (sin * dp.x + cos * dp.y),
-        );
-        let err = fq.dist(q);
-        if err > max_err {
-            max_err = err;
+        let mut z_re = 0.0;
+        let mut z_im = 0.0;
+        for (&p, &q) in src.iter().zip(submitted.iter()) {
+            let dp = p - mean_p;
+            let dq = q - mean_q;
+            z_re += dp.x * dq.x + dp.y * dq.y;
+            z_im += dp.x * dq.y - dp.y * dq.x;
         }
-        fitted.push(fq);
-    }
 
-    if max_err > eps {
-        return Err(format!(
-            "rigid transform deviation {:.9} mm exceeds epsilon {:.9} mm (possible flip/scale/reorder)",
-            max_err, eps
-        ));
+        let mag = z_re.hypot(z_im);
+        if mag <= 1e-12 {
+            return Err("degenerate polygon submission (zero rotational correlation)".to_string());
+        }
+        let cos = z_re / mag;
+        let sin = z_im / mag;
+        let theta = sin.atan2(cos).rem_euclid(TAU);
+
+        let mut fitted = Vec::with_capacity(src.len());
+        let mut max_err = 0.0_f64;
+        for (&p, &q) in src.iter().zip(submitted.iter()) {
+            let dp = p - mean_p;
+            let fq = Vec2::new(
+                mean_q.x + (cos * dp.x - sin * dp.y),
+                mean_q.y + (sin * dp.x + cos * dp.y),
+            );
+            let err = fq.dist(q);
+            if err > max_err {
+                max_err = err;
+            }
+            fitted.push(fq);
+        }
+
+        if max_err > eps {
+            return Err(format!(
+                "rigid transform deviation {:.9} mm exceeds epsilon {:.9} mm (possible flip/scale/reorder)",
+                max_err, eps
+            ));
+        }
+        Ok((fitted, theta))
+    };
+
+    if let Ok((vs, th)) = try_fit(orig) {
+        return Ok((vs, th, false));
     }
-    Ok(fitted)
+    if allow_flip {
+        let mirrored: Vec<Vec2> = orig.iter().map(|p| Vec2::new(-p.x, p.y)).collect();
+        if let Ok((mut vs, th)) = try_fit(&mirrored) {
+            // Reversing a mirrored CCW loop restores CCW winding for polygon distance / inside checks
+            vs.reverse();
+            return Ok((vs, th, true));
+        }
+    }
+    try_fit(orig).map(|(vs, th)| (vs, th, false))
 }
 
 /// Strict 0-violation Exact Vector Verifier mirroring the competition checker.
@@ -161,8 +190,24 @@ pub fn verify_solution(problem: &Problem, solution: &Solution) -> VerifyReport {
         let spec = &problem.pieces[type_idx];
         match (&spec.shape, &pl.shape) {
             (Shape::Polygon { vertices: orig }, PlacedShape::Polygon { vertices: sub }) => {
-                match fit_rigid_polygon(orig, sub, eps) {
-                    Ok(fit_vs) => {
+                match fit_rigid_or_flipped_polygon(orig, sub, eps, problem.constraints.allow_flip) {
+                    Ok((fit_vs, theta, _flipped)) => {
+                        if let RotationPolicy::AllowedAnglesRad(allowed) =
+                            problem.constraints.effective_rotation_for(type_idx)
+                        {
+                            if !allowed.is_empty() {
+                                let ok = allowed.iter().any(|&a| {
+                                    let d = (a.rem_euclid(TAU) - theta).abs();
+                                    d <= 1.5e-3 || (TAU - d) <= 1.5e-3
+                                });
+                                if !ok {
+                                    errors.push(format!(
+                                        "placement #{idx} (set {}, piece '{}'): rotation {:.5} rad violates grainline policy",
+                                        pl.set_id, pl.piece_id, theta
+                                    ));
+                                }
+                            }
+                        }
                         if !polygon_inside_sheet(&fit_vs, problem.length, problem.width, eps) {
                             errors.push(format!(
                                 "placement #{idx} (set {}, piece '{}'): outside fabric [0, {}]x[0, {}]",

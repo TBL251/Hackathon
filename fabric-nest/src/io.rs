@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::geom::Vec2;
 use crate::model::{
-    Constraints, PlacedShape, Placement, PieceSpec, Problem, Shape, Solution,
+    Constraints, PlacedShape, Placement, PieceSpec, Problem, RotationPolicy, Shape, Solution,
 };
 
 #[derive(Deserialize)]
@@ -17,6 +17,14 @@ struct RawProblem {
     #[serde(rename = "W")]
     w: f64,
     pieces: Vec<RawPiece>,
+    #[serde(default)]
+    gap: Option<f64>,
+    #[serde(default)]
+    allow_flip: Option<bool>,
+    #[serde(default)]
+    allowed_angles_deg: Option<Vec<f64>>,
+    #[serde(default)]
+    defect_zones: Option<Vec<Vec<[f64; 2]>>>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +33,8 @@ struct RawPiece {
     quantity: usize,
     vertices: Option<Vec<[f64; 2]>>,
     radius: Option<f64>,
+    #[serde(default)]
+    allowed_angles_deg: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +72,8 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
 
     let mut seen_ids = HashSet::with_capacity(raw.pieces.len());
     let mut pieces = Vec::with_capacity(raw.pieces.len());
+    let mut piece_rotations: Vec<Option<RotationPolicy>> = Vec::new();
+    let mut any_piece_rot = false;
 
     for rp in raw.pieces {
         if rp.id.is_empty() {
@@ -109,6 +121,11 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
                 ));
             }
         };
+        let p_rot = rp.allowed_angles_deg.filter(|v| !v.is_empty()).map(|degs| {
+            any_piece_rot = true;
+            RotationPolicy::AllowedAnglesRad(degs.into_iter().map(|d| d.to_radians()).collect())
+        });
+        piece_rotations.push(p_rot);
         pieces.push(PieceSpec {
             id: rp.id,
             quantity: rp.quantity,
@@ -116,11 +133,36 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
         });
     }
 
+    let mut constraints = Constraints::default();
+    if let Some(g) = raw.gap {
+        if !g.is_finite() || g < 0.0 {
+            return Err(format!("gap must be finite and >= 0, got {g}"));
+        }
+        constraints.gap = g;
+    }
+    if let Some(fl) = raw.allow_flip {
+        constraints.allow_flip = fl;
+    }
+    if let Some(degs) = raw.allowed_angles_deg.filter(|v| !v.is_empty()) {
+        constraints.rotation =
+            RotationPolicy::AllowedAnglesRad(degs.into_iter().map(|d| d.to_radians()).collect());
+    }
+    if any_piece_rot {
+        constraints.piece_rotations = piece_rotations;
+    }
+    if let Some(dzs) = raw.defect_zones {
+        constraints.defect_zones = dzs
+            .into_iter()
+            .filter(|dz| dz.len() >= 3)
+            .map(|dz| dz.into_iter().map(|[x, y]| Vec2::new(x, y)).collect())
+            .collect();
+    }
+
     Ok(Problem {
         length: raw.l,
         width: raw.w,
         pieces,
-        constraints: Constraints::default(),
+        constraints,
     })
 }
 

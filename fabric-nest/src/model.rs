@@ -10,6 +10,17 @@ pub enum RotationPolicy {
     AllowedAnglesRad(Vec<f64>),
 }
 
+/// Extensible optimization objective for Qualifiers (`MaxCompleteSets`) and Finals twists.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum ObjectiveMode {
+    #[default]
+    MaxCompleteSets,
+    /// Minimize `used_max_x` for an exact `fixed_n` number of complete sets.
+    MinStripLength { fixed_n: usize },
+    /// Multi-bundle / weighted set value objective (`sum(weight_k)`).
+    MaxWeightedBundles { set_weights: Vec<f64> },
+}
+
 /// Extensible problem constraints (Qualifiers defaults + Finals extension points).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Constraints {
@@ -17,7 +28,10 @@ pub struct Constraints {
     pub epsilon: f64,
     pub allow_flip: bool,
     pub rotation: RotationPolicy,
+    /// Optional per-piece rotation override indexed by `spec_idx` (`None` inherits `self.rotation`).
+    pub piece_rotations: Vec<Option<RotationPolicy>>,
     pub defect_zones: Vec<Vec<Vec2>>,
+    pub objective: ObjectiveMode,
 }
 
 impl Default for Constraints {
@@ -27,8 +41,20 @@ impl Default for Constraints {
             epsilon: CHECKER_EPSILON_MM,
             allow_flip: false,
             rotation: RotationPolicy::Continuous,
+            piece_rotations: Vec::new(),
             defect_zones: Vec::new(),
+            objective: ObjectiveMode::MaxCompleteSets,
         }
+    }
+}
+
+impl Constraints {
+    #[inline]
+    pub fn effective_rotation_for(&self, spec_idx: usize) -> &RotationPolicy {
+        self.piece_rotations
+            .get(spec_idx)
+            .and_then(|opt| opt.as_ref())
+            .unwrap_or(&self.rotation)
     }
 }
 

@@ -416,24 +416,64 @@ pub struct NfpKey {
     pub gap_um: u32,
 }
 
-/// Thread-safe concurrent cache of gap-safe `DecomposedNfp`s shared across Stage 1 and Stage 2 workers.
+const NFP_CACHE_MAX_BYTES: usize = 36 << 20; // Hard 36 MiB cap across two generations
+
+struct NfpGenStore {
+    gen0: HashMap<NfpKey, Arc<DecomposedNfp>>,
+    gen1: HashMap<NfpKey, Arc<DecomposedNfp>>,
+    gen0_bytes: usize,
+}
+
+impl DecomposedNfp {
+    #[inline]
+    pub fn approx_heap_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>() + self.parts.capacity() * std::mem::size_of::<ConvexNfpPart>();
+        for p in &self.parts {
+            bytes += (p.verts_ccw.capacity() + p.left_chain.capacity() + p.right_chain.capacity())
+                * std::mem::size_of::<Vec2>();
+        }
+        bytes
+    }
+}
+
+/// Thread-safe two-generation byte-bounded cache of gap-safe `DecomposedNfp`s.
 pub struct NfpCache {
-    map: RwLock<HashMap<NfpKey, Arc<DecomposedNfp>>>,
+    store: RwLock<NfpGenStore>,
     max_entries: usize,
+    max_bytes: usize,
 }
 
 impl Default for NfpCache {
     fn default() -> Self {
-        Self::new(8_192)
+        Self::new(4_096)
     }
 }
 
 impl NfpCache {
     pub fn new(max_entries: usize) -> Self {
-        let cap = max_entries.max(256);
+        Self::with_limits(max_entries, NFP_CACHE_MAX_BYTES)
+    }
+
+    pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        let cap = max_entries.max(64);
+        let half = (cap / 2).max(32);
         Self {
-            map: RwLock::new(HashMap::with_capacity(cap.min(2_048))),
+            store: RwLock::new(NfpGenStore {
+                gen0: HashMap::with_capacity(half.min(1_024)),
+                gen1: HashMap::new(),
+                gen0_bytes: 0,
+            }),
             max_entries: cap,
+            max_bytes: max_bytes.max(1 << 20),
+        }
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        if let Ok(g) = self.store.read() {
+            let g1: usize = g.gen1.values().map(|v| v.approx_heap_bytes()).sum();
+            g.gen0_bytes + g1
+        } else {
+            0
         }
     }
 
@@ -459,8 +499,8 @@ impl NfpCache {
             gap_um,
         };
 
-        if let Ok(guard) = self.map.read() {
-            if let Some(hit) = guard.get(&key) {
+        if let Ok(guard) = self.store.read() {
+            if let Some(hit) = guard.gen0.get(&key).or_else(|| guard.gen1.get(&key)) {
                 return Arc::clone(hit);
             }
         }
@@ -474,15 +514,29 @@ impl NfpCache {
         let built = Arc::new(build_decomposed_nfp(
             prep, spec_a, snap_a, spec_b, snap_b, gap_eff, quant_pad,
         ));
+        let entry_bytes = built.approx_heap_bytes() + 64;
 
-        if let Ok(mut wguard) = self.map.write() {
-            if let Some(existing) = wguard.get(&key) {
+        if let Ok(mut wguard) = self.store.write() {
+            if let Some(existing) = wguard.gen0.get(&key) {
                 return Arc::clone(existing);
             }
-            if wguard.len() >= self.max_entries {
-                wguard.clear();
+            if let Some(existing) = wguard.gen1.remove(&key) {
+                wguard.gen0_bytes += existing.approx_heap_bytes() + 64;
+                wguard.gen0.insert(key, Arc::clone(&existing));
+                return existing;
             }
-            wguard.insert(key, Arc::clone(&built));
+            let half_entries = (self.max_entries / 2).max(32);
+            let half_bytes = self.max_bytes / 2;
+            if wguard.gen0.len() >= half_entries || wguard.gen0_bytes + entry_bytes > half_bytes {
+                let promoted = std::mem::replace(
+                    &mut wguard.gen0,
+                    HashMap::with_capacity(half_entries.min(1_024)),
+                );
+                wguard.gen1 = promoted;
+                wguard.gen0_bytes = 0;
+            }
+            wguard.gen0_bytes += entry_bytes;
+            wguard.gen0.insert(key, Arc::clone(&built));
         }
         built
     }

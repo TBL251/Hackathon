@@ -1,3 +1,4 @@
+pub mod cde;
 pub mod geom;
 pub mod io;
 pub mod model;

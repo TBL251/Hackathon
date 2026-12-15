@@ -6,10 +6,16 @@
 
 pub mod compaction;
 pub mod constructive;
+pub mod cylinder;
+pub mod excavate;
 pub mod lattice;
 pub mod loss;
+pub mod nfp_blf;
 pub mod pair;
+pub mod profile;
+pub mod router;
 pub mod sparrow;
+pub mod sparrow_ng;
 pub mod strip_pack;
 pub mod strip_pack_v9;
 pub mod super_tile;
@@ -31,7 +37,7 @@ use crate::geom::distance::{
 use crate::geom::offset::{build_outer_surrogate, convex_hull, strict_upper_bound_n};
 use crate::geom::poles::{compute_poles, PolesSoa};
 use crate::geom::{clean_collinear, polygon_area, polygon_centroid, Aabb, RigidTransform, Vec2};
-use crate::model::{Placement, Problem, RotationPolicy, Shape, Solution};
+use crate::model::{ObjectiveMode, Placement, Problem, RotationPolicy, Shape, Solution};
 use crate::solver::pair::{
     compute_candidate_angles, discover_continuous_macro_clusters, discover_hetero_mate,
     discover_pair_pocket_mate, discover_peer_panel_pair, discover_pocket_mates,
@@ -224,7 +230,11 @@ impl PreparedProblem {
         let pieces_per_set = problem.pieces_per_set();
         let sheet_l = problem.length;
         let sheet_w = problem.width;
-        let continuous_rot = matches!(problem.constraints.rotation, RotationPolicy::Continuous);
+        let continuous_rot = matches!(problem.constraints.rotation, RotationPolicy::Continuous)
+            && problem.constraints.piece_rotations.iter().all(|r| {
+                r.as_ref()
+                    .is_none_or(|p| matches!(p, RotationPolicy::Continuous))
+            });
 
         let pieces = problem
             .pieces
@@ -232,7 +242,7 @@ impl PreparedProblem {
             .enumerate()
             .map(|(spec_idx, spec)| {
                 let area = spec.shape.area();
-                let candidate_angles = match &problem.constraints.rotation {
+                let candidate_angles = match problem.constraints.effective_rotation_for(spec_idx) {
                     RotationPolicy::AllowedAnglesRad(angs) if !angs.is_empty() => angs.clone(),
                     _ => compute_candidate_angles(&spec.shape, sheet_l, sheet_w, 16),
                 };
@@ -1329,7 +1339,141 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     };
 
-    // --- STAGE 0: Fast Exact Zero-Slack Boundary & Grid Solver (< 1 ms, solves adv_06/08/10 & exact stacks) ---
+    // --- STAGE 0: Fast Exact Zero-Slack Boundary & Layer-0 Fast-Paths (< 15-450 ms) ---
+    let eff_stage2_gap = problem.constraints.gap.max(0.0) + 0.0005;
+    let compiled =
+        crate::cde::layout::CompiledProblem::compile(&prep, eff_stage2_gap, STAGE2_SHEET_MARGIN, 64);
+    let set_profile = profile::SetProfile::analyze(&prep, &compiled);
+
+    // Finals Strip-Minimization Objective (`ObjectiveMode::MinStripLength { fixed_n }`)
+    if let ObjectiveMode::MinStripLength { fixed_n } = problem.constraints.objective {
+        let target_n = fixed_n.min(prep.n_max_strict);
+        if target_n > 0 {
+            if let Some((_insts, sol)) = sparrow_ng::minimize_strip_length_for_fixed_n(
+                &compiled,
+                &set_profile,
+                &prep,
+                target_n,
+                cfg.seed,
+                deadline,
+                cfg.cancel.as_deref(),
+            ) {
+                publish_best(target_n, &sol);
+                let rep = verify_solution(problem, &sol);
+                if rep.valid {
+                    return SolveOutcome {
+                        solution: sol,
+                        n: rep.n,
+                        n_stage1: rep.n,
+                        n_max_strict: prep.n_max_strict,
+                        waste_area: rep.waste_area,
+                        utilization: rep.utilization,
+                        elapsed_secs: start.elapsed().as_secs_f64(),
+                    };
+                }
+            }
+        }
+    }
+
+    // Finals non-1mm kerf gap or per-piece grainline overrides: route cleanly through unified Fast-CDE + Sparrow-NG
+    // so legacy 1.001mm-hardcoded Stage 1 generators are cleanly bypassed without risking V9 golden paths.
+    let custom_finals_geom = (problem.constraints.gap - 1.0).abs() > 1e-6
+        || !problem.constraints.piece_rotations.is_empty()
+        || matches!(
+            problem.constraints.objective,
+            ObjectiveMode::MaxWeightedBundles { .. }
+        );
+    if custom_finals_geom {
+        let probe_dl = (Instant::now() + Duration::from_millis(650)).min(deadline);
+        if let Some(blf_cand) = router::try_fast_cde_blf_probe(
+            &compiled,
+            &set_profile,
+            &prep,
+            0,
+            probe_dl,
+            cfg.cancel.as_deref(),
+        ) {
+            consider_stage1_cand(
+                blf_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+        let n_s1 = best_n;
+        let num_thr = rayon::current_num_threads().clamp(1, 32);
+        while !cfg.is_cancelled()
+            && best_n < prep.n_max_strict
+            && Instant::now() + Duration::from_millis(60) < deadline
+        {
+            let n_target = best_n + 1;
+            let stop_lvl = AtomicBool::new(false);
+            let bandit = router::BanditLevelState::new(
+                &set_profile,
+                n_target,
+                false,
+                !compiled.defects.is_empty(),
+            );
+            let win_slot = std::sync::Mutex::new(None);
+            (0..num_thr).into_par_iter().for_each(|w_id| {
+                let s = cfg
+                    .seed
+                    .wrapping_add((n_target as u64) * 0x9E37_79B9)
+                    .wrapping_add(w_id as u64 * 7919);
+                if let Some((_arm, insts, sol)) = router::run_v13_bandit_worker(
+                    &compiled,
+                    &set_profile,
+                    &prep,
+                    &bandit,
+                    &best_insts,
+                    &[],
+                    n_target,
+                    w_id,
+                    s,
+                    deadline,
+                    &stop_lvl,
+                    cfg.cancel.as_deref(),
+                ) {
+                    let mut g = win_slot.lock().unwrap();
+                    if g.is_none() {
+                        *g = Some((insts, sol));
+                    }
+                    stop_lvl.store(true, Ordering::Release);
+                }
+            });
+            let Some((new_insts, new_sol)) = win_slot.into_inner().unwrap() else {
+                break;
+            };
+            publish_best(n_target, &new_sol);
+            best_insts = new_insts;
+            best_sol = new_sol;
+            best_n = n_target;
+        }
+        let final_rep = verify_solution(problem, &best_sol);
+        return if final_rep.valid {
+            SolveOutcome {
+                solution: best_sol,
+                n: final_rep.n,
+                n_stage1: n_s1,
+                n_max_strict: prep.n_max_strict,
+                waste_area: final_rep.waste_area,
+                utilization: final_rep.utilization,
+                elapsed_secs: start.elapsed().as_secs_f64(),
+            }
+        } else {
+            SolveOutcome {
+                solution: Solution::empty(),
+                n: 0,
+                n_stage1: 0,
+                n_max_strict: prep.n_max_strict,
+                waste_area: problem.sheet_area(),
+                utilization: 0.0,
+                elapsed_secs: start.elapsed().as_secs_f64(),
+            }
+        };
+    }
+
     if let Some(exact_cand) = solve_zero_slack_exact(&prep) {
         consider_stage1_cand(
             exact_cand,
@@ -1338,6 +1482,56 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             &mut best_sol,
             &mut best_insts,
         );
+    }
+    if best_n < prep.n_max_strict && !cfg.is_cancelled() {
+        if let Some(hex_cand) =
+            router::try_pure_uniform_circle_hex_fastpath(&prep, cfg.cancel.as_deref())
+        {
+            consider_stage1_cand(
+                hex_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+    }
+    if best_n < prep.n_max_strict && !cfg.is_cancelled() {
+        let diag_dl = (Instant::now() + Duration::from_millis(650)).min(deadline);
+        if let Some(diag_cand) = router::try_diagonal_needle_fastpath(
+            &compiled,
+            &set_profile,
+            &prep,
+            diag_dl,
+            cfg.cancel.as_deref(),
+        ) {
+            consider_stage1_cand(
+                diag_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
+    }
+    if best_n < prep.n_max_strict && !cfg.is_cancelled() {
+        let blf_dl = (Instant::now() + Duration::from_millis(450)).min(deadline);
+        if let Some(blf_cand) = router::try_fast_cde_blf_probe(
+            &compiled,
+            &set_profile,
+            &prep,
+            best_n,
+            blf_dl,
+            cfg.cancel.as_deref(),
+        ) {
+            consider_stage1_cand(
+                blf_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
     }
 
     // --- STAGE 1C: Dedicated Uncontested Lattice Cell Synthesis + Multi-Band V7 Nesting ---
@@ -1665,6 +1859,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     {
         let (s2_sol, _s2_n) = sparrow::run_stage2_portfolio(
             &prep,
+            &compiled,
+            &set_profile,
             &lattice_cells,
             best_insts,
             best_sol,

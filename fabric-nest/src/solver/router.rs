@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use crate::cde::layout::{CdeLayout, CompiledProblem};
 use crate::cde::trace_enabled;
 use crate::geom::{RigidTransform, Vec2};
-use crate::model::{RotationPolicy, Shape, Solution};
+use crate::model::{Placement, RotationPolicy, Shape, Solution};
 use crate::solver::cylinder::solve_periodic_cylinder_for_n;
 use crate::solver::excavate::excavate_seams_and_tail_for_n;
 use crate::solver::nfp_blf::{pack_multi_order_best, place_single_ifp_blf};
@@ -28,10 +28,12 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
 
 /// Layer-0 Fast-Path A: Exact Hexagonal Staggered Circle Packer for pure single-type circle problems
 /// (e.g. `r = 1 mm` micro-circles where general lattice row-clamping leaves 70% of theoretical hex capacity unused).
-pub fn try_pure_uniform_circle_hex_fastpath(
+/// When `need > LATTICE_SEQ_PIECES` (`> 100k` circles, e.g. `adv_01` 1M circles), emits `Solution` directly
+/// without allocating `1.4 GB` of `Vec<PlacedInstance>`.
+pub fn try_pure_uniform_circle_hex_fastpath_solution(
     prep: &PreparedProblem,
     cancel: Option<&AtomicBool>,
-) -> Option<Vec<PlacedInstance>> {
+) -> Option<(usize, f64, Solution, Vec<PlacedInstance>)> {
     if prep.pieces.len() != 1
         || !prep.problem.constraints.defect_zones.is_empty()
         || cancelled(cancel)
@@ -56,7 +58,6 @@ pub fn try_pure_uniform_circle_hex_fastpath(
     let pitch = 2.0 * r + prep.problem.constraints.gap.max(0.0) + 1e-4;
     let row_step = pitch * 0.866_025_403_784_438_6; // sqrt(3)/2
 
-    // Compare horizontal hex rows vs vertical hex columns and keep whichever packs more complete sets
     let count_hex = |along_x: bool| -> usize {
         let (major_span, minor_span) = if along_x { (l, w) } else { (w, l) };
         let usable_minor = (minor_span - 2.0 * (r + margin)).max(-1.0);
@@ -89,12 +90,10 @@ pub fn try_pure_uniform_circle_hex_fastpath(
     }
 
     let need = n_sets * qty;
-    let mut out = Vec::with_capacity(need);
     let (major_span, minor_span) = if along_x { (l, w) } else { (w, l) };
     let usable_minor = (minor_span - 2.0 * (r + margin)).max(0.0);
     let n_rows = ((usable_minor / row_step).floor() as usize) + 1;
 
-    // Emit column-by-column along X when `along_x == false`, or row-interleaved sorted by X so `used_max_x` is minimal
     let mut coords: Vec<(f64, f64)> = Vec::with_capacity(max_circles.min(need + n_rows * 2));
     if along_x {
         let max_cols = (((major_span - 2.0 * (r + margin)) / pitch).floor() as usize) + 1;
@@ -139,6 +138,28 @@ pub fn try_pure_uniform_circle_hex_fastpath(
         return None;
     }
 
+    let used_max_x = coords
+        .iter()
+        .take(need)
+        .map(|&(cx, _)| cx + r)
+        .fold(0.0_f64, f64::max);
+
+    if need > crate::solver::lattice::LATTICE_SEQ_PIECES {
+        let spec = &prep.problem.pieces[0];
+        let mut placements = Vec::with_capacity(need);
+        for (idx, &(cx, cy)) in coords.iter().take(need).enumerate() {
+            let set_id = (idx / qty) + 1;
+            placements.push(Placement::from_transform_rounded(
+                set_id,
+                spec,
+                RigidTransform::new(0.0, cx, cy),
+            ));
+        }
+        drop(coords);
+        return Some((n_sets, used_max_x, Solution { placements }, Vec::new()));
+    }
+
+    let mut out = Vec::with_capacity(need);
     for (idx, &(cx, cy)) in coords.iter().take(need).enumerate() {
         let set_id = (idx / qty) + 1;
         out.push(build_instance(
@@ -147,6 +168,30 @@ pub fn try_pure_uniform_circle_hex_fastpath(
             set_id,
             RigidTransform::new(0.0, cx, cy),
         ));
+    }
+    let sol = instances_to_solution(prep, &out);
+    Some((n_sets, used_max_x, sol, out))
+}
+
+pub fn try_pure_uniform_circle_hex_fastpath(
+    prep: &PreparedProblem,
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<PlacedInstance>> {
+    let (n_sets, _, sol, insts) = try_pure_uniform_circle_hex_fastpath_solution(prep, cancel)?;
+    if !insts.is_empty() {
+        return Some(insts);
+    }
+    let qty = prep.problem.pieces[0].quantity.max(1);
+    let mut out = Vec::with_capacity(n_sets * qty);
+    for (idx, pl) in sol.placements.iter().enumerate() {
+        if let crate::model::PlacedShape::Circle { center } = pl.shape {
+            out.push(build_instance(
+                prep,
+                0,
+                (idx / qty) + 1,
+                RigidTransform::new(0.0, center.x, center.y),
+            ));
+        }
     }
     Some(out)
 }
@@ -289,7 +334,9 @@ pub fn try_fast_cde_blf_probe(
     if cancelled(cancel) || Instant::now() >= deadline {
         return None;
     }
-    let should_probe = !compiled.defects.is_empty() || profile.rect_area_share >= 0.72;
+    let should_probe = !compiled.defects.is_empty()
+        || profile.rect_area_share >= 0.72
+        || (compiled.safe_gap - 1.0005).abs() > 1e-4;
     if !should_probe {
         return None;
     }
@@ -645,14 +692,17 @@ pub fn run_v13_bandit_worker(
     None
 }
 
-/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) should run V13.1's specialized `Fast-CDE` engine
-/// while strictly preserving V12's `LatticeSeed`, `JostleLns`, `StripShrink`, and `Compress` slots on 4-vCPU CI.
+/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) should run V13.2's specialized `Exact-CDE` engine
+/// while strictly preserving 4/4 V12 workers in `epoch == 0` when a tight crystal seed (`<= 1.065 * L`) exists on 4-vCPU CI.
+#[allow(clippy::too_many_arguments)]
 pub fn should_route_worker_to_v13_bandit(
     profile: &SetProfile,
     w_id: usize,
     num_workers: usize,
     n_target: usize,
+    epoch: u64,
     has_lattice_seed: bool,
+    has_very_close_crystal: bool,
     prev_len: f64,
     sheet_l: f64,
 ) -> bool {
@@ -665,13 +715,21 @@ pub fn should_route_worker_to_v13_bandit(
         };
     }
     if num_workers == 1 {
-        return true;
+        return epoch > 0 || !has_very_close_crystal;
     }
     if num_workers <= 5 {
         let _ = (prev_len, sheet_l);
-        // On 4-vCPU CI across all 5 standard groups: dedicate `w_id == 1` to V13's specialized group pipeline
-        // while keeping `0` (LatticeSeed/StripShrink), `2` (JostleLns/StripShrink), and `3` (Compress/TailFrontier) 100% intact!
-        return w_id == 1;
+        if w_id != 1 {
+            return false;
+        }
+        // 4-vCPU Superset Guard: when a tight crystal lattice seed (`<= 1.048 * L`) is present on
+        // `SetGroup::CrystalBand`, keep 4/4 V12 workers (`LatticeSeed` + `2x StripShrink` + `Compress`) in `epoch == 0`
+        // and rotate `w_id == 1` to V13.2 in `epoch >= 1` on full-budget runs when V12 stalls.
+        // All other groups (`BalancedHetero`, `UltraDense650`, `GiantMacroLowN`, `DeepConcave`) run V13.2 on `w_id == 1` from `epoch == 0`.
+        if epoch == 0 && has_very_close_crystal && group == SetGroup::CrystalBand {
+            return false;
+        }
+        return true;
     }
 
     // Contest / desktop multi-core (`num_workers >= 6`): never steal the top `Compress` worker slot(s)!

@@ -4164,7 +4164,12 @@ pub fn pack_lattice_for_n(
         lattice_specs.sort_by_key(|&s| depth[s]);
     }
 
-    let mut placed: Vec<PlacedInstance> = Vec::with_capacity(total_pieces);
+    let mut placed: Vec<PlacedInstance> =
+        if total_pieces > LATTICE_SEQ_PIECES && lattice_specs.len() <= 1 {
+            Vec::new()
+        } else {
+            Vec::with_capacity(total_pieces)
+        };
     let mut placed_by_spec = vec![0usize; prep.pieces.len()];
     let mut consumed = vec![false; prep.pieces.len()];
     let mut grid = SpatialIndex::new(max_sheet_len + 200.0, w, 120.0, total_pieces + 8);
@@ -5156,11 +5161,16 @@ pub fn pack_lattice_for_n(
                         }
                     };
                     if better {
+                        let saved_sites = if n_xp == 1 && n_yp == 1 && try_indices.len() == 1 {
+                            std::mem::take(&mut trial_sites)
+                        } else {
+                            trial_sites.clone()
+                        };
                         best_band = Some((
                             band_cost,
                             got,
                             pick_idx,
-                            trial_sites.clone(),
+                            saved_sites,
                             ux,
                             vy,
                             cell_theta,
@@ -5235,19 +5245,20 @@ pub fn pack_lattice_for_n(
 
         let mut band_top_y = 0.0_f64;
         let placed_cnt = band_insts.len();
-        let mut shelf_part = Vec::new();
-        let mut body_part = Vec::with_capacity(placed_cnt);
-        if prev_max_x > 50.0 {
+        let (mut shelf_part, mut body_part) = if prev_max_x > 50.0 {
+            let mut sp = Vec::new();
+            let mut bp = Vec::with_capacity(placed_cnt);
             for inst in band_insts {
                 if inst.aabb.max_x <= prev_max_x + 15.0 {
-                    shelf_part.push(inst);
+                    sp.push(inst);
                 } else {
-                    body_part.push(inst);
+                    bp.push(inst);
                 }
             }
+            (sp, bp)
         } else {
-            body_part = band_insts;
-        }
+            (Vec::new(), band_insts)
+        };
 
         let band_start_idx = placed.len();
         if !shelf_part.is_empty() {
@@ -5309,19 +5320,31 @@ pub fn pack_lattice_for_n(
             && cells[spec_idx][win_cell_idx].co_guests.is_empty()
             && (placed_cnt == full_need);
         let mut body_end_x = prev_max_x;
-        for mut inst in body_part {
-            if placed_by_spec[spec_idx] >= full_need {
-                break;
+        if skip_final_huge_grid && placed.is_empty() {
+            let keep = full_need.saturating_sub(placed_by_spec[spec_idx]).min(body_part.len());
+            body_part.truncate(keep);
+            for inst in &mut body_part {
+                inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
+                placed_by_spec[spec_idx] += 1;
+                band_top_y = band_top_y.max(inst.aabb.max_y);
+                body_end_x = body_end_x.max(inst.aabb.max_x);
             }
-            inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
-            placed_by_spec[spec_idx] += 1;
-            band_top_y = band_top_y.max(inst.aabb.max_y);
-            body_end_x = body_end_x.max(inst.aabb.max_x);
-            if !skip_final_huge_grid {
-                let id = placed.len();
-                grid.upsert(id, inst.aabb);
+            placed = body_part;
+        } else {
+            for mut inst in body_part {
+                if placed_by_spec[spec_idx] >= full_need {
+                    break;
+                }
+                inst.set_id = (placed_by_spec[spec_idx] / q.max(1)) + 1;
+                placed_by_spec[spec_idx] += 1;
+                band_top_y = band_top_y.max(inst.aabb.max_y);
+                body_end_x = body_end_x.max(inst.aabb.max_x);
+                if !skip_final_huge_grid {
+                    let id = placed.len();
+                    grid.upsert(id, inst.aabb);
+                }
+                placed.push(inst);
             }
-            placed.push(inst);
         }
         let band_end_idx = placed.len();
 
@@ -5749,7 +5772,9 @@ pub fn solve_from_cells(
                 best_layout = higher;
                 continue;
             }
-            if Instant::now() + Duration::from_millis(420) < deadline {
+            if (best_n + 1) * prep.pieces_per_set <= LATTICE_SEQ_PIECES
+                && Instant::now() + Duration::from_millis(420) < deadline
+            {
                 let probe_dl = (Instant::now() + Duration::from_millis(220)).min(deadline);
                 let near_cand = [0usize, 1, 3, 4, 8, 9, 11, 12, 13, 15]
                     .into_par_iter()

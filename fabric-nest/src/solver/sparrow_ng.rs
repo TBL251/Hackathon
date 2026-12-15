@@ -235,7 +235,11 @@ pub fn optimize_cde_strip(
     let mut gls = FastGls::new();
     let mut stall_age = vec![0u16; n_items];
     let mut item_loss = vec![0.0f32; n_items];
+    let est_sets = (n_items / prep.pieces_per_set.max(1)).max(1);
+    let is_frozen_crystal_band = frozen_mask.is_some()
+        && profile.classify_group(est_sets) == crate::solver::profile::SetGroup::CrystalBand;
     let allow_cont = !profile.is_discrete_rot;
+
     let margin = cde.compiled.sheet_margin;
 
     let mut best_feasible_snap: Option<(f32, Vec<(u16, u16, f64, f32, f32)>)> = None;
@@ -348,14 +352,26 @@ pub fn optimize_cde_strip(
 
         // Strict feasibility reached at current `active_len`!
         if total_raw == 0.0 && cde.is_strictly_feasible() {
-            if cde.periodic_x.is_none() && frozen_mask.is_none() {
-                compact_3dof_linearized(
-                    cde,
-                    allow_cont,
-                    4,
-                    (Instant::now() + Duration::from_millis(35)).min(deadline),
-                    cancel,
-                );
+            if cde.periodic_x.is_none() {
+                if frozen_mask.is_none() {
+                    compact_3dof_linearized(
+                        cde,
+                        allow_cont,
+                        3,
+                        (Instant::now() + Duration::from_millis(24)).min(deadline),
+                        cancel,
+                    );
+                }
+                if !is_frozen_crystal_band {
+                    crate::solver::qp_compact::compact_cde_3dof_qp(
+                        cde,
+                        allow_cont,
+                        frozen_mask,
+                        3,
+                        (Instant::now() + Duration::from_millis(28)).min(deadline),
+                        cancel,
+                    );
+                }
                 let tight_used = cde.used_max_x();
                 if tight_used < cde.active_len {
                     cde.active_len = tight_used.max(target_len);
@@ -403,6 +419,25 @@ pub fn optimize_cde_strip(
 
         if outer_iter.is_multiple_of(8) {
             gls.decay(0.84);
+        }
+
+        // Simultaneous 3-DOF Dual-QP Overlap Separation when jammed in shallow micro-overlap (`< 45 mm`)
+        if !is_frozen_crystal_band
+            && (sweeps_since_drop == 14 || sweeps_since_drop == 21)
+            && total_raw < 45.0
+            && !colliding_ids.is_empty()
+            && cde.periodic_x.is_none()
+        {
+            let sep_dl = (Instant::now() + Duration::from_millis(14)).min(deadline);
+            if crate::solver::qp_compact::separate_cde_3dof_qp(
+                cde,
+                allow_cont,
+                frozen_mask,
+                sep_dl,
+                cancel,
+            ) {
+                continue;
+            }
         }
 
         // Windowed Ruin & Recreate + Breathing when jammed for 22+ sweeps
@@ -852,11 +887,73 @@ fn move_single_item_sparrow(
         }
     }
 
-    // 4. Fine continuous-angle micro-polish (widened to `bl < 12.0` + short lateral slides for deep-concave pieces!)
+    // 3b. Exact Normal-Guided Escape & Edge-Tangent Glide (uses Exact-CDE multi-contacts `< 2 mm`)
+    let mut normal_hint = (0.0f32, 0.0f32, 0.0f32); // (ux, uy, max_pen)
+    if bl > 0.0 && bl < 24.0 {
+        cde.move_to_rot(id, br, bx, by);
+        let mut cbuf = Vec::with_capacity(16);
+        cde.collect_item_contacts(id, 1.5, &mut cbuf);
+        let mut vx = 0.0f32;
+        let mut vy = 0.0f32;
+        let mut max_pen = 0.0f32;
+        for &(_, c) in &cbuf {
+            if c.signed_gap < 0.0 {
+                let pen = -c.signed_gap;
+                vx += pen * c.nx;
+                vy += pen * c.ny;
+                if pen > max_pen {
+                    max_pen = pen;
+                }
+            }
+        }
+        let vlen = vx.hypot(vy);
+        if vlen > 1e-4 {
+            let ux = vx / vlen;
+            let uy = vy / vlen;
+            normal_hint = (ux, uy, max_pen);
+            let tx_dir = -uy;
+            let ty_dir = ux;
+            let raw_b = cde.compiled.pieces[sp].rot_bank[br as usize].raw_aabb;
+            let lo_y = margin - raw_b.min_y;
+            let hi_y = (w - margin) - raw_b.max_y;
+            if lo_y <= hi_y {
+                let esc = (max_pen + 0.025).clamp(0.04, 14.0);
+                let glide = (max_pen * 1.75).clamp(0.30, 7.5);
+                for &(dx_try, dy_try) in &[
+                    (ux * esc, uy * esc),
+                    (ux * (esc * 1.45), uy * (esc * 1.45)),
+                    ((0.30 * ux + 0.95 * tx_dir) * glide, (0.30 * uy + 0.95 * ty_dir) * glide),
+                    ((0.30 * ux - 0.95 * tx_dir) * glide, (0.30 * uy - 0.95 * ty_dir) * glide),
+                ] {
+                    let mut nx = bx + dx_try;
+                    let ny = safe_clamp(by + dy_try, lo_y, hi_y);
+                    if cde.periodic_x.is_none() {
+                        let lo_x = margin - raw_b.min_x;
+                        let hi_x = (cde.active_len - margin) - raw_b.max_x;
+                        if lo_x > hi_x {
+                            continue;
+                        }
+                        nx = safe_clamp(nx, lo_x, hi_x);
+                    }
+                    let l = cde.eval_rot(sp, br, nx, ny, Some(id), Some(gls));
+                    if l < bl {
+                        bx = nx;
+                        by = ny;
+                        bl = l;
+                        if bl == 0.0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Fine continuous-angle micro-polish + 6-step Golden-Section angular bracket (`< 0.15 deg` precision!)
     let cont_loss_cap = if profile.concave_area_share >= 0.75 {
-        12.0
+        14.0
     } else {
-        5.5
+        7.5
     };
     if bl > 0.0
         && bl < cont_loss_cap
@@ -864,37 +961,123 @@ fn move_single_item_sparrow(
         && !cde.compiled.pieces[sp].is_circle
         && !cde.compiled.pieces[sp].is_discrete_rot
     {
-        let base_th = cde.compiled.pieces[sp].rot_bank[br as usize].theta_rad;
-        let nudge = (piece_diag * 0.01).clamp(0.25, 4.0);
-        let mut best_cont: Option<(f64, f32, f32, f32)> = None;
-        for &d_rad in &[-0.048_f64, 0.048, -0.020, 0.020, -0.007, 0.007] {
-            let th = (base_th + d_rad).rem_euclid(TAU);
-            let e = cde.compiled.pieces[sp].entry_at_angle(th);
-            let elo_y = margin - e.raw_aabb.min_y;
-            let ehi_y = (w - margin) - e.raw_aabb.max_y;
-            if elo_y > ehi_y {
-                continue;
-            }
-            for &(ox, oy) in &[(0.0f32, 0.0f32), (-nudge, 0.0), (nudge, 0.0), (0.0, -nudge), (0.0, nudge)] {
-                let ny = safe_clamp(by + oy, elo_y, ehi_y);
-                let mut nx = bx + ox;
-                if cde.periodic_x.is_none() {
-                    let lo_x = margin - e.raw_aabb.min_x;
-                    let hi_x = (cde.active_len - margin) - e.raw_aabb.max_x;
-                    if lo_x > hi_x {
+        let base_th = if cur_rot == br && cde.hot[u].rot_idx == u16::MAX {
+            cde.meta[u].theta_rad
+        } else {
+            cde.compiled.pieces[sp].rot_bank[br as usize].theta_rad
+        };
+        let nudge = (piece_diag * 0.01).clamp(0.20, 3.8);
+        let (n_ux, n_uy, n_pen) = normal_hint;
+        let esc_n = (n_pen + 0.03).clamp(0.15, nudge);
+        let offsets = [
+            (0.0f32, 0.0f32),
+            (n_ux * esc_n, n_uy * esc_n),
+            (-nudge, 0.0),
+            (nudge, 0.0),
+            (0.0, -nudge),
+            (0.0, nudge),
+        ];
+
+        let eval_angle_with_nudges =
+            |cde: &mut CdeLayout<'_>, raw_th: f64, cx: f32, cy: f32| -> (f32, f32, f32) {
+                let th = raw_th.rem_euclid(TAU);
+                let e = cde.compiled.pieces[sp].entry_at_angle(th);
+                let elo_y = margin - e.raw_aabb.min_y;
+                let ehi_y = (w - margin) - e.raw_aabb.max_y;
+                if elo_y > ehi_y {
+                    return (f32::INFINITY, cx, cy);
+                }
+                let (lo_x, hi_x) = if cde.periodic_x.is_none() {
+                    let lx = margin - e.raw_aabb.min_x;
+                    let hx = (cde.active_len - margin) - e.raw_aabb.max_x;
+                    if lx > hx {
+                        return (f32::INFINITY, cx, cy);
+                    }
+                    (lx, hx)
+                } else {
+                    (f32::NEG_INFINITY, f32::INFINITY)
+                };
+                let mut best_l = f32::INFINITY;
+                let mut best_xy = (cx, cy);
+                for &(ox, oy) in &offsets {
+                    if ox == 0.0 && oy == 0.0 && best_l < f32::INFINITY {
+                        // `(0, 0)` is always index 0; skip if normal_hint was `(0, 0)` duplicate
                         continue;
                     }
-                    nx = safe_clamp(nx, lo_x, hi_x);
+                    let ny = safe_clamp(cy + oy, elo_y, ehi_y);
+                    let nx = if cde.periodic_x.is_none() {
+                        safe_clamp(cx + ox, lo_x, hi_x)
+                    } else {
+                        cx + ox
+                    };
+                    let l = cde.eval_entry(&e, nx, ny, Some(id), Some(gls));
+                    if l < best_l {
+                        best_l = l;
+                        best_xy = (nx, ny);
+                        if l == 0.0 {
+                            break;
+                        }
+                    }
                 }
-                let l = cde.eval_entry(&e, nx, ny, Some(id), Some(gls));
-                if l < bl && best_cont.as_ref().is_none_or(|c| l < c.3) {
-                    best_cont = Some((th, nx, ny, l));
-                    if l == 0.0 {
-                        break;
+                (best_l, best_xy.0, best_xy.1)
+            };
+
+        let mut best_cont: Option<(f64, f32, f32, f32)> = None;
+        let mut seed_th = base_th;
+        for &d_rad in &[-0.050_f64, 0.050, -0.025, 0.025, -0.009, 0.009] {
+            let (l, nx, ny) = eval_angle_with_nudges(cde, base_th + d_rad, bx, by);
+            if l < bl && best_cont.as_ref().is_none_or(|c| l < c.3) {
+                seed_th = base_th + d_rad;
+                best_cont = Some((seed_th.rem_euclid(TAU), nx, ny, l));
+                if l == 0.0 {
+                    break;
+                }
+            }
+        }
+
+        // 6-step Golden-Section search on `[seed_th - 0.028, seed_th + 0.028]` when still slightly colliding
+        if best_cont.as_ref().is_none_or(|c| c.3 > 0.0) {
+            const INV_PHI: f64 = 0.618_033_988_749_894_9;
+            let (cx0, cy0) = best_cont.map_or((bx, by), |c| (c.1, c.2));
+            let mut a = seed_th - 0.032;
+            let mut b = seed_th + 0.032;
+            let mut x1 = b - INV_PHI * (b - a);
+            let mut x2 = a + INV_PHI * (b - a);
+            let mut r1 = eval_angle_with_nudges(cde, x1, cx0, cy0);
+            let mut r2 = eval_angle_with_nudges(cde, x2, cx0, cy0);
+
+            for &(th_c, (lc, nxc, nyc)) in &[(x1, r1), (x2, r2)] {
+                if lc < bl && best_cont.as_ref().is_none_or(|c| lc < c.3) {
+                    best_cont = Some((th_c.rem_euclid(TAU), nxc, nyc, lc));
+                }
+            }
+
+            for _ in 0..6 {
+                if best_cont.as_ref().is_some_and(|c| c.3 == 0.0) {
+                    break;
+                }
+                if r1.0 <= r2.0 {
+                    b = x2;
+                    x2 = x1;
+                    r2 = r1;
+                    x1 = b - INV_PHI * (b - a);
+                    r1 = eval_angle_with_nudges(cde, x1, cx0, cy0);
+                    if r1.0 < bl && best_cont.as_ref().is_none_or(|c| r1.0 < c.3) {
+                        best_cont = Some((x1.rem_euclid(TAU), r1.1, r1.2, r1.0));
+                    }
+                } else {
+                    a = x1;
+                    x1 = x2;
+                    r1 = r2;
+                    x2 = a + INV_PHI * (b - a);
+                    r2 = eval_angle_with_nudges(cde, x2, cx0, cy0);
+                    if r2.0 < bl && best_cont.as_ref().is_none_or(|c| r2.0 < c.3) {
+                        best_cont = Some((x2.rem_euclid(TAU), r2.1, r2.2, r2.0));
                     }
                 }
             }
         }
+
         if let Some((th, nx, ny, _)) = best_cont {
             cde.move_to_angle(id, th, nx, ny);
             return;
@@ -904,6 +1087,8 @@ fn move_single_item_sparrow(
     // Always accept when improved OR when forced escape triggered on a stalled colliding item
     if bl < cur_w_loss || force_escape {
         cde.move_to_rot(id, br, bx, by);
+    } else if cde.hot[u].rot_idx != u16::MAX {
+        cde.move_to_rot(id, cur_rot, cur_tx, cur_ty);
     }
 }
 
@@ -978,9 +1163,30 @@ pub fn solve_level_sparrow_ng(
     // Stage A: Hierarchical Macro-First when the set carries small fillers/corridors (`996/1000` train sets!)
     let use_macro_split =
         (profile.has_fillers || profile.has_corridors) && n_target * prep.pieces_per_set >= 24;
+    let try_hetero_beam = profile.num_types >= 6
+        && profile.top2_share <= 0.44
+        && n_target * prep.pieces_per_set <= 420
+        && compiled.defects.is_empty();
 
     let mut cde = if use_macro_split {
-        let mut macro_cde = pack_multi_order_best(
+        let beam_opt = if try_hetero_beam {
+            let beam_dl = (Instant::now()
+                + Duration::from_secs_f64((rem_secs * 0.08).clamp(0.04, 0.70)))
+            .min(blf_dl);
+            crate::solver::hetero_beam::build_hetero_nfp_beam_seed(
+                compiled,
+                profile,
+                prep,
+                n_target,
+                sheet_l * 1.32,
+                false,
+                beam_dl,
+                cancel,
+            )
+        } else {
+            None
+        };
+        let blf_opt = pack_multi_order_best(
             compiled,
             profile,
             prep,
@@ -989,8 +1195,19 @@ pub fn solve_level_sparrow_ng(
             false,
             blf_dl,
             cancel,
-        )
-        .unwrap_or_else(|| build_random_initial_cde(compiled, profile, prep, n_target, false, seed));
+        );
+        let mut macro_cde = match (beam_opt, blf_opt) {
+            (Some(b), Some(m)) => {
+                if b.used_max_x() < m.used_max_x() {
+                    b
+                } else {
+                    m
+                }
+            }
+            (Some(b), None) => b,
+            (None, Some(m)) => m,
+            (None, None) => build_random_initial_cde(compiled, profile, prep, n_target, false, seed),
+        };
 
         // Adaptive macro target scaled by `filler_area_share` so 25..40 small/medium fillers fit cleanly inside `[0, sheet_l]`
         let macro_dl = (Instant::now()
@@ -1080,7 +1297,24 @@ pub fn solve_level_sparrow_ng(
         }
         macro_cde
     } else {
-        pack_multi_order_best(
+        let beam_opt = if try_hetero_beam {
+            let beam_dl = (Instant::now()
+                + Duration::from_secs_f64((rem_secs * 0.08).clamp(0.04, 0.70)))
+            .min(blf_dl);
+            crate::solver::hetero_beam::build_hetero_nfp_beam_seed(
+                compiled,
+                profile,
+                prep,
+                n_target,
+                sheet_l * 1.32,
+                true,
+                beam_dl,
+                cancel,
+            )
+        } else {
+            None
+        };
+        let blf_opt = pack_multi_order_best(
             compiled,
             profile,
             prep,
@@ -1089,8 +1323,19 @@ pub fn solve_level_sparrow_ng(
             true,
             blf_dl,
             cancel,
-        )
-        .unwrap_or_else(|| build_random_initial_cde(compiled, profile, prep, n_target, true, seed))
+        );
+        match (beam_opt, blf_opt) {
+            (Some(b), Some(m)) => {
+                if b.used_max_x() < m.used_max_x() {
+                    b
+                } else {
+                    m
+                }
+            }
+            (Some(b), None) => b,
+            (None, Some(m)) => m,
+            (None, None) => build_random_initial_cde(compiled, profile, prep, n_target, true, seed),
+        }
     };
 
     // Instant win check if IFP+NFP BLF + Cavity Injection already landed <= sheet_l!
@@ -1334,5 +1579,120 @@ mod tests {
             from_scratch_solved,
             "From-scratch Sparrow-NG separation must unlock 6 scrambled L+pocket sets at >85% utilization"
         );
+    }
+
+    #[test]
+    fn exact_normal_slide_and_golden_angle_threads_85v_polygon_through_1_005mm_corridor() {
+        // Construct an 86-vertex smooth curved blade (`220 x 40 mm`) placed between two fixed inclined walls
+        // tilted at `23.7 deg` (`0.413643 rad` — strictly mid-way between 64-bin `rot_bank` angles `0.3927` and `0.4909`!)
+        // with corridor width `40.0 + 2 * 1.005 = 42.010 mm` (`1.005 mm` exact gap on each side!).
+        // Neither 64-bin discrete `rot_bank` nor 8-compass-axis steps can solve this without Exact-CDE (`0 mm` bloat)
+        // + Normal-Guided Slide + Golden-Section continuous-angle refinement!
+        let mut blade_verts = Vec::with_capacity(86);
+        // 43 vertices along bottom slightly-convex spline (`y in [0.0..0.35]`), 43 along top (`y in [39.65..40.0]`)
+        for k in 0..43 {
+            let t = (k as f64) / 42.0;
+            let x = t * 220.0;
+            let bow = 0.35 * (1.0 - (2.0 * t - 1.0).powi(2));
+            blade_verts.push(Vec2::new(x, 0.35 - bow));
+        }
+        for k in (0..43).rev() {
+            let t = (k as f64) / 42.0;
+            let x = t * 220.0;
+            let bow = 0.35 * (1.0 - (2.0 * t - 1.0).powi(2));
+            blade_verts.push(Vec2::new(x, 39.65 + bow));
+        }
+        assert_eq!(blade_verts.len(), 86);
+
+        let wall_verts = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(260.0, 0.0),
+            Vec2::new(260.0, 45.0),
+            Vec2::new(0.0, 45.0),
+        ];
+
+        let prob = Problem {
+            length: 500.0,
+            width: 400.0,
+            pieces: vec![
+                PieceSpec {
+                    id: "WALL".into(),
+                    quantity: 2,
+                    shape: Shape::Polygon {
+                        vertices: wall_verts,
+                    },
+                },
+                PieceSpec {
+                    id: "BLADE_86V".into(),
+                    quantity: 1,
+                    shape: Shape::Polygon {
+                        vertices: blade_verts,
+                    },
+                },
+            ],
+            constraints: Constraints::default(),
+        };
+
+        let prep = PreparedProblem::new(prob.clone());
+        let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+        let profile = SetProfile::analyze(&prep, &compiled);
+
+        let alpha = 0.413_643_f64; // 23.700 deg (mid-bin!)
+        let (sn, cs) = alpha.sin_cos();
+        let nx = -sn;
+        let ny = cs;
+
+        let mut cde = CdeLayout::new(&compiled, 4, 500.0, None);
+        let base_cx = 250.0_f64;
+        let base_cy = 200.0_f64;
+        // Center-to-center spacing along normal: half_wall (22.5) + gap (1.005) + half_blade (20.0) = 43.505 mm
+        let sep = 22.5 + 1.005 + 20.0;
+        cde.push_angle(
+            0,
+            1,
+            alpha,
+            (base_cx - nx * sep) as f32,
+            (base_cy - ny * sep) as f32,
+        );
+        cde.push_angle(
+            0,
+            1,
+            alpha,
+            (base_cx + nx * sep) as f32,
+            (base_cy + ny * sep) as f32,
+        );
+
+        // Perturb the 86v blade by +1.9 mm into the upper wall and +0.024 rad off-angle so it starts colliding!
+        cde.push_angle(
+            1,
+            1,
+            alpha + 0.024,
+            (base_cx + nx * 1.9) as f32,
+            (base_cy + ny * 1.9) as f32,
+        );
+        assert!(
+            !cde.is_strictly_feasible(),
+            "perturbed 86v blade must start colliding inside the 1.005mm corridor"
+        );
+
+        let frozen = [true, true, false];
+        let ok = optimize_cde_strip(
+            &mut cde,
+            &profile,
+            &prep,
+            Some(&frozen),
+            500.0,
+            false,
+            2026,
+            Instant::now() + Duration::from_millis(250),
+            None,
+        );
+        assert!(
+            ok && cde.is_strictly_feasible(),
+            "Normal-guided slide + Golden-Section continuous angle must thread 86v blade into 1.005mm corridor!"
+        );
+        let (_, sol) =
+            export_verified_solution(&cde, &prep, 1).expect("corridor solution must pass verify_solution");
+        assert!(verify_solution(&prob, &sol).valid);
     }
 }

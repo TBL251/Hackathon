@@ -19,7 +19,9 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::Relaxed))
 }
 
-/// Converts an existing `PlacedInstance` slice into a `CdeLayout` preserving exact continuous angles.
+/// Converts an existing `PlacedInstance` slice into a `CdeLayout`, sharing pre-baked `rot_bank` entries
+/// whenever `theta` matches within `1e-6 rad` (keeping frozen crystal bands L2-cache resident) and preserving
+/// exact continuous angles otherwise.
 pub fn instances_to_cde<'p>(
     compiled: &'p CompiledProblem,
     insts: &[PlacedInstance],
@@ -27,13 +29,18 @@ pub fn instances_to_cde<'p>(
 ) -> CdeLayout<'p> {
     let mut cde = CdeLayout::new(compiled, insts.len() + 48, active_len, None);
     for inst in insts {
-        cde.push_angle(
-            inst.spec_idx,
-            inst.set_id,
-            inst.tf.theta,
-            inst.world_center.x as f32,
-            inst.world_center.y as f32,
-        );
+        let sp = inst.spec_idx;
+        let cp = &compiled.pieces[sp];
+        let tx = inst.world_center.x as f32;
+        let ty = inst.world_center.y as f32;
+        let r_near = cp.nearest_rot_idx(inst.tf.theta);
+        let e_near = &cp.rot_bank[r_near as usize];
+        let diff = (e_near.theta_rad - inst.tf.theta.rem_euclid(std::f64::consts::TAU)).abs();
+        if cp.is_circle || diff.min(std::f64::consts::TAU - diff) <= 1e-6 {
+            cde.push_rot(sp, inst.set_id, r_near, tx, ty);
+        } else {
+            cde.push_angle(sp, inst.set_id, inst.tf.theta, tx, ty);
+        }
     }
     cde
 }

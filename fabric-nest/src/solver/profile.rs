@@ -1,7 +1,7 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::cde::layout::CompiledProblem;
-use crate::cde::rot_bank::{entries_collide, Aabbf};
+use crate::cde::rot_bank::Aabbf;
 use crate::geom::offset::convex_hull;
 use crate::geom::{polygon_area, Aabb, Vec2};
 use crate::model::{RotationPolicy, Shape};
@@ -486,8 +486,7 @@ fn try_make_cluster(
         union_raw = union_raw.union(ei.raw_aabb.shifted(xi, yi));
         tot_area += compiled.pieces[si].area;
         for &(sj, rj, xj, yj) in raw_members.iter().skip(i + 1) {
-            let ej = &compiled.pieces[sj].rot_bank[rj as usize];
-            if entries_collide(ei, ej, xj - xi, yj - yi) {
+            if compiled.piece_rot_collide(si, ri as usize, sj, rj as usize, xj - xi, yj - yi) {
                 return None;
             }
         }
@@ -552,14 +551,14 @@ fn build_verified_soft_clusters(
             for &(ux, uy) in &[(1.0f32, 0.0f32), (0.0, 1.0), (0.7071, 0.7071), (0.7071, -0.7071)] {
                 // Binary search minimum non-colliding translation step along `(ux, uy)`
                 let max_d = ew.hypot(eh) + 2.0;
-                if entries_collide(entry, entry, ux * max_d, uy * max_d) {
+                if compiled.piece_rot_collide(s, ri, s, ri, ux * max_d, uy * max_d) {
                     continue;
                 }
                 let mut lo = 0.5f32;
                 let mut hi = max_d;
                 for _ in 0..14 {
                     let mid = 0.5 * (lo + hi);
-                    if entries_collide(entry, entry, ux * mid, uy * mid) {
+                    if compiled.piece_rot_collide(s, ri, s, ri, ux * mid, uy * mid) {
                         lo = mid;
                     } else {
                         hi = mid;

@@ -52,6 +52,9 @@ struct LevelShared {
     hopeless_window_ms: u64,
     mid_min_ms: u64,
     mid_window_ms: u64,
+    rotate_v132_epoch0: bool,
+    v132_rot_min_ms: u64,
+    v132_rot_stall_ms: u64,
     stagnation_loss_floor: f64,
     winner: Mutex<Option<(Vec<PlacedInstance>, Solution)>>,
     evals: AtomicU64,
@@ -94,6 +97,8 @@ impl LevelShared {
         let hopeless_window_ms = ((rem_ms * 22) / 100).clamp(9_000, 15_000);
         let mid_min_ms = ((rem_ms * 36) / 100).clamp(18_000, 32_000);
         let mid_window_ms = ((rem_ms * 28) / 100).clamp(14_000, 24_000);
+        let v132_rot_min_ms = 34_000;
+        let v132_rot_stall_ms = 18_000;
         let loss_floor = 55.0 + 1.5 * (pieces_per_set as f64);
 
         Self {
@@ -111,6 +116,9 @@ impl LevelShared {
             hopeless_window_ms,
             mid_min_ms,
             mid_window_ms,
+            rotate_v132_epoch0: false,
+            v132_rot_min_ms,
+            v132_rot_stall_ms,
             stagnation_loss_floor: loss_floor,
             winner: Mutex::new(None),
             evals: AtomicU64::new(0),
@@ -179,15 +187,22 @@ impl LevelShared {
         }
         let last_drop = self.last_significant_drop_ms.load(Ordering::Relaxed);
         let since_drop = elapsed_ms.saturating_sub(last_drop);
-        let stagnated = if self.high_util {
-            elapsed_ms >= self.stagnation_window_ms && since_drop >= self.stagnation_window_ms
-        } else if cur_min > self.stagnation_loss_floor * 3.5 {
-            // Below 78% utilization, stop quickly when hopelessly stalled far above loss_floor
-            elapsed_ms >= self.hopeless_min_ms && since_drop >= self.hopeless_window_ms
-        } else {
-            // Mid-loss stalled tier (1.5x..3.5x loss_floor): protect tie-break time on 105s runs
-            elapsed_ms >= self.mid_min_ms && since_drop >= self.mid_window_ms
-        };
+        let rem_left_ms = self.hard_deadline.saturating_duration_since(now).as_millis() as u64;
+        // Only rotate `epoch == 0 -> 1` when >= 22s remain so `epoch == 1` never restarts cold near the deadline
+        let epoch0_rot = self.rotate_v132_epoch0
+            && rem_left_ms >= 22_000
+            && elapsed_ms >= self.v132_rot_min_ms
+            && since_drop >= self.v132_rot_stall_ms;
+        let stagnated = epoch0_rot
+            || if self.high_util {
+                elapsed_ms >= self.stagnation_window_ms && since_drop >= self.stagnation_window_ms
+            } else if cur_min > self.stagnation_loss_floor * 3.5 {
+                // Below 78% utilization, stop quickly when hopelessly stalled far above loss_floor
+                elapsed_ms >= self.hopeless_min_ms && since_drop >= self.hopeless_window_ms
+            } else {
+                // Mid-loss stalled tier (1.5x..3.5x loss_floor): protect tie-break time on 105s runs
+                elapsed_ms >= self.mid_min_ms && since_drop >= self.mid_window_ms
+            };
         if stagnated {
             self.epoch_stop.store(true, Ordering::Release);
         }
@@ -1292,8 +1307,57 @@ pub fn run_stage2_portfolio(
                 lead_rank = next;
             }
             cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            // Pre-level Simultaneous 3-DOF Dual-QP Seed Rescue (`<= 160 ms` before worker fan-out):
+            // Checks top overhanging seed(s) in `(sheet_l, sheet_l + 115 mm]` for an instant `<= sheet_l` unlock.
+            // Never displaces `cands[0]` (`shared.lattice_seeds[0]`), preserving pure crystal band seeds for `LatticeSeed` & `SeamTailExcavate`.
+            let qp_group = profile.classify_group(n_target);
+            let mut qp_tail_extra: Option<(f64, Vec<PlacedInstance>)> = None;
+            if total_pieces <= 1_450
+                && qp_group != crate::solver::profile::SetGroup::CrystalBand
+                && !cands.iter().any(|(mx, _)| *mx <= sheet_l)
+                && Instant::now() + Duration::from_millis(160) < deadline
+            {
+                let qp_budget_end = (Instant::now() + Duration::from_millis(160)).min(deadline);
+                let allow_cont_qp = !profile.is_discrete_rot;
+                let mut probes_done = 0usize;
+                for (mx, insts) in cands.iter() {
+                    if *mx <= sheet_l {
+                        continue;
+                    }
+                    if *mx > sheet_l + 115.0 || probes_done >= 2 || Instant::now() >= qp_budget_end {
+                        break;
+                    }
+                    probes_done += 1;
+                    let per_dl = (Instant::now() + Duration::from_millis(85)).min(qp_budget_end);
+                    if let Some((new_mx, new_insts, opt_sol)) =
+                        crate::solver::qp_compact::compact_instances_3dof_qp(
+                            compiled,
+                            prep,
+                            insts,
+                            n_target,
+                            allow_cont_qp,
+                            4,
+                            per_dl,
+                            shared.cancel.as_deref(),
+                        )
+                    {
+                        if let Some(win_sol) = opt_sol {
+                            instant_win = Some((new_insts, win_sol));
+                            break;
+                        }
+                        if new_mx + 2.0 < *mx
+                            && qp_tail_extra.as_ref().is_none_or(|(bx, _)| new_mx < *bx)
+                        {
+                            qp_tail_extra = Some((new_mx, new_insts));
+                        }
+                    }
+                }
+            }
             let mut tried_repair = false;
             for (mx, insts) in &cands {
+                if instant_win.is_some() {
+                    break;
+                }
                 if *mx <= sheet_l {
                     let sol = instances_to_solution(prep, insts);
                     let rep = verify_solution(&prep.problem, &sol);
@@ -1342,6 +1406,13 @@ pub fn run_stage2_portfolio(
                         }
                     }
                 }
+                if let Some(extra_seed) = qp_tail_extra {
+                    if kept.len() < 8 {
+                        kept.push(extra_seed);
+                    } else if let Some(last) = kept.last_mut() {
+                        *last = extra_seed;
+                    }
+                }
                 cached_seeds = kept.clone();
                 shared.lattice_seeds = kept;
             }
@@ -1357,6 +1428,24 @@ pub fn run_stage2_portfolio(
                 .lattice_seeds
                 .first()
                 .is_some_and(|(mx, _)| *mx <= sheet_l * 1.095);
+            let has_very_close_crystal = shared
+                .lattice_seeds
+                .first()
+                .is_some_and(|(mx, _)| *mx <= sheet_l * 1.048);
+            let lvl_group = profile.classify_group(n_target);
+            let rem_s2_ms = shared
+                .hard_deadline
+                .saturating_duration_since(shared.level_start)
+                .as_millis() as u64;
+            if !early_stop
+                && epoch == 0
+                && num_workers <= 5
+                && rem_s2_ms >= 56_000
+                && has_very_close_crystal
+                && lvl_group == crate::solver::profile::SetGroup::CrystalBand
+            {
+                shared.rotate_v132_epoch0 = true;
+            }
             let bandit = crate::solver::router::BanditLevelState::new(
                 profile,
                 n_target,
@@ -1386,7 +1475,9 @@ pub fn run_stage2_portfolio(
                     w_id,
                     num_workers,
                     n_target,
+                    epoch,
                     has_lattice || !shared.lattice_seeds.is_empty(),
+                    has_very_close_crystal,
                     prev_len,
                     sheet_l,
                 ) {
@@ -1473,7 +1564,7 @@ pub fn run_stage2_portfolio(
             best_n = n_target;
             epoch = 0;
             cached_seeds.clear();
-        } else if !early_stop && !is_cancelled() && Instant::now() + Duration::from_secs(4) < deadline {
+        } else if !early_stop && !is_cancelled() && Instant::now() + Duration::from_millis(1800) < deadline {
             epoch += 1;
         } else {
             break;

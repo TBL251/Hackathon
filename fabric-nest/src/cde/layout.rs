@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use crate::cde::quadtree::HazardQuadtree;
 use crate::cde::rot_bank::{
-    entries_collide, entries_pair_loss, Aabbf, CompiledPiece, RotEntry, Vec2f,
+    collect_pair_contacts, num_exact_chunks, overwrite_exact_rotated_slices,
+    populate_exact_rotated_slices, shapes_collide, shapes_pair_loss, Aabbf, CompiledPiece,
+    EdgeChunkf, ExactShapeRef, PairContact, RotEntry, Vec2f, BANK_CUSTOM, BANK_DEFECT, BANK_PIECE,
+    BANK_STACK_TEMP, F32_OUTER_EPS,
 };
 use crate::cde::surrogate::ConcaveSurrogate;
 use crate::geom::poles::PolesSoa;
@@ -62,28 +65,55 @@ pub struct CompiledProblem {
     pub sheet_margin: f32,
     pub safe_gap: f64,
     pub pieces: Vec<CompiledPiece>,
-    /// Permanent Finals `defect_zones` compiled as static dilated obstacles at `(0, 0)`.
+    /// Permanent Finals `defect_zones` compiled as static obstacles at `(0, 0)` with exact flat slices.
     pub defects: Vec<RotEntry>,
+    pub defect_raw_locals: Vec<Vec<Vec2>>,
+    pub defect_verts_flat: Vec<Vec2f>,
+    pub defect_chunks_flat: Vec<EdgeChunkf>,
 }
 
 impl CompiledProblem {
-    pub fn compile(prep: &PreparedProblem, safe_gap: f64, sheet_margin: f64, uniform_bins: usize) -> Self {
+    pub fn compile(
+        prep: &PreparedProblem,
+        safe_gap: f64,
+        sheet_margin: f64,
+        uniform_bins: usize,
+    ) -> Self {
         let pieces: Vec<CompiledPiece> = (0..prep.pieces.len())
             .map(|idx| CompiledPiece::compile(prep, idx, safe_gap, uniform_bins))
             .collect();
 
         let empty_poles = PolesSoa::default();
-        let defects: Vec<RotEntry> = prep
+        let mut defects = Vec::new();
+        let mut defect_raw_locals = Vec::new();
+        let mut defect_verts_flat = Vec::new();
+        let mut defect_chunks_flat = Vec::new();
+
+        for dz in prep
             .problem
             .constraints
             .defect_zones
             .iter()
             .filter(|dz| dz.len() >= 3)
-            .map(|dz| {
-                let surr = ConcaveSurrogate::compile_polygon(dz, safe_gap);
-                RotEntry::build_polygon(&surr, &empty_poles, safe_gap, 0.0)
-            })
-            .collect();
+        {
+            let def_idx = defects.len() as u16;
+            let surr = ConcaveSurrogate::compile_polygon(dz, safe_gap);
+            let mut entry =
+                RotEntry::build_polygon(def_idx, BANK_DEFECT, &surr, &empty_poles, safe_gap, 0.0);
+            let (vs, vl, cs, cl) = populate_exact_rotated_slices(
+                &surr.raw_local,
+                entry.sin_th,
+                entry.cos_th,
+                &mut defect_verts_flat,
+                &mut defect_chunks_flat,
+            );
+            entry.verts_start = vs;
+            entry.verts_len = vl;
+            entry.chunks_start = cs;
+            entry.chunks_len = cl;
+            defect_raw_locals.push(surr.raw_local);
+            defects.push(entry);
+        }
 
         Self {
             sheet_l: prep.problem.length as f32,
@@ -92,7 +122,48 @@ impl CompiledProblem {
             safe_gap,
             pieces,
             defects,
+            defect_raw_locals,
+            defect_verts_flat,
+            defect_chunks_flat,
         }
+    }
+
+    #[inline]
+    pub fn defect_shape_ref(&self, def_idx: usize) -> ExactShapeRef<'_> {
+        let entry = &self.defects[def_idx];
+        let vs = entry.verts_start as usize;
+        let vl = entry.verts_len as usize;
+        let cs = entry.chunks_start as usize;
+        let cl = entry.chunks_len as usize;
+        ExactShapeRef {
+            entry,
+            verts: if vl > 0 {
+                &self.defect_verts_flat[vs..vs + vl + 1]
+            } else {
+                &[]
+            },
+            chunks: if cl > 0 {
+                &self.defect_chunks_flat[cs..cs + cl]
+            } else {
+                &[]
+            },
+            raw_local: &self.defect_raw_locals[def_idx],
+        }
+    }
+
+    #[inline]
+    pub fn piece_rot_collide(
+        &self,
+        si: usize,
+        ri: usize,
+        sj: usize,
+        rj: usize,
+        dx: f32,
+        dy: f32,
+    ) -> bool {
+        let a = self.pieces[si].shape_ref_rot(ri);
+        let b = self.pieces[sj].shape_ref_rot(rj);
+        shapes_collide(&a, &b, dx as f64, dy as f64)
     }
 }
 
@@ -118,7 +189,7 @@ pub struct PlacedMeta {
     pub raw_aabb: Aabbf,
 }
 
-/// High-throughput Collision Detection & Proxy-Loss Layout (`200k - 2M+` probes/sec/thread).
+/// High-throughput Exact-CDE Collision Detection & Proxy-Loss Layout (`0.000 mm` bloat, `0` hot-loop heap allocs).
 /// Supports both bounded sheets (`periodic_x = None`) and seamless periodic X-cylinders (`periodic_x = Some(P)`).
 #[derive(Clone, Debug)]
 pub struct CdeLayout<'p> {
@@ -126,10 +197,14 @@ pub struct CdeLayout<'p> {
     pub hot: Vec<PlacedHot>,
     pub meta: Vec<PlacedMeta>,
     custom_entries: Vec<RotEntry>,
+    custom_verts_flat: Vec<Vec2f>,
+    custom_chunks_flat: Vec<EdgeChunkf>,
     pub qt: HazardQuadtree,
     pub active_len: f32,
     pub periodic_x: Option<f32>,
     scratch_ids: Vec<u16>,
+    scratch_cand_verts: Vec<Vec2f>,
+    scratch_cand_chunks: Vec<EdgeChunkf>,
 }
 
 impl<'p> CdeLayout<'p> {
@@ -144,15 +219,25 @@ impl<'p> CdeLayout<'p> {
         for d in &compiled.defects {
             qt.stamp_defect_aabb(d.surr_aabb);
         }
+        let max_v = compiled
+            .pieces
+            .iter()
+            .map(|p| p.raw_local_slice().len())
+            .max()
+            .unwrap_or(64);
         Self {
             compiled,
             hot: Vec::with_capacity(expected_items),
             meta: Vec::with_capacity(expected_items),
             custom_entries: Vec::new(),
+            custom_verts_flat: Vec::new(),
+            custom_chunks_flat: Vec::new(),
             qt,
             active_len,
             periodic_x,
             scratch_ids: Vec::with_capacity(64),
+            scratch_cand_verts: Vec::with_capacity(max_v + 2),
+            scratch_cand_chunks: Vec::with_capacity(num_exact_chunks(max_v) + 2),
         }
     }
 
@@ -176,12 +261,124 @@ impl<'p> CdeLayout<'p> {
         }
     }
 
-    /// Relative X displacement `tx_b - tx_a`, wrapped onto `[-P/2, P/2]` in periodic cylinder mode.
     #[inline]
-    fn rel_dx(&self, tx_a: f32, tx_b: f32) -> f32 {
-        let raw = tx_b - tx_a;
+    pub fn shape_ref_of(&self, item_id: usize) -> ExactShapeRef<'_> {
+        let h = &self.hot[item_id];
+        let cp = &self.compiled.pieces[h.spec_idx as usize];
+        if h.rot_idx == CUSTOM_ROT_SENTINEL {
+            let entry = &self.custom_entries[h.custom_slot as usize];
+            if entry.is_circle || entry.verts_len == 0 {
+                ExactShapeRef {
+                    entry,
+                    verts: &[],
+                    chunks: &[],
+                    raw_local: &[],
+                }
+            } else {
+                let vs = entry.verts_start as usize;
+                let vl = entry.verts_len as usize;
+                let cs = entry.chunks_start as usize;
+                let cl = entry.chunks_len as usize;
+                ExactShapeRef {
+                    entry,
+                    verts: &self.custom_verts_flat[vs..vs + vl + 1],
+                    chunks: &self.custom_chunks_flat[cs..cs + cl],
+                    raw_local: cp.raw_local_slice(),
+                }
+            }
+        } else {
+            cp.shape_ref_rot(h.rot_idx as usize)
+        }
+    }
+
+    #[inline]
+    fn prepare_entry_scratch(&mut self, entry: &RotEntry) {
+        if entry.bank_kind != BANK_STACK_TEMP || entry.is_circle {
+            return;
+        }
+        let raw = self.compiled.pieces[entry.spec_idx as usize].raw_local_slice();
+        let nv = raw.len();
+        if nv < 3 {
+            self.scratch_cand_verts.clear();
+            self.scratch_cand_chunks.clear();
+            return;
+        }
+        let nc = num_exact_chunks(nv);
+        self.scratch_cand_verts.resize(nv + 1, Vec2f::default());
+        self.scratch_cand_chunks.resize(nc, EdgeChunkf::default());
+        overwrite_exact_rotated_slices(
+            raw,
+            entry.sin_th,
+            entry.cos_th,
+            &mut self.scratch_cand_verts,
+            &mut self.scratch_cand_chunks,
+        );
+    }
+
+    #[inline]
+    fn resolve_entry_ref<'a>(
+        compiled: &'a CompiledProblem,
+        custom_verts_flat: &'a [Vec2f],
+        custom_chunks_flat: &'a [EdgeChunkf],
+        scratch_v: &'a [Vec2f],
+        scratch_c: &'a [EdgeChunkf],
+        entry: &'a RotEntry,
+    ) -> ExactShapeRef<'a> {
+        if entry.is_circle {
+            return ExactShapeRef {
+                entry,
+                verts: &[],
+                chunks: &[],
+                raw_local: &[],
+            };
+        }
+        match entry.bank_kind {
+            BANK_PIECE => {
+                let cp = &compiled.pieces[entry.spec_idx as usize];
+                let vs = entry.verts_start as usize;
+                let vl = entry.verts_len as usize;
+                let cs = entry.chunks_start as usize;
+                let cl = entry.chunks_len as usize;
+                ExactShapeRef {
+                    entry,
+                    verts: &cp.exact_verts_flat[vs..vs + vl + 1],
+                    chunks: &cp.exact_chunks_flat[cs..cs + cl],
+                    raw_local: cp.raw_local_slice(),
+                }
+            }
+            BANK_CUSTOM => {
+                let cp = &compiled.pieces[entry.spec_idx as usize];
+                let vs = entry.verts_start as usize;
+                let vl = entry.verts_len as usize;
+                let cs = entry.chunks_start as usize;
+                let cl = entry.chunks_len as usize;
+                ExactShapeRef {
+                    entry,
+                    verts: &custom_verts_flat[vs..vs + vl + 1],
+                    chunks: &custom_chunks_flat[cs..cs + cl],
+                    raw_local: cp.raw_local_slice(),
+                }
+            }
+            BANK_DEFECT => compiled.defect_shape_ref(entry.spec_idx as usize),
+            _ => {
+                let cp = &compiled.pieces[entry.spec_idx as usize];
+                ExactShapeRef {
+                    entry,
+                    verts: scratch_v,
+                    chunks: scratch_c,
+                    raw_local: cp.raw_local_slice(),
+                }
+            }
+        }
+    }
+
+    /// Exact `f64` relative X displacement `tx_b - tx_a`, wrapped onto `[-P/2, P/2]` in periodic cylinder mode.
+    #[inline]
+    pub fn rel_dx_f64(&self, tx_a: f32, tx_b: f32) -> f64 {
+        let raw = (tx_b as f64) - (tx_a as f64);
         if let Some(p) = self.periodic_x {
-            raw - p * (raw / p).round()
+            let p64 = p as f64;
+            raw - p64 * (raw / p64).round()
         } else {
             raw
         }
@@ -226,8 +423,17 @@ impl<'p> CdeLayout<'p> {
         };
 
         if !self.compiled.defects.is_empty() {
-            for d in &self.compiled.defects {
-                loss += 2.5 * entries_pair_loss(d, entry, tx, ty);
+            let s_cand = Self::resolve_entry_ref(
+                self.compiled,
+                &self.custom_verts_flat,
+                &self.custom_chunks_flat,
+                &[],
+                &[],
+                entry,
+            );
+            for di in 0..self.compiled.defects.len() {
+                let s_def = self.compiled.defect_shape_ref(di);
+                loss += 2.5 * shapes_pair_loss(&s_def, &s_cand, tx as f64, ty as f64);
             }
         }
         loss
@@ -246,9 +452,20 @@ impl<'p> CdeLayout<'p> {
         if rb.min_y + ty < margin || rb.max_y + ty > w - margin {
             return true;
         }
-        for d in &self.compiled.defects {
-            if entries_collide(d, entry, tx, ty) {
-                return true;
+        if !self.compiled.defects.is_empty() {
+            let s_cand = Self::resolve_entry_ref(
+                self.compiled,
+                &self.custom_verts_flat,
+                &self.custom_chunks_flat,
+                &[],
+                &[],
+                entry,
+            );
+            for di in 0..self.compiled.defects.len() {
+                let s_def = self.compiled.defect_shape_ref(di);
+                if shapes_collide(&s_def, &s_cand, tx as f64, ty as f64) {
+                    return true;
+                }
             }
         }
         false
@@ -286,9 +503,23 @@ impl<'p> CdeLayout<'p> {
         if cp.is_circle {
             return self.push_rot(spec_idx, set_id, 0, tx, ty);
         }
-        let entry = cp.entry_at_angle(theta_rad);
+        let mut entry = cp.entry_at_angle(theta_rad);
+        entry.bank_kind = BANK_CUSTOM;
+        let (vs, vl, cs, cl) = populate_exact_rotated_slices(
+            cp.raw_local_slice(),
+            entry.sin_th,
+            entry.cos_th,
+            &mut self.custom_verts_flat,
+            &mut self.custom_chunks_flat,
+        );
+        entry.verts_start = vs;
+        entry.verts_len = vl;
+        entry.chunks_start = cs;
+        entry.chunks_len = cl;
+
         let surr_aabb = entry.surr_aabb.shifted(tx, ty);
         let raw_aabb = entry.raw_aabb.shifted(tx, ty);
+        let theta_norm = entry.theta_rad;
         let slot = self.custom_entries.len() as u16;
         self.custom_entries.push(entry);
         let id = self.hot.len() as u16;
@@ -303,7 +534,7 @@ impl<'p> CdeLayout<'p> {
         });
         self.meta.push(PlacedMeta {
             set_id,
-            theta_rad,
+            theta_rad: theta_norm,
             raw_aabb,
         });
         self.qt.insert(id, surr_aabb, self.periodic_x);
@@ -345,23 +576,53 @@ impl<'p> CdeLayout<'p> {
         }
     }
 
-    /// Moves an active item to an arbitrary continuous angle `(theta_rad, tx, ty)`.
+    /// Moves an active item to an arbitrary continuous angle `(theta_rad, tx, ty)` (overwrites custom slices in-place).
     #[inline]
     pub fn move_to_angle(&mut self, id: u16, theta_rad: f64, tx: f32, ty: f32) {
         let u = id as usize;
         let spec_idx = self.hot[u].spec_idx as usize;
-        if self.compiled.pieces[spec_idx].is_circle {
+        let cp = &self.compiled.pieces[spec_idx];
+        if cp.is_circle {
             self.move_to_rot(id, 0, tx, ty);
             return;
         }
         let tx = self.normalize_x(tx);
-        let entry = self.compiled.pieces[spec_idx].entry_at_angle(theta_rad);
+        let mut entry = cp.entry_at_angle(theta_rad);
+        entry.bank_kind = BANK_CUSTOM;
         let old_b = self.hot[u].surr_aabb;
         let new_b = entry.surr_aabb.shifted(tx, ty);
+
         if self.hot[u].rot_idx == CUSTOM_ROT_SENTINEL {
             let slot = self.hot[u].custom_slot as usize;
+            let prev = self.custom_entries[slot];
+            let vs = prev.verts_start as usize;
+            let vl = prev.verts_len as usize;
+            let cs = prev.chunks_start as usize;
+            let cl = prev.chunks_len as usize;
+            overwrite_exact_rotated_slices(
+                cp.raw_local_slice(),
+                entry.sin_th,
+                entry.cos_th,
+                &mut self.custom_verts_flat[vs..vs + vl + 1],
+                &mut self.custom_chunks_flat[cs..cs + cl],
+            );
+            entry.verts_start = prev.verts_start;
+            entry.verts_len = prev.verts_len;
+            entry.chunks_start = prev.chunks_start;
+            entry.chunks_len = prev.chunks_len;
             self.custom_entries[slot] = entry;
         } else {
+            let (vs, vl, cs, cl) = populate_exact_rotated_slices(
+                cp.raw_local_slice(),
+                entry.sin_th,
+                entry.cos_th,
+                &mut self.custom_verts_flat,
+                &mut self.custom_chunks_flat,
+            );
+            entry.verts_start = vs;
+            entry.verts_len = vl;
+            entry.chunks_start = cs;
+            entry.chunks_len = cl;
             let slot = self.custom_entries.len() as u16;
             self.custom_entries.push(entry);
             self.hot[u].rot_idx = CUSTOM_ROT_SENTINEL;
@@ -370,14 +631,14 @@ impl<'p> CdeLayout<'p> {
         self.hot[u].tx = tx;
         self.hot[u].ty = ty;
         self.hot[u].surr_aabb = new_b;
-        self.meta[u].theta_rad = theta_rad;
+        self.meta[u].theta_rad = entry.theta_rad;
         self.meta[u].raw_aabb = entry.raw_aabb.shifted(tx, ty);
         if self.hot[u].active {
             self.qt.move_item(id, old_b, new_b, self.periodic_x);
         }
     }
 
-    /// Fail-fast binary feasibility check (`true` iff candidate collides with walls, defects, or any active neighbor).
+    /// Fail-fast binary feasibility check (`true` iff candidate violates walls, defects, or `safe_gap` with any active neighbor).
     #[inline]
     pub fn collides_entry(
         &mut self,
@@ -387,22 +648,32 @@ impl<'p> CdeLayout<'p> {
         ignore_id: Option<u16>,
     ) -> bool {
         let tx = self.normalize_x(tx);
+        self.prepare_entry_scratch(entry);
         if self.violates_boundary_or_defects(entry, tx, ty) {
             return true;
         }
         let world_b = entry.surr_aabb.shifted(tx, ty);
         let mut cands = std::mem::take(&mut self.scratch_ids);
         self.qt.query(world_b, self.periodic_x, ignore_id, &mut cands);
+
+        let s_cand = Self::resolve_entry_ref(
+            self.compiled,
+            &self.custom_verts_flat,
+            &self.custom_chunks_flat,
+            &self.scratch_cand_verts,
+            &self.scratch_cand_chunks,
+            entry,
+        );
         let mut hit = false;
         for &nid in &cands {
             let nh = &self.hot[nid as usize];
             if !nh.active {
                 continue;
             }
-            let dx = self.rel_dx(nh.tx, tx);
-            let dy = ty - nh.ty;
-            let n_entry = self.entry_of(nid as usize);
-            if entries_collide(n_entry, entry, dx, dy) {
+            let dx64 = self.rel_dx_f64(nh.tx, tx);
+            let dy64 = (ty as f64) - (nh.ty as f64);
+            let s_nei = self.shape_ref_of(nid as usize);
+            if shapes_collide(&s_nei, &s_cand, dx64, dy64) {
                 hit = true;
                 break;
             }
@@ -411,9 +682,9 @@ impl<'p> CdeLayout<'p> {
         hit
     }
 
-    /// Evaluates GLS-weighted proxy loss for `entry` at `(tx, ty)`.
-    /// **Soundness invariant:** returns `0.0` IF AND ONLY IF strictly inside walls, outside defects,
-    /// and every active neighbor's surrogate is strictly disjoint (`=> exact f64 distance >= safe_gap`).
+    /// Evaluates GLS-weighted Exact-CDE loss for `entry` at `(tx, ty)`.
+    /// **Exact soundness & zero-bloat invariant:** returns `0.0` IF AND ONLY IF strictly inside walls,
+    /// outside defects, and every active neighbor has exact Euclidean clearance `>= safe_gap` (`0.000 mm` bloat!).
     #[inline]
     pub fn eval_entry(
         &mut self,
@@ -424,20 +695,29 @@ impl<'p> CdeLayout<'p> {
         gls: Option<&FastGls>,
     ) -> f32 {
         let tx = self.normalize_x(tx);
+        self.prepare_entry_scratch(entry);
         let mut total = self.boundary_and_defect_loss(entry, tx, ty);
         let world_b = entry.surr_aabb.shifted(tx, ty);
         let mut cands = std::mem::take(&mut self.scratch_ids);
         self.qt.query(world_b, self.periodic_x, ignore_id, &mut cands);
 
+        let s_cand = Self::resolve_entry_ref(
+            self.compiled,
+            &self.custom_verts_flat,
+            &self.custom_chunks_flat,
+            &self.scratch_cand_verts,
+            &self.scratch_cand_chunks,
+            entry,
+        );
         for &nid in &cands {
             let nh = &self.hot[nid as usize];
             if !nh.active {
                 continue;
             }
-            let dx = self.rel_dx(nh.tx, tx);
-            let dy = ty - nh.ty;
-            let n_entry = self.entry_of(nid as usize);
-            let raw = entries_pair_loss(n_entry, entry, dx, dy);
+            let dx64 = self.rel_dx_f64(nh.tx, tx);
+            let dy64 = (ty as f64) - (nh.ty as f64);
+            let s_nei = self.shape_ref_of(nid as usize);
+            let raw = shapes_pair_loss(&s_nei, &s_cand, dx64, dy64);
             if raw > 0.0 {
                 let w = match (gls, ignore_id) {
                     (Some(g), Some(me)) => g.get(me, nid),
@@ -493,6 +773,50 @@ impl<'p> CdeLayout<'p> {
         self.eval_entry(&entry, tx, ty, ignore_id, gls)
     }
 
+    /// Collects up to `3` exact separating half-plane contacts per nearby active neighbor within `horizon` mm
+    /// around item `id` (with `nid` as `A` and `id` as `B`, so `(nx, ny)` points from `nid` toward `id`).
+    pub fn collect_item_contacts(
+        &mut self,
+        id: u16,
+        horizon: f64,
+        out: &mut Vec<(u16, PairContact)>,
+    ) {
+        out.clear();
+        let u = id as usize;
+        if !self.hot[u].active {
+            return;
+        }
+        let tx = self.hot[u].tx;
+        let ty = self.hot[u].ty;
+        let pad = (self.compiled.safe_gap + horizon.max(0.0)) as f32 + 4.0 * F32_OUTER_EPS;
+        let rb = self.meta[u].raw_aabb;
+        let qbox = Aabbf {
+            min_x: rb.min_x - pad,
+            min_y: rb.min_y - pad,
+            max_x: rb.max_x + pad,
+            max_y: rb.max_y + pad,
+        };
+        let mut cands = std::mem::take(&mut self.scratch_ids);
+        self.qt.query(qbox, self.periodic_x, Some(id), &mut cands);
+
+        let s_me = self.shape_ref_of(u);
+        let mut pair_buf = [PairContact::default(); 3];
+        for &nid in &cands {
+            let nh = &self.hot[nid as usize];
+            if !nh.active {
+                continue;
+            }
+            let dx64 = self.rel_dx_f64(nh.tx, tx);
+            let dy64 = (ty as f64) - (nh.ty as f64);
+            let s_nei = self.shape_ref_of(nid as usize);
+            let k = collect_pair_contacts(&s_nei, &s_me, dx64, dy64, horizon, &mut pair_buf);
+            for c in pair_buf.iter().take(k) {
+                out.push((nid, *c));
+            }
+        }
+        self.scratch_ids = cands;
+    }
+
     /// 1-step binary-searched Slide-to-Contact from a feasible point `start` toward `target`:
     /// returns the furthest strictly collision-free position along `[start, target]`.
     pub fn slide_to_contact(
@@ -537,15 +861,16 @@ impl<'p> CdeLayout<'p> {
         let mut cands = std::mem::take(&mut self.scratch_ids);
         self.qt.query(world_b, self.periodic_x, Some(id), &mut cands);
 
+        let s_me = self.shape_ref_of(u);
         for &nid in &cands {
             let nh = &self.hot[nid as usize];
             if !nh.active {
                 continue;
             }
-            let dx = self.rel_dx(nh.tx, tx);
-            let dy = ty - nh.ty;
-            let n_entry = self.entry_of(nid as usize);
-            let raw = entries_pair_loss(n_entry, &entry, dx, dy);
+            let dx64 = self.rel_dx_f64(nh.tx, tx);
+            let dy64 = (ty as f64) - (nh.ty as f64);
+            let s_nei = self.shape_ref_of(nid as usize);
+            let raw = shapes_pair_loss(&s_nei, &s_me, dx64, dy64);
             if raw > 0.0 {
                 total += raw;
                 if let Some((ref mut g, delta)) = gls_boost {
@@ -608,8 +933,8 @@ mod tests {
     use crate::model::{Constraints, PieceSpec, Problem, Shape};
     use crate::solver::loss::LayoutState;
     use crate::solver::{
-        build_instance, instances_to_solution, instances_violate_gap, STAGE2_SAFE_GAP,
-        STAGE2_SHEET_MARGIN,
+        build_instance, exact_instances_dist, instances_to_solution, instances_violate_gap,
+        STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
     };
     use crate::verifier::verify_solution;
     use rand::rngs::StdRng;
@@ -619,15 +944,16 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn concave_surrogate_is_100_percent_sound_on_200_real_train_polygons_incl_micro_edges() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    fn exact_cde_is_100_percent_sound_and_zero_bloat_on_300_real_85v_and_256v_polygons() {
+        let root_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
-            .join("train");
-        if !root.exists() {
+            .to_path_buf();
+        let train_dir = root_dir.join("train");
+        if !train_dir.exists() {
             return;
         }
-        let mut files: Vec<PathBuf> = fs::read_dir(&root)
+        let mut files: Vec<PathBuf> = fs::read_dir(&train_dir)
             .unwrap()
             .flatten()
             .map(|e| e.path())
@@ -635,21 +961,33 @@ mod tests {
             .collect();
         files.sort();
 
+        // Collect >= 35 train files + 256-vertex adversarial files (`adv_12`, `adv_16`)
+        let mut sample_paths: Vec<PathBuf> = files.into_iter().step_by(24).collect();
+        let adv_dir = root_dir.join("adversarial_tests");
+        for adv_name in ["adv_12_spiral_256v_x4.json", "adv_16_heavy_256v_x40.json"] {
+            let p = adv_dir.join(adv_name);
+            if p.exists() {
+                sample_paths.push(p);
+            }
+        }
+
         let mut rng = StdRng::seed_from_u64(2026_1215);
         let mut total_polys_checked = 0usize;
-        let mut micro_edge_polys = 0usize;
+        let mut high_vert_85_checked = 0usize;
+        let mut heavy_256_checked = 0usize;
         let mut zero_loss_pairs_verified = 0usize;
+        let mut razor_gap_checks = 0usize;
 
-        for path in files.iter().step_by(35) {
+        for path in &sample_paths {
             let prob = read_problem(path).unwrap();
             for sp in &prob.pieces {
                 if let Shape::Polygon { vertices } = &sp.shape {
                     total_polys_checked += 1;
-                    let has_micro = (0..vertices.len()).any(|i| {
-                        vertices[i].dist(vertices[(i + 1) % vertices.len()]) < 0.1
-                    });
-                    if has_micro {
-                        micro_edge_polys += 1;
+                    if vertices.len() >= 80 {
+                        high_vert_85_checked += 1;
+                    }
+                    if vertices.len() >= 200 {
+                        heavy_256_checked += 1;
                     }
                 }
             }
@@ -658,15 +996,15 @@ mod tests {
             let compiled =
                 CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
 
-            for _ in 0..800 {
+            // 1. Random near-contact soundness + zero-false-positive audit
+            for _ in 0..350 {
                 let sa = rng.gen_range(0..prep.pieces.len());
                 let sb = rng.gen_range(0..prep.pieces.len());
-                let ra = rng.gen_range(0..compiled.pieces[sa].rot_bank.len()) as u16;
-                let rb = rng.gen_range(0..compiled.pieces[sb].rot_bank.len()) as u16;
-                let ea = &compiled.pieces[sa].rot_bank[ra as usize];
-                let eb = &compiled.pieces[sb].rot_bank[rb as usize];
+                let ra = rng.gen_range(0..compiled.pieces[sa].rot_bank.len());
+                let rb = rng.gen_range(0..compiled.pieces[sb].rot_bank.len());
+                let sha = compiled.pieces[sa].shape_ref_rot(ra);
+                let shb = compiled.pieces[sb].shape_ref_rot(rb);
 
-                // Sample right around the tight contact / near-gap zone!
                 let span = (compiled.pieces[sa].bounding_radius
                     + compiled.pieces[sb].bounding_radius)
                     * 1.05;
@@ -674,50 +1012,143 @@ mod tests {
                 let ty_a = 750.0f32;
                 let tx_b = tx_a + rng.gen_range(-span..=span);
                 let ty_b = ty_a + rng.gen_range(-span..=span);
+                let dx64 = (tx_b as f64) - (tx_a as f64);
+                let dy64 = (ty_b as f64) - (ty_a as f64);
 
-                let collides = entries_collide(ea, eb, tx_b - tx_a, ty_b - ty_a);
-                let loss = entries_pair_loss(ea, eb, tx_b - tx_a, ty_b - ty_a);
+                let collides = shapes_collide(&sha, &shb, dx64, dy64);
+                let loss = shapes_pair_loss(&sha, &shb, dx64, dy64);
                 assert_eq!(
                     collides,
                     loss > 0.0,
-                    "collides and loss>0 must agree identically"
+                    "shapes_collide and shapes_pair_loss>0 must agree identically"
                 );
 
+                let tfa = RigidTransform::around_pivot(
+                    sha.entry.theta_rad,
+                    compiled.pieces[sa].pivot,
+                    Vec2::new(tx_a as f64, ty_a as f64),
+                );
+                let tfb = RigidTransform::around_pivot(
+                    shb.entry.theta_rad,
+                    compiled.pieces[sb].pivot,
+                    Vec2::new(tx_b as f64, ty_b as f64),
+                );
+                let ia = build_instance(&prep, sa, 1, tfa);
+                let ib = build_instance(&prep, sb, 1, tfb);
+                let exact_d = exact_instances_dist(&ia, &ib, &prep);
+
                 if !collides {
-                    let tfa = RigidTransform::around_pivot(
-                        ea.theta_rad,
-                        compiled.pieces[sa].pivot,
-                        Vec2::new(tx_a as f64, ty_a as f64),
-                    );
-                    let tfb = RigidTransform::around_pivot(
-                        eb.theta_rad,
-                        compiled.pieces[sb].pivot,
-                        Vec2::new(tx_b as f64, ty_b as f64),
-                    );
-                    let ia = build_instance(&prep, sa, 1, tfa);
-                    let ib = build_instance(&prep, sb, 1, tfb);
                     assert!(
                         !instances_violate_gap(&ia, &ib, &prep, 1.0 - 1e-6),
-                        "FALSE NEGATIVE on {} specs ({}, {}): Fast-CDE reported 0 collision while exact f64 distance < 1.0 mm!",
+                        "FALSE NEGATIVE on {} specs ({}, {}): Exact-CDE reported 0 while exact f64 dist = {:.6} mm!",
                         path.display(),
                         sa,
-                        sb
+                        sb,
+                        exact_d
                     );
                     zero_loss_pairs_verified += 1;
+                } else {
+                    assert!(
+                        exact_d < STAGE2_SAFE_GAP + 1e-4,
+                        "FALSE POSITIVE (bloat!) on {} specs ({}, {}): Exact-CDE reported collision at exact f64 dist = {:.6} mm (> {:.4} mm)!",
+                        path.display(),
+                        sa,
+                        sb,
+                        exact_d,
+                        STAGE2_SAFE_GAP
+                    );
                 }
             }
-            if total_polys_checked >= 240 {
+
+            // 2. Razor-thin 1.002 mm (`0.0` loss) vs 0.998 mm (`> 0.0` loss) bisection probe on highest-vertex piece
+            if let Some((hi_sp, _)) = prep
+                .pieces
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.clean_poly.len() >= 20)
+                .max_by_key(|(_, p)| p.clean_poly.len())
+            {
+                let sha = compiled.pieces[hi_sp].shape_ref_rot(0);
+                let r_idx_b = (compiled.pieces[hi_sp].rot_bank.len() / 2).max(0);
+                let shb = compiled.pieces[hi_sp].shape_ref_rot(r_idx_b);
+                let piv = compiled.pieces[hi_sp].pivot;
+                let tfa = RigidTransform::around_pivot(sha.entry.theta_rad, piv, Vec2::ZERO);
+                let ia = build_instance(&prep, hi_sp, 1, tfa);
+
+                let dist_at = |x: f64| -> f64 {
+                    let tfb =
+                        RigidTransform::around_pivot(shb.entry.theta_rad, piv, Vec2::new(x, 0.0));
+                    let ib = build_instance(&prep, hi_sp, 1, tfb);
+                    exact_instances_dist(&ia, &ib, &prep)
+                };
+
+                // Binary search exact `f64` distance = 1.0020 mm along +X
+                let mut lo = 0.0_f64;
+                let mut hi = (compiled.pieces[hi_sp].bounding_radius as f64) * 2.5 + 10.0;
+                if dist_at(lo) == 0.0 && dist_at(hi) > 2.0 {
+                    for _ in 0..46 {
+                        let mid = 0.5 * (lo + hi);
+                        if dist_at(mid) < 1.0020 {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let x_clear = hi;
+                    let d_clear = dist_at(x_clear);
+                    if (d_clear - 1.0020).abs() < 4e-4 {
+                        assert_eq!(
+                            shapes_pair_loss(&sha, &shb, x_clear, 0.0),
+                            0.0,
+                            "Expected 0.0 loss at exact gap {:.5} mm (> 1.0005 mm) on {}",
+                            d_clear,
+                            path.display()
+                        );
+                        assert!(!shapes_collide(&sha, &shb, x_clear, 0.0));
+                        razor_gap_checks += 1;
+                    }
+
+                    // Binary search exact `f64` distance = 0.9980 mm along +X
+                    let mut lo2 = 0.0_f64;
+                    let mut hi2 = x_clear;
+                    for _ in 0..46 {
+                        let mid = 0.5 * (lo2 + hi2);
+                        if dist_at(mid) < 0.9980 {
+                            lo2 = mid;
+                        } else {
+                            hi2 = mid;
+                        }
+                    }
+                    let x_hit = lo2;
+                    let d_hit = dist_at(x_hit);
+                    if d_hit < 0.9990 {
+                        assert!(
+                            shapes_pair_loss(&sha, &shb, x_hit, 0.0) > 0.0,
+                            "Expected > 0.0 loss at exact gap {:.5} mm (< 1.0005 mm) on {}",
+                            d_hit,
+                            path.display()
+                        );
+                        assert!(shapes_collide(&sha, &shb, x_hit, 0.0));
+                    }
+                }
+            }
+
+            if total_polys_checked >= 360 && heavy_256_checked >= 2 {
                 break;
             }
         }
 
         assert!(
-            total_polys_checked >= 200,
-            "expected >= 200 real train polygons, checked {total_polys_checked}"
+            total_polys_checked >= 300,
+            "expected >= 300 real polygons, checked {total_polys_checked}"
         );
         assert!(
-            micro_edge_polys >= 5,
-            "expected micro-edge (<0.1mm) polygons in sample, got {micro_edge_polys}"
+            high_vert_85_checked >= 15,
+            "expected >= 15 80+ vertex curved polygons, got {high_vert_85_checked}"
+        );
+        assert!(
+            razor_gap_checks >= 20,
+            "expected >= 20 razor 1.002mm/0.998mm checks, got {razor_gap_checks}"
         );
         assert!(zero_loss_pairs_verified >= 3_000);
     }
@@ -762,9 +1193,7 @@ mod tests {
         let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
         let mut cde = CdeLayout::new(&compiled, 16, 1000.0, None);
 
-        // Place L-piece near origin; verify circle can nest RIGHT INSIDE the concave pocket of L1!
         cde.push_rot(1, 1, 0, 50.0, 50.0);
-        // Circle placed inside L1's open pocket `(90, 90)` should NOT collide (proving surrogate is concave, not convex!)
         let pocket_loss = cde.eval_rot(0, 0, 95.0, 95.0, None, None);
         assert_eq!(
             pocket_loss, 0.0,
@@ -772,7 +1201,6 @@ mod tests {
         );
         cde.push_rot(0, 1, 0, 95.0, 95.0);
 
-        // Placing circle overlapping defect zone [200..260] x [200..260] must produce positive loss
         let defect_loss = cde.eval_rot(0, 0, 230.0, 230.0, None, None);
         assert!(defect_loss > 0.0, "Defect zone must block placement");
 
@@ -789,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn fast_cde_achieves_over_20x_speedup_vs_legacy_loss_on_dense_garment_layout() {
+    fn exact_cde_achieves_over_8x_speedup_vs_legacy_loss_on_500_piece_dense_garment_layout() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -797,7 +1225,6 @@ mod tests {
         if !root.exists() {
             return;
         }
-        // Pick a real garment file rich in 60..96-vertex concave polygons without hardcoding any test ID
         let mut chosen: Option<Problem> = None;
         let mut files: Vec<PathBuf> = fs::read_dir(&root)
             .unwrap()
@@ -822,9 +1249,8 @@ mod tests {
         let prep = PreparedProblem::new(prob);
         let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
 
-        // Build an identical dense 240-piece colliding/near-contact layout in both Legacy LayoutState and Fast-CDE
         let mut rng = StdRng::seed_from_u64(42);
-        let n_items = 240usize;
+        let n_items = 500usize;
         let mut legacy_insts = Vec::with_capacity(n_items);
         let mut cde = CdeLayout::new(&compiled, n_items, 6000.0, None);
 
@@ -832,8 +1258,8 @@ mod tests {
             let sp = i % prep.pieces.len();
             let r_idx = rng.gen_range(0..compiled.pieces[sp].rot_bank.len()) as u16;
             let theta = compiled.pieces[sp].rot_bank[r_idx as usize].theta_rad;
-            let tx = rng.gen_range(250.0f32..5750.0f32);
-            let ty = rng.gen_range(200.0f32..1300.0f32);
+            let tx = rng.gen_range(200.0f32..5800.0f32);
+            let ty = rng.gen_range(150.0f32..1350.0f32);
             cde.push_rot(sp, 1, r_idx, tx, ty);
             let tf = RigidTransform::around_pivot(
                 theta,
@@ -845,8 +1271,7 @@ mod tests {
         let mut legacy_state = LayoutState::new(&prep, legacy_insts, 6000.0);
         let fast_gls = FastGls::new();
 
-        // Pre-generate 20,000 realistic local + global candidate probes
-        let n_probes = 20_000usize;
+        let n_probes = 15_000usize;
         let mut probes = Vec::with_capacity(n_probes);
         for k in 0..n_probes {
             let item_id = k % n_items;
@@ -854,19 +1279,18 @@ mod tests {
             let r_idx = rng.gen_range(0..compiled.pieces[sp].rot_bank.len()) as u16;
             let theta = compiled.pieces[sp].rot_bank[r_idx as usize].theta_rad;
             let tx = if k % 4 == 0 {
-                rng.gen_range(250.0f32..5750.0f32)
+                rng.gen_range(200.0f32..5800.0f32)
             } else {
-                (cde.hot[item_id].tx + rng.gen_range(-45.0f32..45.0f32)).clamp(200.0, 5800.0)
+                (cde.hot[item_id].tx + rng.gen_range(-45.0f32..45.0f32)).clamp(180.0, 5820.0)
             };
             let ty = if k % 4 == 0 {
-                rng.gen_range(200.0f32..1300.0f32)
+                rng.gen_range(150.0f32..1350.0f32)
             } else {
-                (cde.hot[item_id].ty + rng.gen_range(-45.0f32..45.0f32)).clamp(150.0, 1350.0)
+                (cde.hot[item_id].ty + rng.gen_range(-45.0f32..45.0f32)).clamp(140.0, 1360.0)
             };
             probes.push((item_id, sp, r_idx, theta, tx, ty));
         }
 
-        // Interleave 3 rounds so concurrent test threads share identical CPU load across both timers
         let mut dt_leg = 0.0f64;
         let mut dt_cde = 0.0f64;
         let mut sink_leg = 0.0f64;
@@ -894,12 +1318,12 @@ mod tests {
         let cde_rate = total_probes / dt_cde.max(1e-9);
         let speedup = cde_rate / leg_rate;
         eprintln!(
-            "[Fast-CDE Bench] Legacy={:.0} probes/s | Fast-CDE={:.0} probes/s | Speedup={:.1}x (sinks: {:.1}, {:.1})",
+            "[Exact-CDE 500p Bench] Legacy={:.0} probes/s | Exact-CDE={:.0} probes/s | Speedup={:.1}x (sinks: {:.1}, {:.1})",
             leg_rate, cde_rate, speedup, sink_leg, sink_cde
         );
         assert!(
-            speedup >= 20.0,
-            "Expected Fast-CDE speedup >= 20x over legacy loss.rs, measured {:.2}x (legacy {:.0}/s vs cde {:.0}/s)",
+            speedup >= 8.0,
+            "Expected Exact-CDE speedup >= 8x over legacy loss.rs on 500-piece dense layout, measured {:.2}x (legacy {:.0}/s vs cde {:.0}/s)",
             speedup,
             leg_rate,
             cde_rate

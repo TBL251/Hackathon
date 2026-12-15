@@ -8,11 +8,13 @@ pub mod compaction;
 pub mod constructive;
 pub mod cylinder;
 pub mod excavate;
+pub mod hetero_beam;
 pub mod lattice;
 pub mod loss;
 pub mod nfp_blf;
 pub mod pair;
 pub mod profile;
+pub mod qp_compact;
 pub mod router;
 pub mod sparrow;
 pub mod sparrow_ng;
@@ -1298,7 +1300,29 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         let n_cand = cand.len() / prep.pieces_per_set;
         let cand_max_x = layout_used_max_x(&cand);
         if n_cand > *best_n || (n_cand == *best_n && cand_max_x + 1e-3 < *best_used_max_x) {
+            let is_huge_cand = cand.len() > lattice::LATTICE_SEQ_PIECES;
             let sol = instances_to_solution(&prep, &cand);
+            if is_huge_cand {
+                // Free ~1.2 GB of `Vec<PlacedInstance>` BEFORE `verify_solution` builds verification rings.
+                // All downstream Stage 1/2 phases skip `huge(best_n)`, so `best_insts` is never read again.
+                drop(cand);
+                best_insts.clear();
+                best_insts.shrink_to_fit();
+                let rep = verify_solution(problem, &sol);
+                if rep.valid
+                    && (rep.n > *best_n
+                        || (rep.n == *best_n && cand_max_x + 1e-3 < *best_used_max_x))
+                {
+                    *best_n = rep.n;
+                    *best_used_max_x = cand_max_x;
+                    if rep.n > best_published_n {
+                        best_published_n = rep.n;
+                        publish_best(rep.n, &sol);
+                    }
+                    *best_sol = sol;
+                }
+                return;
+            }
             let rep = verify_solution(problem, &sol);
             if !rep.valid && std::env::var_os("FABRIC_NEST_TRACE").is_some() {
                 eprintln!(
@@ -1507,16 +1531,32 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         );
     }
     if best_n < prep.n_max_strict && !cfg.is_cancelled() {
-        if let Some(hex_cand) =
-            router::try_pure_uniform_circle_hex_fastpath(&prep, cfg.cancel.as_deref())
+        if let Some((hex_n, hex_max_x, hex_sol, hex_insts)) =
+            router::try_pure_uniform_circle_hex_fastpath_solution(&prep, cfg.cancel.as_deref())
         {
-            consider_stage1_cand(
-                hex_cand,
-                &mut best_n,
-                &mut best_used_max_x,
-                &mut best_sol,
-                &mut best_insts,
-            );
+            if !hex_insts.is_empty() {
+                consider_stage1_cand(
+                    hex_insts,
+                    &mut best_n,
+                    &mut best_used_max_x,
+                    &mut best_sol,
+                    &mut best_insts,
+                );
+            } else if hex_n > best_n || (hex_n == best_n && hex_max_x + 1e-3 < best_used_max_x) {
+                best_insts.clear();
+                best_insts.shrink_to_fit();
+                let rep = verify_solution(problem, &hex_sol);
+                if rep.valid
+                    && (rep.n > best_n || (rep.n == best_n && hex_max_x + 1e-3 < best_used_max_x))
+                {
+                    if rep.n > best_n {
+                        publish_best(rep.n, &hex_sol);
+                    }
+                    best_n = rep.n;
+                    best_used_max_x = hex_max_x;
+                    best_sol = hex_sol;
+                }
+            }
         }
     }
     if best_n < prep.n_max_strict && !cfg.is_cancelled() {
@@ -1566,12 +1606,16 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // V11: classic (V9) cells keep the exact V9 budget; V10 extended cells get their own extra slice
     let ext_extra = Duration::from_secs_f64((cell_cap.as_secs_f64() * 0.12).clamp(0.05, 1.10));
     let classic_cell_dl = (now_s1c + cell_cap).min(deadline);
-    let lattice_cells = lattice::compute_lattice_cell_sets(
-        &prep,
-        classic_cell_dl,
-        (classic_cell_dl + ext_extra).min(deadline),
-        true,
-    );
+    let lattice_cells = if best_n * prep.pieces_per_set >= lattice::LATTICE_MAX_PIECES {
+        lattice::LatticeCellSets::default()
+    } else {
+        lattice::compute_lattice_cell_sets(
+            &prep,
+            classic_cell_dl,
+            (classic_cell_dl + ext_extra).min(deadline),
+            true,
+        )
+    };
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!(
             "[trace] stage1c cells classic={} extended={} at {:.2}s",
@@ -1580,7 +1624,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             start.elapsed().as_secs_f64()
         );
     }
-    if !cfg.is_cancelled() {
+    if !cfg.is_cancelled() && best_n * prep.pieces_per_set < lattice::LATTICE_MAX_PIECES {
         let now_lat_pack = Instant::now();
         let pack_max = if safe_secs >= 25.0 {
             if prep.regime == ProblemRegime::HighPieceCrystal {

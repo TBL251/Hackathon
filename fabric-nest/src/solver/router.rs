@@ -8,7 +8,7 @@ use crate::model::{RotationPolicy, Shape, Solution};
 use crate::solver::cylinder::solve_periodic_cylinder_for_n;
 use crate::solver::excavate::excavate_seams_and_tail_for_n;
 use crate::solver::nfp_blf::{pack_multi_order_best, place_single_ifp_blf};
-use crate::solver::profile::SetProfile;
+use crate::solver::profile::{SetGroup, SetProfile};
 use crate::solver::sparrow_ng::{
     compact_3dof_linearized, export_verified_solution, solve_level_sparrow_ng,
 };
@@ -289,8 +289,7 @@ pub fn try_fast_cde_blf_probe(
     if cancelled(cancel) || Instant::now() >= deadline {
         return None;
     }
-    let should_probe =
-        !compiled.defects.is_empty() || profile.rect_area_share >= 0.62 || profile.n_est <= 10;
+    let should_probe = !compiled.defects.is_empty() || profile.rect_area_share >= 0.72;
     if !should_probe {
         return None;
     }
@@ -349,6 +348,14 @@ impl BanditArm {
     }
 }
 
+/// Two-way progress & compressed-layout bridge between V13 `Fast-CDE` workers and Stage 2 `LevelShared`.
+#[derive(Clone, Copy, Default)]
+pub struct BanditSharedBridge<'a> {
+    pub fetch_shortest_prev: Option<&'a (dyn Fn() -> Option<Vec<PlacedInstance>> + Sync)>,
+    pub publish_shortest_prev: Option<&'a (dyn Fn(Vec<PlacedInstance>) + Sync)>,
+    pub report_shrink_progress: Option<&'a (dyn Fn(f64) + Sync)>,
+}
+
 /// Lock-free shared Bandit scoreboard across worker threads for a single `n_target` level.
 pub struct BanditLevelState {
     pulls: [AtomicU32; 3],
@@ -358,18 +365,32 @@ pub struct BanditLevelState {
 
 impl BanditLevelState {
     pub fn new(profile: &SetProfile, n_target: usize, has_close_crystal: bool, has_defects: bool) -> Self {
-        // Prior initialization from `SetProfile` (soft prior, overridden by measured progress!)
-        let (p_sparrow, p_cyl, p_exc) = if has_defects || n_target <= 3 {
-            (9500u64, 1000, 7500)
-        } else if n_target <= 11 && profile.top2_share < 0.46 {
-            // Heterogeneous LOW-N (`149` weakest train sets!): Free-Form Macro/Filler & Cylinder lead!
-            (9300, 9100, if has_close_crystal { 8500 } else { 7200 })
-        } else if n_target <= 22 {
-            // Medium-N: Periodic Cylinder + SeamExcavate + Sparrow-NG balanced race
-            (8400, 9000, if has_close_crystal { 9200 } else { 8200 })
-        } else {
-            // High-N (`n >= 23`): Seam & Tail Excavation leads!
-            (7600, 7000, 9500)
+        let group = profile.classify_group(n_target);
+        let (p_sparrow, p_cyl, p_exc) = match group {
+            SetGroup::FinalsOrSpecial => (9600u64, 1000, if has_close_crystal { 8200 } else { 7000 }),
+            SetGroup::GiantMacroLowN => (
+                9500,
+                if !has_defects && n_target >= 4 { 8600 } else { 1000 },
+                if has_close_crystal { 8900 } else { 7400 },
+            ),
+            SetGroup::CrystalBand | SetGroup::UltraDense650 => {
+                // Pure crystal band & 650+ ultra-dense: Seam & Tail Excavation + Warm Sparrow-NG lead; Cylinder disabled!
+                (8600, 0, 9700)
+            }
+            SetGroup::DeepConcave => (
+                8900,
+                if (6..=18).contains(&n_target) { 9400 } else { 1000 },
+                if has_close_crystal { 9300 } else { 8300 },
+            ),
+            SetGroup::BalancedHetero => (
+                8800,
+                if (6..=16).contains(&n_target) && !has_close_crystal {
+                    8500
+                } else {
+                    1000
+                },
+                if has_close_crystal { 9500 } else { 8600 },
+            ),
         };
 
         Self {
@@ -384,20 +405,53 @@ impl BanditLevelState {
 
     pub fn select_arm(
         &self,
+        profile: &SetProfile,
         worker_id: usize,
         round: u32,
         n_target: usize,
         has_prev_or_seed: bool,
         has_defects: bool,
     ) -> BanditArm {
-        let allow_cyl = !has_defects && (4..=26).contains(&n_target);
+        let group = profile.classify_group(n_target);
+        let total_pcs = n_target * profile.pieces_per_set;
+        let allow_cyl = !has_defects
+            && (4..=18).contains(&n_target)
+            && total_pcs <= 420
+            && !matches!(
+                group,
+                SetGroup::FinalsOrSpecial | SetGroup::CrystalBand | SetGroup::UltraDense650
+            );
         let allow_exc = has_prev_or_seed && n_target >= 2;
 
-        // First round ensures orthogonal diversity across concurrent worker threads!
+        // First round dispatches directly to each group's highest-yield specialized engine!
         if round == 0 {
-            return match worker_id % 3 {
-                0 if allow_exc => BanditArm::SeamTailExcavate,
-                1 if allow_cyl => BanditArm::PeriodicCylinder,
+            return match group {
+                SetGroup::CrystalBand | SetGroup::UltraDense650 if allow_exc => {
+                    BanditArm::SeamTailExcavate
+                }
+                SetGroup::GiantMacroLowN => {
+                    if worker_id <= 1 || !allow_exc {
+                        BanditArm::SparrowNgFreeForm
+                    } else {
+                        BanditArm::SeamTailExcavate
+                    }
+                }
+                SetGroup::DeepConcave => {
+                    if allow_cyl && worker_id.is_multiple_of(2) {
+                        BanditArm::PeriodicCylinder
+                    } else if allow_exc {
+                        BanditArm::SeamTailExcavate
+                    } else {
+                        BanditArm::SparrowNgFreeForm
+                    }
+                }
+                SetGroup::BalancedHetero => {
+                    if allow_exc && worker_id <= 2 {
+                        BanditArm::SeamTailExcavate
+                    } else {
+                        BanditArm::SparrowNgFreeForm
+                    }
+                }
                 _ => BanditArm::SparrowNgFreeForm,
             };
         }
@@ -448,17 +502,19 @@ impl BanditLevelState {
     }
 }
 
-/// Runs time-sliced Bandit epochs of V13's `Fast-CDE` engines (`Sparrow-NG`, `Periodic k-Set Cylinder`,
-/// `Seam & Tail Excavation`) on one worker thread until `stop_flag` triggers or `deadline` expires.
+/// Runs deep epoch-synchronized V13 `Fast-CDE` engines (`Sparrow-NG` with warm-start, `Periodic k-Set Cylinder`,
+/// `2-Seam & Tail Excavation`) on one worker thread until `stop_flag` (`epoch_stop` / `found_valid`) triggers or `deadline` expires.
 #[allow(clippy::too_many_arguments)]
 pub fn run_v13_bandit_worker(
     compiled: &CompiledProblem,
     profile: &SetProfile,
     prep: &PreparedProblem,
     bandit: &BanditLevelState,
+    bridge: BanditSharedBridge<'_>,
     prev_layout: &[PlacedInstance],
     lattice_seeds: &[(f64, Vec<PlacedInstance>)],
     n_target: usize,
+    epoch: u64,
     worker_id: usize,
     base_seed: u64,
     deadline: Instant,
@@ -467,37 +523,66 @@ pub fn run_v13_bandit_worker(
 ) -> Option<(BanditArm, Vec<PlacedInstance>, Solution)> {
     let has_defects = !compiled.defects.is_empty();
     let has_prev_or_seed = !prev_layout.is_empty() || !lattice_seeds.is_empty();
+    let group = profile.classify_group(n_target);
     let mut round = 0u32;
     let should_abort = || {
         stop_flag.load(Ordering::Relaxed)
             || global_cancel.is_some_and(|c| c.load(Ordering::Relaxed))
     };
 
-    while !should_abort() && Instant::now() + Duration::from_millis(60) < deadline
-    {
+    while !should_abort() && Instant::now() + Duration::from_millis(60) < deadline {
         let rem = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
-        // 7.5s adaptive Bandit slices (or full remaining budget when < 11s left)
-        let slice_secs = if rem <= 11.0 {
+        let arm = bandit.select_arm(
+            profile,
+            worker_id,
+            round,
+            n_target,
+            has_prev_or_seed,
+            has_defects,
+        );
+        // Deep uninterrupted slices (`14..24s`, or `8.5s` focused probe for PeriodicCylinder) so 300..900-piece layouts converge!
+        let slice_secs = if arm == BanditArm::PeriodicCylinder {
+            (rem * 0.40).clamp(5.0, 9.0).min(rem)
+        } else if rem <= 18.0 {
             rem
         } else {
-            (rem * 0.34).clamp(4.5, 8.5)
+            (rem * 0.62).clamp(14.0, 24.0)
         };
         let slice_dl = (Instant::now() + Duration::from_secs_f64(slice_secs)).min(deadline);
-        let arm = bandit.select_arm(worker_id, round, n_target, has_prev_or_seed, has_defects);
         let seed = base_seed
             ^ ((worker_id as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
             ^ ((round as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
 
         let res = match arm {
-            BanditArm::SparrowNgFreeForm => solve_level_sparrow_ng(
-                compiled,
-                profile,
-                prep,
-                n_target,
-                seed,
-                slice_dl,
-                Some(stop_flag),
-            ),
+            BanditArm::SparrowNgFreeForm => {
+                // On even rounds (and worker_id <= 1 on GiantMacroLowN), warm-start from tightest extended crystal seed (`<= 1.12 * L`)!
+                let warm_cap = if group == SetGroup::GiantMacroLowN {
+                    prep.problem.length * 1.12
+                } else {
+                    prep.problem.length * 1.095
+                };
+                let use_warm = round.is_multiple_of(2)
+                    && !(group == SetGroup::GiantMacroLowN && worker_id >= 3);
+                let warm_seed = if use_warm && !lattice_seeds.is_empty() {
+                    let idx = ((epoch as usize) + (round as usize / 2)) % lattice_seeds.len();
+                    lattice_seeds
+                        .get(idx)
+                        .filter(|(mx, _)| *mx <= warm_cap)
+                        .map(|(_, s)| s.as_slice())
+                } else {
+                    None
+                };
+                solve_level_sparrow_ng(
+                    compiled,
+                    profile,
+                    prep,
+                    warm_seed,
+                    n_target,
+                    seed,
+                    slice_dl,
+                    Some(stop_flag),
+                )
+            }
             BanditArm::PeriodicCylinder => solve_periodic_cylinder_for_n(
                 compiled,
                 profile,
@@ -508,13 +593,22 @@ pub fn run_v13_bandit_worker(
                 Some(stop_flag),
             ),
             BanditArm::SeamTailExcavate => {
-                // Alternate between tightest extended `n_target` crystal seed (if <= 1.09 * L) and compacted `prev_layout`
+                // Pull freshest compressed `(n_target - 1)` layout from `LevelShared::shortest_prev` if Compress improved it!
+                let live_prev = bridge.fetch_shortest_prev.and_then(|f| f());
+                let eff_prev: &[PlacedInstance] = live_prev.as_deref().unwrap_or(prev_layout);
+                let seed_idx = if lattice_seeds.is_empty() {
+                    0
+                } else {
+                    ((epoch as usize) + (round as usize)) % lattice_seeds.len()
+                };
                 let ext_seed = lattice_seeds
-                    .get((round as usize) % lattice_seeds.len().max(1))
-                    .filter(|(mx, _)| *mx <= prep.problem.length * 1.095);
-                let chosen_seed: &[PlacedInstance] = match (ext_seed, prev_layout.is_empty()) {
-                    (Some((_, s)), _) if round % 2 == 0 || prev_layout.is_empty() => s.as_slice(),
-                    (_, false) => prev_layout,
+                    .get(seed_idx)
+                    .filter(|(mx, _)| *mx <= prep.problem.length * 1.10);
+                let chosen_seed: &[PlacedInstance] = match (ext_seed, eff_prev.is_empty()) {
+                    (Some((_, s)), _) if round.is_multiple_of(2) || eff_prev.is_empty() => {
+                        s.as_slice()
+                    }
+                    (_, false) => eff_prev,
                     (Some((_, s)), true) => s.as_slice(),
                     _ => &[],
                 };
@@ -527,6 +621,8 @@ pub fn run_v13_bandit_worker(
                     seed,
                     slice_dl,
                     Some(stop_flag),
+                    bridge.publish_shortest_prev,
+                    bridge.report_shrink_progress,
                 )
             }
         };
@@ -549,40 +645,51 @@ pub fn run_v13_bandit_worker(
     None
 }
 
-/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) should run V13's `Fast-CDE` Bandit engine
-/// (`Sparrow-NG` + `Periodic Cylinder` + `SeamExcavate`) vs keeping a legacy crystal/jostle safety slot.
+/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) should run V13.1's specialized `Fast-CDE` engine
+/// while strictly preserving V12's `LatticeSeed`, `JostleLns`, `StripShrink`, and `Compress` slots on 4-vCPU CI.
 pub fn should_route_worker_to_v13_bandit(
     profile: &SetProfile,
     w_id: usize,
     num_workers: usize,
     n_target: usize,
     has_lattice_seed: bool,
+    prev_len: f64,
+    sheet_l: f64,
 ) -> bool {
-    // When Finals defect zones exist or pure circles / rect-heavy, Fast-CDE dominates completely
-    if profile.defect_area_ratio > 0.0 || profile.pure_circles || profile.rect_area_share >= 0.58 {
-        return w_id > 0 || !has_lattice_seed;
+    let group = profile.classify_group(n_target);
+    if group == SetGroup::FinalsOrSpecial {
+        return if num_workers <= 5 {
+            w_id > 0 || !has_lattice_seed
+        } else {
+            w_id % 5 != 0 || !has_lattice_seed
+        };
     }
     if num_workers == 1 {
         return true;
     }
-    // On LOW-N heterogeneous sets (`n_target <= 12`, `top2_share < 0.46`), allocate 75% of threads to V13 Fast-CDE
-    // while keeping slot 0 on `LatticeSeed` when available so V12 crystal wins are 100% preserved!
-    if n_target <= 12 && profile.top2_share < 0.46 {
-        return if has_lattice_seed { w_id >= 1 } else { true };
-    }
-    // On 4-5 vCPU CI: keep `w_id == 0` (`LatticeSeed`) and `w_id == 2` (`JostleLns` on small/mid piece counts),
-    // and upgrade the low-yield `w_id == 1` (`StripShrink`) + `w_id >= 3` slots to V13 Fast-CDE Bandit!
     if num_workers <= 5 {
-        return w_id == 1 || w_id >= 3;
+        let _ = (prev_len, sheet_l);
+        // On 4-vCPU CI across all 5 standard groups: dedicate `w_id == 1` to V13's specialized group pipeline
+        // while keeping `0` (LatticeSeed/StripShrink), `2` (JostleLns/StripShrink), and `3` (Compress/TailFrontier) 100% intact!
+        return w_id == 1;
     }
-    // On 8-24 thread contest machines (e.g. i7-13650HX): route 60% of threads to V13 Fast-CDE Bandit
-    // and 40% to legacy `LatticeSeed` / `JostleLns` / `Compress`!
+
+    // Contest / desktop multi-core (`num_workers >= 6`): never steal the top `Compress` worker slot(s)!
+    let reserved_compress = if num_workers >= 12 { 2 } else { 1 };
+    if w_id + reserved_compress >= num_workers {
+        return false;
+    }
     let _ = STAGE1_SAFE_GAP;
     let _ = RotationPolicy::Continuous;
     let _ = Vec2::ZERO;
     let _ = instances_to_solution;
     let _ = verify_solution;
-    w_id % 5 != 0 && w_id % 5 != 2
+    match group {
+        SetGroup::CrystalBand => w_id % 3 == 1,
+        SetGroup::UltraDense650 => w_id % 5 == 1 || w_id % 5 == 3,
+        SetGroup::GiantMacroLowN | SetGroup::DeepConcave => w_id % 2 == 1,
+        SetGroup::BalancedHetero | SetGroup::FinalsOrSpecial => w_id % 5 == 1 || w_id % 5 == 4,
+    }
 }
 
 #[cfg(test)]
@@ -650,6 +757,61 @@ mod tests {
             rep.n >= 10,
             "expected >= 10 parallel diagonal needles in fast-path, got {}",
             rep.n
+        );
+    }
+
+    #[test]
+    fn epoch_stop_terminates_bandit_worker_under_200ms() {
+        let prob = Problem {
+            length: 500.0,
+            width: 300.0,
+            pieces: vec![PieceSpec {
+                id: "IMP".into(),
+                quantity: 4,
+                shape: Shape::Polygon {
+                    vertices: vec![
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(220.0, 0.0),
+                        Vec2::new(220.0, 140.0),
+                        Vec2::new(0.0, 140.0),
+                    ],
+                },
+            }],
+            constraints: Constraints::default(),
+        };
+        let prep = PreparedProblem::new(prob);
+        let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+        let profile = SetProfile::analyze(&prep, &compiled);
+        let bandit = BanditLevelState::new(&profile, 3, false, false);
+        let epoch_stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop_clone = std::sync::Arc::clone(&epoch_stop);
+        let t0 = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            stop_clone.store(true, Ordering::Release);
+        });
+        let res = run_v13_bandit_worker(
+            &compiled,
+            &profile,
+            &prep,
+            &bandit,
+            BanditSharedBridge::default(),
+            &[],
+            &[],
+            3,
+            0,
+            1,
+            42,
+            Instant::now() + Duration::from_secs(10),
+            &epoch_stop,
+            None,
+        );
+        let elapsed = t0.elapsed();
+        assert!(res.is_none());
+        assert!(
+            elapsed < Duration::from_millis(280),
+            "bandit worker must exit <200ms after epoch_stop triggers (total elapsed {:?})",
+            elapsed
         );
     }
 }

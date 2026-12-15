@@ -321,6 +321,7 @@ pub fn inject_fillers_into_cavities(
     profile: &SetProfile,
     prep: &PreparedProblem,
     filler_items: &[(usize, usize)], // (spec_idx, set_id)
+    deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> bool {
     let mut ordered = filler_items.to_vec();
@@ -333,7 +334,7 @@ pub fn inject_fillers_into_cavities(
     });
 
     for &(spec_idx, set_id) in &ordered {
-        if cancelled(cancel) {
+        if cancelled(cancel) || Instant::now() >= deadline {
             return false;
         }
         if place_single_ifp_blf(cde, profile, spec_idx, set_id, 0.0, 8).is_none() {
@@ -466,7 +467,14 @@ pub fn pack_sets_blf<'p>(
 
     if include_fillers
         && !deferred_fillers.is_empty()
-        && !inject_fillers_into_cavities(&mut cde, profile, prep, &deferred_fillers, cancel)
+        && !inject_fillers_into_cavities(
+            &mut cde,
+            profile,
+            prep,
+            &deferred_fillers,
+            deadline,
+            cancel,
+        )
     {
         return None;
     }

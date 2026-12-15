@@ -39,10 +39,11 @@ pub fn instances_to_cde<'p>(
 }
 
 /// Breaks monochromatic band column-quantization & V-seam waste on medium/high-`n` layouts:
-/// - Freezes high-density crystal band interiors (`local_fill >= 0.84`).
-/// - Excavates the lowest-density interior V-seam trench (`+-200 mm`) AND the rightmost tail (`550..880 mm`),
-///   capping movable pieces to `24..96` items so `Sparrow-NG` converges 8-15x faster than full-sheet Stage 2.
-/// - Accepts EITHER an extended `n_target`-set lattice seed (`used_max_x <= 1.09 * L`) OR a valid `(n_target - 1)`-set layout!
+/// - Freezes high-density crystal band interiors (`85..90%` of pieces on `UltraDense650`).
+/// - Excavates 1 (or 2 on `>= 650` pieces) lowest-density interior V-seam trenches + the rightmost tail
+///   with all widths scaled proportionally to `sheet_l` so arbitrary `holdout` / `adversarial` `L x W` work cleanly.
+/// - Accepts EITHER an extended `n_target`-set lattice seed (`used_max_x <= 1.11 * L`) OR a valid `(n_target - 1)`-set layout!
+#[allow(clippy::too_many_arguments)]
 pub fn excavate_seams_and_tail_for_n(
     compiled: &CompiledProblem,
     profile: &SetProfile,
@@ -52,6 +53,8 @@ pub fn excavate_seams_and_tail_for_n(
     seed: u64,
     deadline: Instant,
     cancel: Option<&AtomicBool>,
+    publish_compressed_prev: Option<&(dyn Fn(Vec<PlacedInstance>) + Sync)>,
+    report_shrink_progress: Option<&(dyn Fn(f64) + Sync)>,
 ) -> Option<(Vec<PlacedInstance>, Solution)> {
     if seed_insts.is_empty()
         || n_target == 0
@@ -81,44 +84,79 @@ pub fn excavate_seams_and_tail_for_n(
     let mut cde = instances_to_cde(compiled, seed_insts, init_max_x.max(sheet_l));
 
     // If starting from a valid `(n_target - 1)` layout, run a quick 3-DOF compaction sweep first to pull slack rightward
+    // and publish any verified improvement back to `LevelShared::shortest_prev` so sibling workers inherit it!
     if seed_sets + 1 == n_target {
+        let before_x = cde.used_max_x();
         compact_3dof_linearized(
             &mut cde,
             !profile.is_discrete_rot,
-            4,
-            (Instant::now() + Duration::from_millis(70)).min(deadline),
+            5,
+            (Instant::now() + Duration::from_millis(85)).min(deadline),
             cancel,
         );
+        if let Some(pub_fn) = publish_compressed_prev {
+            if cde.used_max_x() + 0.25 < before_x && cde.used_max_x() <= sheet_l {
+                if let Some((comp_insts, _)) = export_verified_solution(&cde, prep, seed_sets) {
+                    pub_fn(comp_insts);
+                }
+            }
+        }
+    }
+    if cancelled(cancel) || Instant::now() >= deadline {
+        return None;
     }
 
-    // Locate lowest-density interior V-seam X-coordinate in `[0.15 * L, 0.80 * L]` using 28-bin area histogram
+    // Locate 1 (or 2 on `UltraDense650` >= 650 pieces) lowest-density interior V-seam X-coordinates in `[0.15 * L, 0.80 * L]`
+    let total_target_pcs = n_target * pps;
     let bins = 28usize;
-    let bin_w = (sheet_l * 0.82) / (bins as f32);
+    let bin_w = ((sheet_l * 0.82) / (bins as f32)).max(1.0);
     let mut bin_area = vec![0.0f64; bins];
     for i in 0..cde.len() {
         let cx = cde.hot[i].tx;
         let b = ((cx / bin_w).floor() as isize).clamp(0, (bins - 1) as isize) as usize;
         bin_area[b] += compiled.pieces[cde.hot[i].spec_idx as usize].area;
     }
-    let mut seam_bin = bins / 2;
+    let mut seam_bin1 = bins / 2;
     let mut min_bin_a = f64::INFINITY;
     for (b, &a) in bin_area.iter().enumerate().take(bins - 2).skip(3) {
         if a < min_bin_a {
             min_bin_a = a;
-            seam_bin = b;
+            seam_bin1 = b;
         }
     }
-    let seam_x = ((seam_bin as f32) + 0.5) * bin_w;
-    let seam_half_w = 195.0f32;
-    let tail_cut_x = (sheet_l - 720.0).max(sheet_l * 0.68);
+    let seam_x1 = ((seam_bin1 as f32) + 0.5) * bin_w;
+    let seam_x2: Option<f32> = if total_target_pcs >= 650 {
+        let mut best2: Option<(f64, usize)> = None;
+        for (b, &a) in bin_area.iter().enumerate().take(bins - 2).skip(3) {
+            if b.abs_diff(seam_bin1) >= 4 && best2.is_none_or(|x| a < x.0) {
+                best2 = Some((a, b));
+            }
+        }
+        best2.map(|(_, b)| ((b as f32) + 0.5) * bin_w)
+    } else {
+        None
+    };
+
+    // Sheet-proportional excavation radii (safe across all `L x W`, from 300 mm micro sheets to 6,000+ mm rolls)
+    let seam_half_w = if total_target_pcs >= 650 {
+        (sheet_l * 0.027).clamp(18.0, 175.0)
+    } else {
+        (sheet_l * 0.032).clamp(20.0, 215.0)
+    };
+    let tail_span = (sheet_l * 0.125).clamp(80.0, 780.0);
+    let tail_cut_x = (sheet_l - tail_span).max(sheet_l * 0.68);
 
     // Score candidates for excavation (higher score = closer to right tail or V-seam trench)
     let mut cands_to_free: Vec<(f32, usize)> = (0..cde.len())
         .filter_map(|i| {
             let max_x = cde.meta[i].raw_aabb.max_x;
             let cx = cde.hot[i].tx;
-            let d_seam = (cx - seam_x).abs();
-            if max_x >= sheet_l - 8.0 {
+            let d_seam1 = (cx - seam_x1).abs();
+            let d_seam = match seam_x2 {
+                Some(sx2) => d_seam1.min((cx - sx2).abs()),
+                None => d_seam1,
+            };
+            if max_x >= sheet_l - (sheet_l * 0.0015).clamp(1.0, 10.0) {
                 Some((10_000.0 + max_x, i))
             } else if max_x >= tail_cut_x {
                 Some((5_000.0 + max_x, i))
@@ -131,9 +169,10 @@ pub fn excavate_seams_and_tail_for_n(
         .collect();
     cands_to_free.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
 
-    // Cap excavated pieces so total movable (`excavated + missing_set`) stays in the sweet spot `28..96`
+    // Cap excavated pieces so total movable stays in the high-speed Fast-CDE sweet spot (`24..88` on 650+, `24..96` standard)
     let extra_needed = (n_target - seed_sets) * pps;
-    let max_excavate = 96usize.saturating_sub(extra_needed).max(20);
+    let cap_budget = if total_target_pcs >= 650 { 88usize } else { 96usize };
+    let max_excavate = cap_budget.saturating_sub(extra_needed).max(22);
     let mut frozen_mask = vec![true; cde.len()];
     let mut excavated_ids: Vec<u16> = Vec::new();
     for &(_, idx) in cands_to_free.iter().take(max_excavate) {
@@ -153,7 +192,11 @@ pub fn excavate_seams_and_tail_for_n(
         sheet_l
     };
     cde.active_len = start_len;
-    let min_repack_x = (seam_x - seam_half_w - 40.0).max(0.0);
+    let earliest_seam = match seam_x2 {
+        Some(sx2) => seam_x1.min(sx2),
+        None => seam_x1,
+    };
+    let min_repack_x = (earliest_seam - seam_half_w - (sheet_l * 0.008).clamp(5.0, 45.0)).max(0.0);
 
     if seed_sets == n_target {
         // Re-tuck any unfrozen pieces overhanging `start_len` directly into the excavated seam & tail cavities!
@@ -171,6 +214,9 @@ pub fn excavate_seams_and_tail_for_n(
             prep.pieces[sb].area.total_cmp(&prep.pieces[sa].area)
         });
         for id in over_ids {
+            if cancelled(cancel) || Instant::now() >= deadline {
+                return None;
+            }
             let u = id as usize;
             let sp = cde.hot[u].spec_idx as usize;
             let cur_r = if cde.hot[u].rot_idx != u16::MAX {
@@ -190,24 +236,34 @@ pub fn excavate_seams_and_tail_for_n(
         for &id in &excavated_ids {
             cde.set_active(id, false);
         }
-        // Sort excavated pieces largest-first and re-place inside `[seam_x - 240, start_len]`
+        // Sort excavated pieces largest-first and re-place inside `[min_repack_x, start_len]`
         excavated_ids.sort_by(|&a, &b| {
             let sa = cde.hot[a as usize].spec_idx as usize;
             let sb = cde.hot[b as usize].spec_idx as usize;
             prep.pieces[sb].area.total_cmp(&prep.pieces[sa].area)
         });
         for id in excavated_ids {
+            if cancelled(cancel) || Instant::now() >= deadline {
+                return None;
+            }
             let u = id as usize;
             let sp = cde.hot[u].spec_idx as usize;
             cde.set_active(id, true);
             let r = profile.preferred_rots[sp][0];
             let rb = compiled.pieces[sp].rot_bank[r as usize].raw_aabb;
             if let Some(pt) = cde.qt.sample_open_cavity(rb, start_len, margin, &mut rng) {
-                let cx = pt.x.max(min_repack_x - rb.min_x).min((start_len - margin) - rb.max_x);
+                let lo_cx = (margin - rb.min_x).max(min_repack_x - rb.min_x);
+                let hi_cx = (start_len - margin) - rb.max_x;
+                let cx = if lo_cx <= hi_cx {
+                    pt.x.clamp(lo_cx, hi_cx)
+                } else {
+                    pt.x
+                };
                 cde.move_to_rot(id, r, cx, pt.y);
             }
         }
-        // Append all pieces of the new set `n_target`
+        // Append all pieces of the new set `n_target` with strict deadline check!
+        let blf_cap = (Instant::now() + Duration::from_millis(650)).min(deadline);
         let mut new_specs: Vec<usize> = Vec::with_capacity(pps);
         for (s, sp) in prep.problem.pieces.iter().enumerate() {
             for _ in 0..sp.quantity {
@@ -216,7 +272,15 @@ pub fn excavate_seams_and_tail_for_n(
         }
         new_specs.sort_by(|&a, &b| prep.pieces[b].area.total_cmp(&prep.pieces[a].area));
         for s in new_specs {
-            if place_single_ifp_blf(&mut cde, profile, s, n_target, min_repack_x, 8).is_none() {
+            if cancelled(cancel) || Instant::now() >= deadline {
+                return None;
+            }
+            let placed = if Instant::now() < blf_cap {
+                place_single_ifp_blf(&mut cde, profile, s, n_target, min_repack_x, 8).is_some()
+            } else {
+                false
+            };
+            if !placed {
                 let r = profile.preferred_rots[s][0];
                 let rb = compiled.pieces[s].rot_bank[r as usize].raw_aabb;
                 let pt = cde
@@ -252,6 +316,12 @@ pub fn excavate_seams_and_tail_for_n(
     ) {
         if let Some(res) = export_verified_solution(&cde, prep, n_target) {
             return Some(res);
+        }
+    }
+
+    if cde.active_len <= sheet_l * 1.045 {
+        if let Some(rep_fn) = report_shrink_progress {
+            rep_fn(cde.active_len as f64);
         }
     }
 
@@ -348,10 +418,72 @@ mod tests {
             99,
             Instant::now() + Duration::from_secs(3),
             None,
+            None,
+            None,
         );
         assert!(
             res.is_some(),
             "Seam & Tail Excavation must harvest interior band gap + tail slack to fit set #6"
         );
+    }
+
+    #[test]
+    fn small_sheet_600x250_scaled_excavation_and_expired_deadline_never_overrun_or_panic() {
+        let prob = Problem {
+            length: 600.0,
+            width: 250.0,
+            pieces: vec![PieceSpec {
+                id: "S".into(),
+                quantity: 2,
+                shape: Shape::Polygon {
+                    vertices: vec![
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(75.0, 0.0),
+                        Vec2::new(75.0, 95.0),
+                        Vec2::new(0.0, 95.0),
+                    ],
+                },
+            }],
+            constraints: Constraints::default(),
+        };
+        let prep = PreparedProblem::new(prob);
+        let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+        let profile = SetProfile::analyze(&prep, &compiled);
+        let mut seed_insts = Vec::new();
+        for (idx, &x) in [2.0, 90.0, 260.0, 360.0].iter().enumerate() {
+            seed_insts.push(build_instance(&prep, 0, idx + 1, RigidTransform::new(0.0, x, 2.0)));
+            seed_insts.push(build_instance(&prep, 0, idx + 1, RigidTransform::new(0.0, x, 110.0)));
+        }
+        // 1. Expired deadline must abort in < 50 ms
+        let t0 = Instant::now();
+        let expired = excavate_seams_and_tail_for_n(
+            &compiled,
+            &profile,
+            &prep,
+            &seed_insts,
+            5,
+            7,
+            Instant::now(),
+            None,
+            None,
+            None,
+        );
+        assert!(expired.is_none());
+        assert!(t0.elapsed() < Duration::from_millis(50));
+
+        // 2. Small 600x250 sheet must pack set #5 cleanly with proportional seam/tail widths
+        let ok = excavate_seams_and_tail_for_n(
+            &compiled,
+            &profile,
+            &prep,
+            &seed_insts,
+            5,
+            7,
+            Instant::now() + Duration::from_millis(1200),
+            None,
+            None,
+            None,
+        );
+        assert!(ok.is_some(), "600x250 scaled excavation must pack set #5 without panic");
     }
 }

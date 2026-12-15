@@ -416,7 +416,7 @@ pub struct NfpKey {
     pub gap_um: u32,
 }
 
-const NFP_CACHE_MAX_BYTES: usize = 36 << 20; // Hard 36 MiB cap across two generations
+const NFP_CACHE_MAX_BYTES: usize = 72 << 20; // Hard 72 MiB cap across two generations (36 MiB per gen)
 
 struct NfpGenStore {
     gen0: HashMap<NfpKey, Arc<DecomposedNfp>>,
@@ -445,7 +445,7 @@ pub struct NfpCache {
 
 impl Default for NfpCache {
     fn default() -> Self {
-        Self::new(4_096)
+        Self::new(8_192)
     }
 }
 

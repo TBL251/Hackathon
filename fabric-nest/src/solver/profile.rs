@@ -17,6 +17,17 @@ pub enum PieceRole {
     CavityFiller,
 }
 
+/// Pure-geometry 5-archetype classifier (plus Finals/Special override) driving V13.1 per-group pipelines.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SetGroup {
+    FinalsOrSpecial,
+    GiantMacroLowN,
+    CrystalBand,
+    UltraDense650,
+    DeepConcave,
+    BalancedHetero,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OrderingKind {
     AreaDesc,
@@ -67,6 +78,8 @@ pub struct SetProfile {
     pub dominant_spec: usize,
     pub area_entropy: f64,
     pub weighted_solidity: f64,
+    pub concave_area_share: f64,
+    pub filler_area_share: f64,
     pub arc_area_share: f64,
     pub strip_area_share: f64,
     pub rect_area_share: f64,
@@ -143,6 +156,7 @@ impl SetProfile {
         let mut min_single_a = f64::INFINITY;
         let mut max_dim = 0.0_f64;
         let mut hull_sum = 0.0_f64;
+        let mut concave_area = 0.0_f64;
         let mut arc_area = 0.0_f64;
         let mut strip_area = 0.0_f64;
         let mut rect_area = 0.0_f64;
@@ -184,6 +198,9 @@ impl SetProfile {
                     let fill_mbr = (a / mbr_a.max(a)).clamp(0.05, 1.0);
                     max_dim = max_dim.max(bl);
                     hull_sum += ha * q;
+                    if sol < 0.90 {
+                        concave_area += tot;
+                    }
                     if sol < 0.65 && aspect > 2.5 {
                         arc_area += tot;
                     }
@@ -263,6 +280,12 @@ impl SetProfile {
         }
         let has_fillers = roles.contains(&PieceRole::CavityFiller);
         let has_corridors = roles.contains(&PieceRole::CorridorStrip);
+        let filler_area: f64 = (0..num_types)
+            .filter(|&s| roles[s] != PieceRole::MacroSkeleton)
+            .map(|s| prep.pieces[s].area * (prob.pieces[s].quantity as f64))
+            .sum();
+        let filler_area_share = (filler_area / set_area).clamp(0.0, 0.85);
+        let concave_area_share = (concave_area / set_area).clamp(0.0, 1.0);
 
         let rect_area_share = rect_area / set_area;
         let strip_area_share = strip_area / set_area;
@@ -323,6 +346,15 @@ impl SetProfile {
                 16
             };
             let mut list: Vec<u16> = scored.into_iter().take(keep).map(|x| x.1).collect();
+            // For CrystalBand low-spec sets (`num_types <= 8`), promote antipodal 180-degree partner right after top angle
+            if num_types <= 8 && !list.is_empty() && cp.rot_bank.len() >= 8 {
+                let th0 = cp.rot_bank[list[0] as usize].theta_rad;
+                let anti = cp.nearest_rot_idx((th0 + PI).rem_euclid(TAU));
+                if anti != list[0] {
+                    list.retain(|&r| r != anti);
+                    list.insert(1, anti);
+                }
+            }
             // Always ensure index 0..min(4, len) are present
             for base in 0..(cp.rot_bank.len().min(4) as u16) {
                 if !list.contains(&base) {
@@ -357,6 +389,8 @@ impl SetProfile {
             dominant_spec,
             area_entropy,
             weighted_solidity: (set_area / hull_sum.max(set_area)).clamp(0.05, 1.0),
+            concave_area_share,
+            filler_area_share,
             arc_area_share,
             strip_area_share,
             rect_area_share,
@@ -401,6 +435,39 @@ impl SetProfile {
             }
         }
     }
+
+    #[inline]
+    pub fn classify_group(&self, n_target: usize) -> SetGroup {
+        if self.defect_area_ratio > 0.0 || self.pure_circles || self.rect_area_share >= 0.68 {
+            SetGroup::FinalsOrSpecial
+        } else if n_target <= 12 {
+            SetGroup::GiantMacroLowN
+        } else if self.num_types <= 8 && n_target >= 18 {
+            SetGroup::CrystalBand
+        } else if n_target * self.pieces_per_set >= 650 {
+            SetGroup::UltraDense650
+        } else if self.concave_area_share >= 0.85 {
+            SetGroup::DeepConcave
+        } else {
+            SetGroup::BalancedHetero
+        }
+    }
+}
+
+/// Fast pre-compile check (`< 0.1 ms`) for whether a problem warrants a 96-angle (`3.75°`) RotationBank.
+pub fn quick_concave_share(prep: &PreparedProblem) -> f64 {
+    let set_area = prep.problem.set_area().max(1.0);
+    let mut conc = 0.0_f64;
+    for (i, sp) in prep.problem.pieces.iter().enumerate() {
+        if let Shape::Polygon { vertices } = &sp.shape {
+            let a = prep.pieces[i].area.max(1e-6);
+            let ha = polygon_area(&convex_hull(vertices)).max(a);
+            if a / ha < 0.90 {
+                conc += a * (sp.quantity as f64);
+            }
+        }
+    }
+    (conc / set_area).clamp(0.0, 1.0)
 }
 
 fn try_make_cluster(
@@ -583,4 +650,38 @@ fn build_verified_soft_clusters(
             .total_cmp(&(a.fill_ratio * a.total_area.sqrt()))
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::read_problem;
+    use crate::solver::{STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN};
+    use std::path::Path;
+
+    #[test]
+    fn set_group_classifies_five_representative_svg_sets() {
+        let cases = [
+            ("../train/set_000000.json", 32usize, SetGroup::CrystalBand),
+            ("../train/set_000434.json", 11usize, SetGroup::GiantMacroLowN),
+            ("../train/set_000707.json", 36usize, SetGroup::UltraDense650),
+            ("../train/set_000704.json", 30usize, SetGroup::DeepConcave),
+            ("../train/set_000023.json", 25usize, SetGroup::BalancedHetero),
+        ];
+        for (rel, n_target, expected) in cases {
+            let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+            if !p.exists() {
+                continue;
+            }
+            let prob = read_problem(&p).expect("read train problem");
+            let prep = PreparedProblem::new(prob);
+            let comp = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+            let prof = SetProfile::analyze(&prep, &comp);
+            assert_eq!(
+                prof.classify_group(n_target),
+                expected,
+                "unexpected SetGroup for {rel} at n_target={n_target}"
+            );
+        }
+    }
 }

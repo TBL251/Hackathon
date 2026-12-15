@@ -38,6 +38,8 @@ enum WorkerKind {
 
 struct LevelShared {
     found_valid: AtomicBool,
+    /// Unified level/epoch stop flag flipped whenever `found_valid` or stagnation triggers so V13 & legacy workers exit together.
+    epoch_stop: AtomicBool,
     global_min_loss_bits: AtomicU64,
     last_significant_drop_ms: AtomicU64,
     near_shrink_ms: AtomicU64,
@@ -96,6 +98,7 @@ impl LevelShared {
 
         Self {
             found_valid: AtomicBool::new(false),
+            epoch_stop: AtomicBool::new(false),
             global_min_loss_bits: AtomicU64::new(f64::INFINITY.to_bits()),
             last_significant_drop_ms: AtomicU64::new(0),
             near_shrink_ms: AtomicU64::new(0),
@@ -149,15 +152,18 @@ impl LevelShared {
     #[inline]
     fn should_stop(&self) -> bool {
         if self.found_valid.load(Ordering::Relaxed)
+            || self.epoch_stop.load(Ordering::Relaxed)
             || self
                 .cancel
                 .as_ref()
                 .is_some_and(|c| c.load(Ordering::Relaxed))
         {
+            self.epoch_stop.store(true, Ordering::Relaxed);
             return true;
         }
         let now = Instant::now();
         if now >= self.hard_deadline {
+            self.epoch_stop.store(true, Ordering::Relaxed);
             return true;
         }
         let elapsed_ms = now.duration_since(self.level_start).as_millis() as u64;
@@ -166,14 +172,14 @@ impl LevelShared {
         if cur_min < self.stagnation_loss_floor * 1.5 {
             return false;
         }
-        // Guard near-feasible or actively compressing StripShrink workers
+        // Guard near-feasible or actively compressing StripShrink / V13 workers
         let shrink_ms = self.near_shrink_ms.load(Ordering::Relaxed);
         if shrink_ms > 0 && elapsed_ms.saturating_sub(shrink_ms) < 8_500 {
             return false;
         }
         let last_drop = self.last_significant_drop_ms.load(Ordering::Relaxed);
         let since_drop = elapsed_ms.saturating_sub(last_drop);
-        if self.high_util {
+        let stagnated = if self.high_util {
             elapsed_ms >= self.stagnation_window_ms && since_drop >= self.stagnation_window_ms
         } else if cur_min > self.stagnation_loss_floor * 3.5 {
             // Below 78% utilization, stop quickly when hopelessly stalled far above loss_floor
@@ -181,7 +187,11 @@ impl LevelShared {
         } else {
             // Mid-loss stalled tier (1.5x..3.5x loss_floor): protect tie-break time on 105s runs
             elapsed_ms >= self.mid_min_ms && since_drop >= self.mid_window_ms
+        };
+        if stagnated {
+            self.epoch_stop.store(true, Ordering::Release);
         }
+        stagnated
     }
 
     #[inline]
@@ -271,6 +281,7 @@ impl LevelShared {
             if guard.is_none() {
                 *guard = Some((instances.to_vec(), sol));
                 self.found_valid.store(true, Ordering::Release);
+                self.epoch_stop.store(true, Ordering::Release);
             }
             true
         } else {
@@ -380,10 +391,11 @@ pub fn compact_valid_layout_left(
 
         let mut piv = current_world_pivot(prep, &state.instances[idx]);
 
-        // 1. Coarse + binary slide leftward (-x) with early-exit cutoff on first touching neighbor
+        // 1. Coarse + binary slide leftward (-x) with early-exit cutoff on first touching neighbor (scaled to sheet_l)
         let mut cur_x = piv.x;
-        let mut probe_step = 240.0_f64;
-        while probe_step >= 15.0 {
+        let mut probe_step = (sheet_l * 0.04).clamp(4.0, 240.0);
+        let min_probe_step = (sheet_l * 0.0025).clamp(0.5, 15.0);
+        while probe_step >= min_probe_step {
             let try_x = (cur_x - probe_step).max(lo_x);
             if try_x < cur_x - 1e-3 {
                 let tf = RigidTransform::around_pivot(theta, pp.pivot, Vec2::new(try_x, piv.y));
@@ -394,7 +406,7 @@ pub fn compact_valid_layout_left(
             }
             probe_step *= 0.5;
         }
-        let mut bad_x = (cur_x - 16.0).max(lo_x);
+        let mut bad_x = (cur_x - (min_probe_step * 1.1)).max(lo_x);
         for _ in 0..6 {
             let mid_x = 0.5 * (bad_x + cur_x);
             let tf = RigidTransform::around_pivot(theta, pp.pivot, Vec2::new(mid_x, piv.y));
@@ -941,7 +953,6 @@ pub fn repair_near_valid_layout(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn run_stage2_portfolio(
     prep: &PreparedProblem,
     compiled: &crate::cde::layout::CompiledProblem,
@@ -1017,6 +1028,37 @@ pub fn run_stage2_portfolio(
                     if rep_f.valid && rep_f.n == best_n {
                         best_instances = flowed;
                         best_sol = sol_f;
+                    }
+                }
+            } else if epoch == 0
+                && best_instances.len() > 720
+                && best_instances.len() <= 1_450
+                && Instant::now() + Duration::from_millis(160) < deadline
+            {
+                // Group C (`UltraDense650`, >720 pieces): f64 simultaneous flow is disabled for speed, so run
+                // Fast-CDE O(N) 3-DOF Quadtree compaction (<100 ms) to pull right-tail slack leftward!
+                let cur_len = used_length(&best_instances);
+                let cde_cap = (Instant::now() + Duration::from_millis(110)).min(deadline);
+                let mut cde = crate::solver::excavate::instances_to_cde(
+                    compiled,
+                    &best_instances,
+                    prep.problem.length as f32,
+                );
+                crate::solver::sparrow_ng::compact_3dof_linearized(
+                    &mut cde,
+                    !profile.is_discrete_rot,
+                    6,
+                    cde_cap,
+                    cancel.map(|c| c.as_ref()),
+                );
+                if (cde.used_max_x() as f64) + 0.10 < cur_len {
+                    if let Some((ver_insts, ver_sol)) =
+                        crate::solver::sparrow_ng::export_verified_solution(&cde, prep, best_n)
+                    {
+                        if used_length(&ver_insts) + 0.05 < cur_len {
+                            best_instances = ver_insts;
+                            best_sol = ver_sol;
+                        }
                     }
                 }
             }
@@ -1321,6 +1363,18 @@ pub fn run_stage2_portfolio(
                 has_close_crystal,
                 !compiled.defects.is_empty(),
             );
+            let fetch_prev_fn = || shared.shortest_prev.lock().unwrap().clone();
+            let publish_prev_fn = |cand: Vec<PlacedInstance>| {
+                let _ = shared.publish_shortest_prev(cand);
+            };
+            let report_shrink_fn = |vlen: f64| {
+                shared.report_shrink_progress(vlen, sheet_l);
+            };
+            let bridge = crate::solver::router::BanditSharedBridge {
+                fetch_shortest_prev: Some(&fetch_prev_fn),
+                publish_shortest_prev: Some(&publish_prev_fn),
+                report_shrink_progress: Some(&report_shrink_fn),
+            };
             (0..num_workers).into_par_iter().for_each(|w_id| {
                 let seed = base_seed
                     .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -1333,6 +1387,8 @@ pub fn run_stage2_portfolio(
                     num_workers,
                     n_target,
                     has_lattice || !shared.lattice_seeds.is_empty(),
+                    prev_len,
+                    sheet_l,
                 ) {
                     if let Some((_arm, win_insts, win_sol)) =
                         crate::solver::router::run_v13_bandit_worker(
@@ -1340,13 +1396,15 @@ pub fn run_stage2_portfolio(
                             profile,
                             prep,
                             &bandit,
+                            bridge,
                             prev_layout,
                             &shared.lattice_seeds,
                             n_target,
+                            epoch,
                             w_id,
                             seed,
                             shared.hard_deadline,
-                            &shared.found_valid,
+                            &shared.epoch_stop,
                             shared.cancel.as_deref(),
                         )
                     {
@@ -1355,6 +1413,7 @@ pub fn run_stage2_portfolio(
                             *guard = Some((win_insts, win_sol));
                         }
                         shared.found_valid.store(true, Ordering::Release);
+                        shared.epoch_stop.store(true, Ordering::Release);
                     }
                     return;
                 }
@@ -1367,6 +1426,8 @@ pub fn run_stage2_portfolio(
                     total_pieces,
                     prep.regime,
                     has_lattice || !shared.lattice_seeds.is_empty(),
+                    has_close_crystal,
+                    epoch,
                     prev_len,
                     sheet_l,
                 );
@@ -1431,6 +1492,8 @@ fn assign_worker_kind(
     total_pieces: usize,
     regime: ProblemRegime,
     has_lattice: bool,
+    has_close_crystal: bool,
+    epoch: u64,
     prev_len: f64,
     sheet_l: f64,
 ) -> WorkerKind {
@@ -1457,14 +1520,20 @@ fn assign_worker_kind(
     }
     let low_n_fragmented =
         (base_n <= 9 && num_specs >= 10 && base_n >= 3) || (is_concave_reg && base_n >= 3);
+    let is_crystal_band = num_specs <= 8 && base_n >= 17;
     let can_jostle_lns = base_n >= 2 && base_n <= 24 && total_pieces <= 760;
     let use_lat = has_lattice && base_n >= 2;
     if num_workers <= 5 {
         return match w_id {
-            0 if use_lat => WorkerKind::LatticeSeed,
+            0 if use_lat && (has_close_crystal || epoch.is_multiple_of(2)) => WorkerKind::LatticeSeed,
             0 => WorkerKind::StripShrink,
             1 => WorkerKind::StripShrink,
-            2 if can_jostle_lns && total_pieces <= 480 => WorkerKind::JostleLns,
+            // Group A (`CrystalBand`, specs<=8, n>=18): prioritize StripShrink on even epochs, JostleLns on odd epochs
+            2 if is_crystal_band && (epoch.is_multiple_of(2) || total_pieces > 480 || !can_jostle_lns) => {
+                WorkerKind::StripShrink
+            }
+            // Raised 480 -> 540 so 481..540-piece mid80_85 sets (set_000422, set_000657, set_000253, set_000996, set_000435) keep JostleLns!
+            2 if can_jostle_lns && total_pieces <= 540 => WorkerKind::JostleLns,
             2 if low_n_fragmented => WorkerKind::PeriodicBlock,
             2 if use_lat => WorkerKind::LatticeSeed,
             _ => WorkerKind::TailFrontier,

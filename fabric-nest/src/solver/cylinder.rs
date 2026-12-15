@@ -205,6 +205,9 @@ pub fn solve_periodic_cylinder_for_n(
         sheet.active_len = sheet_l * 1.08;
         loose_items.sort_by(|a, b| prep.pieces[b.0].area.total_cmp(&prep.pieces[a.0].area));
         for (sp, set_id, r_hint, _y_hint) in loose_items {
+            if cancelled(cancel) || Instant::now() >= slice_dl {
+                break;
+            }
             if place_single_ifp_blf(&mut sheet, profile, sp, set_id, 0.0, 8).is_none() {
                 let rb = compiled.pieces[sp].rot_bank[r_hint as usize].raw_aabb;
                 let pt = sheet
@@ -215,10 +218,23 @@ pub fn solve_periodic_cylinder_for_n(
             }
             frozen_mask.push(false);
         }
+        if cancelled(cancel) || Instant::now() >= slice_dl {
+            continue;
+        }
 
         // Inject small fillers into open cavities across the whole unrolled sheet
         for (sp, set_id) in filler_queue {
-            if !inject_fillers_into_cavities(&mut sheet, profile, prep, &[(sp, set_id)], cancel) {
+            if cancelled(cancel) || Instant::now() >= slice_dl {
+                break;
+            }
+            if !inject_fillers_into_cavities(
+                &mut sheet,
+                profile,
+                prep,
+                &[(sp, set_id)],
+                slice_dl,
+                cancel,
+            ) {
                 let r = profile.preferred_rots[sp][0];
                 let rb = compiled.pieces[sp].rot_bank[r as usize].raw_aabb;
                 let pt = sheet

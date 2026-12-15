@@ -1239,6 +1239,18 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     } else {
         let _ = begin_run_epoch();
     }
+    if cfg.is_cancelled() {
+        let rep = verify_solution(problem, &Solution::empty());
+        return SolveOutcome {
+            solution: Solution::empty(),
+            n: 0,
+            n_stage1: 0,
+            n_max_strict: 0,
+            waste_area: rep.waste_area,
+            utilization: 0.0,
+            elapsed_secs: start.elapsed().as_secs_f64(),
+        };
+    }
     // Guard the official 120s hard exam cutoff (< 110s soft cap) so final verification + JSON output never overrun 120s
     let safe_secs = if cfg.time_limit_secs > 109.0 && cfg.time_limit_secs <= 120.5 {
         109.0
@@ -1341,8 +1353,17 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
 
     // --- STAGE 0: Fast Exact Zero-Slack Boundary & Layer-0 Fast-Paths (< 15-450 ms) ---
     let eff_stage2_gap = problem.constraints.gap.max(0.0) + 0.0005;
-    let compiled =
-        crate::cde::layout::CompiledProblem::compile(&prep, eff_stage2_gap, STAGE2_SHEET_MARGIN, 64);
+    let rot_bank_steps = if problem.pieces.len() <= 16 && profile::quick_concave_share(&prep) >= 0.84 {
+        96
+    } else {
+        64
+    };
+    let compiled = crate::cde::layout::CompiledProblem::compile(
+        &prep,
+        eff_stage2_gap,
+        STAGE2_SHEET_MARGIN,
+        rot_bank_steps,
+    );
     let set_profile = profile::SetProfile::analyze(&prep, &compiled);
 
     // Finals Strip-Minimization Objective (`ObjectiveMode::MinStripLength { fixed_n }`)
@@ -1426,9 +1447,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     &set_profile,
                     &prep,
                     &bandit,
+                    router::BanditSharedBridge::default(),
                     &best_insts,
                     &[],
                     n_target,
+                    0,
                     w_id,
                     s,
                     deadline,
@@ -1668,6 +1691,17 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1A: Parallel Periodic Strip Tiling (skip when 1C already locked dense multi-set bands) ---
     let cur_util = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
+    // Soft cap on total Stage 1 wall-clock AFTER 1C and 1E finish untouched: when 1C+1E already consumed >= 22%
+    // of total time (e.g. 22s on 105s 4-vCPU runs like set_000948), trim auxiliary 1A/1B/1D probes to <= 0.8s each
+    // so Stage 2 recovers 8..10s of deep search budget.
+    let stage1_soft_cap = start + Duration::from_secs_f64((safe_secs * 0.22).clamp(1.5, 22.0));
+    let cap_aux_s1 = |raw: Duration, cur_best_n: usize, now: Instant| -> Duration {
+        if cur_best_n > 0 && now >= stage1_soft_cap {
+            raw.min(Duration::from_millis(800))
+        } else {
+            raw
+        }
+    };
     let now_s1a = Instant::now();
     let skip_s1a = best_n >= 10 && cur_util >= 0.815;
     // Huge layouts (micro pieces, > `LATTICE_SEQ_PIECES` instances): stages 1A/1B/1D and Stage 2 scale with the
@@ -1680,7 +1714,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         && (best_n < 3 || cur_util < 0.855)
         && now_s1a + Duration::from_millis(100) < deadline
     {
-        let s1a_cap = Duration::from_secs_f64((safe_secs * 0.08 * thread_scale).clamp(0.20, 2.40));
+        let s1a_cap = cap_aux_s1(
+            Duration::from_secs_f64((safe_secs * 0.08 * thread_scale).clamp(0.20, 2.40)),
+            best_n,
+            now_s1a,
+        );
         let tiling_deadline = (now_s1a + s1a_cap).min(deadline);
         let tiling_candidates: Vec<Vec<PlacedInstance>> = [0usize, 1, 2, 3]
             .par_iter()
@@ -1723,7 +1761,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         } else {
             0.07
         };
-        let pro_cap = Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.25, 2.75));
+        let pro_cap = cap_aux_s1(
+            Duration::from_secs_f64((safe_secs * pro_frac * thread_scale).clamp(0.25, 2.75)),
+            best_n,
+            now_pro,
+        );
         let pro_dl = (now_pro + pro_cap).min(deadline);
         let mut sc_budget = WorkBudget::new(28_000, pro_dl, cfg.cancel.clone());
         if let Some(sc_cand) = super_tile::solve_super_column_cover(
@@ -1778,13 +1820,14 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         && (best_n == 0 || !huge(best_n))
         && now_after_tiling + Duration::from_millis(120) < deadline
     {
-        let s1b_cap = if low_n_high_types {
+        let raw_s1b_cap = if low_n_high_types {
             Duration::from_secs_f64((safe_secs * 0.24 * thread_scale).clamp(0.95, 4.4))
         } else if best_n >= 3 && safe_secs >= 8.0 {
             Duration::from_secs_f64((safe_secs * 0.14).clamp(0.75, 2.2))
         } else {
             Duration::from_secs_f64((safe_secs * 0.30).clamp(0.65, 3.8))
         };
+        let s1b_cap = cap_aux_s1(raw_s1b_cap, best_n, now_after_tiling);
         let s1_deadline = (now_after_tiling + s1b_cap).min(deadline);
         let s1b_floor = best_n.saturating_sub(1);
         let probe_floor = if best_n > 0
@@ -1823,7 +1866,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         let free_ratio = (problem.sheet_area() - (best_n as f64) * problem.set_area())
             / problem.set_area().max(1.0);
         let tail_frac = if free_ratio >= 0.85 { 0.085 } else { 0.05 };
-        let tail_cap = Duration::from_secs_f64((safe_secs * tail_frac * thread_scale).clamp(0.25, 3.20));
+        let tail_cap = cap_aux_s1(
+            Duration::from_secs_f64((safe_secs * tail_frac * thread_scale).clamp(0.25, 3.20)),
+            best_n,
+            now_tail,
+        );
         if let Some(appended) = constructive::try_append_sets_into_tail_and_cavities(
             &prep,
             lattice_cells.for_aux(best_n * prep.pieces_per_set),
@@ -2067,5 +2114,27 @@ mod tests {
         let prep_h = PreparedProblem::new(p_crystal);
         assert_eq!(prep_h.regime, ProblemRegime::HighPieceCrystal);
         assert!(prep_h.mean_solidity > 0.99);
+    }
+
+    #[test]
+    fn stage1_soft_cap_respects_time_limit_and_preserves_nonzero_pack() {
+        let prob = read_problem_str(
+            r#"{"L": 1800, "W": 900, "pieces": [
+                {"id": "A", "quantity": 2, "vertices": [[0,0],[320,0],[320,90],[90,90],[90,240],[0,240]]},
+                {"id": "B", "quantity": 3, "vertices": [[0,0],[180,0],[180,140],[0,140]]}
+            ]}"#,
+        )
+        .unwrap();
+        let out = solve_problem(
+            &prob,
+            &SolveConfig {
+                time_limit_secs: 2.4,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        assert!(out.n >= 2);
+        assert!(out.elapsed_secs <= 3.0, "elapsed={:.2}s", out.elapsed_secs);
+        assert!(verify_solution(&prob, &out.solution).valid);
     }
 }

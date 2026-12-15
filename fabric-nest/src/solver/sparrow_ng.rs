@@ -778,7 +778,10 @@ fn move_single_item_sparrow(
         Some((or, ox, oy, ol)) if ol < cur_w_loss || force_escape => (or, ox, oy, ol),
         _ => (cur_rot, cur_tx, cur_ty, cur_w_loss),
     };
-    for &step in &[14.0f32, 3.8, 0.9, 0.2] {
+    let piece_diag = (cde.compiled.pieces[sp].bounding_radius * 2.0).max(1.0);
+    let s0 = (piece_diag * 0.07).clamp(0.4, 16.0);
+    let steps = [s0, s0 * 0.28, s0 * 0.07, (s0 * 0.015).max(0.05)];
+    for &step in &steps {
         if bl == 0.0 {
             break;
         }
@@ -817,7 +820,7 @@ fn move_single_item_sparrow(
                 }
             }
         }
-        if bl > 0.0 && n_rots > 1 && step >= 0.9 {
+        if bl > 0.0 && n_rots > 1 && step >= s0 * 0.06 {
             for &nr in &[
                 ((br as usize + 1) % n_rots) as u16,
                 ((br as usize + n_rots - 1) % n_rots) as u16,
@@ -849,16 +852,22 @@ fn move_single_item_sparrow(
         }
     }
 
-    // 4. Fine continuous-angle micro-polish when collision is shallow (`0 < bl < 3.5`)
+    // 4. Fine continuous-angle micro-polish (widened to `bl < 12.0` + short lateral slides for deep-concave pieces!)
+    let cont_loss_cap = if profile.concave_area_share >= 0.75 {
+        12.0
+    } else {
+        5.5
+    };
     if bl > 0.0
-        && bl < 3.5
+        && bl < cont_loss_cap
         && allow_cont_rot
         && !cde.compiled.pieces[sp].is_circle
         && !cde.compiled.pieces[sp].is_discrete_rot
     {
         let base_th = cde.compiled.pieces[sp].rot_bank[br as usize].theta_rad;
+        let nudge = (piece_diag * 0.01).clamp(0.25, 4.0);
         let mut best_cont: Option<(f64, f32, f32, f32)> = None;
-        for &d_rad in &[-0.024_f64, 0.024, -0.008, 0.008] {
+        for &d_rad in &[-0.048_f64, 0.048, -0.020, 0.020, -0.007, 0.007] {
             let th = (base_th + d_rad).rem_euclid(TAU);
             let e = cde.compiled.pieces[sp].entry_at_angle(th);
             let elo_y = margin - e.raw_aabb.min_y;
@@ -866,19 +875,24 @@ fn move_single_item_sparrow(
             if elo_y > ehi_y {
                 continue;
             }
-            let ny = safe_clamp(by, elo_y, ehi_y);
-            let mut nx = bx;
-            if cde.periodic_x.is_none() {
-                let lo_x = margin - e.raw_aabb.min_x;
-                let hi_x = (cde.active_len - margin) - e.raw_aabb.max_x;
-                if lo_x > hi_x {
-                    continue;
+            for &(ox, oy) in &[(0.0f32, 0.0f32), (-nudge, 0.0), (nudge, 0.0), (0.0, -nudge), (0.0, nudge)] {
+                let ny = safe_clamp(by + oy, elo_y, ehi_y);
+                let mut nx = bx + ox;
+                if cde.periodic_x.is_none() {
+                    let lo_x = margin - e.raw_aabb.min_x;
+                    let hi_x = (cde.active_len - margin) - e.raw_aabb.max_x;
+                    if lo_x > hi_x {
+                        continue;
+                    }
+                    nx = safe_clamp(nx, lo_x, hi_x);
                 }
-                nx = safe_clamp(nx, lo_x, hi_x);
-            }
-            let l = cde.eval_entry(&e, nx, ny, Some(id), Some(gls));
-            if l < bl && best_cont.as_ref().is_none_or(|c| l < c.3) {
-                best_cont = Some((th, nx, ny, l));
+                let l = cde.eval_entry(&e, nx, ny, Some(id), Some(gls));
+                if l < bl && best_cont.as_ref().is_none_or(|c| l < c.3) {
+                    best_cont = Some((th, nx, ny, l));
+                    if l == 0.0 {
+                        break;
+                    }
+                }
             }
         }
         if let Some((th, nx, ny, _)) = best_cont {
@@ -893,12 +907,14 @@ fn move_single_item_sparrow(
     }
 }
 
-/// Solves `n_target` complete sets inside `[0, sheet_l] x [0, sheet_w]` using the full
-/// `SetProfile -> Macro-First IFP/NFP BLF -> Sparrow-NG -> Cavity Filler Injection -> 3-DOF Compaction` pipeline.
+/// Solves `n_target` complete sets inside `[0, sheet_l] x [0, sheet_w]` using either a warm-start
+/// extended crystal seed (`<= 1.12 * L`) or the adaptive `Macro-First IFP/NFP BLF -> Sparrow-NG -> Cavity Filler -> 3-DOF` pipeline.
+#[allow(clippy::too_many_arguments)]
 pub fn solve_level_sparrow_ng(
     compiled: &CompiledProblem,
     profile: &SetProfile,
     prep: &PreparedProblem,
+    warm_seed: Option<&[PlacedInstance]>,
     n_target: usize,
     seed: u64,
     deadline: Instant,
@@ -908,6 +924,53 @@ pub fn solve_level_sparrow_ng(
         return None;
     }
     let sheet_l = compiled.sheet_l;
+    let pps = prep.pieces_per_set.max(1);
+
+    // Warm-start path: if Stage 2 already has an extended `n_target` crystal/jostle seed within `1.12 * L`
+    // (e.g. `6,328.8 mm` on `set_000948`!), load it directly instead of rebuilding cold BLF from scratch!
+    if let Some(ws) = warm_seed {
+        if ws.len() == n_target * pps {
+            let ws_max_x = ws
+                .iter()
+                .map(|i| i.aabb.max_x as f32)
+                .fold(sheet_l, f32::max);
+            if ws_max_x <= sheet_l * 1.12 {
+                let mut warm_cde =
+                    crate::solver::excavate::instances_to_cde(compiled, ws, ws_max_x.max(sheet_l));
+                compact_3dof_linearized(
+                    &mut warm_cde,
+                    !profile.is_discrete_rot,
+                    8,
+                    (Instant::now() + Duration::from_millis(120)).min(deadline),
+                    cancel,
+                );
+                if warm_cde.used_max_x() <= sheet_l && warm_cde.is_strictly_feasible() {
+                    warm_cde.active_len = sheet_l;
+                    if let Some(res) = export_verified_solution(&warm_cde, prep, n_target) {
+                        return Some(res);
+                    }
+                }
+                // Enter `optimize_cde_strip` strictly feasible at `warm_cde.used_max_x()` so iteration 1
+                // captures `best_feasible_snap` and shrinks `6,176 -> 6,093 -> 6,000 mm` smoothly via `shrink_layout_to` + Breathing!
+                warm_cde.active_len = warm_cde.used_max_x().max(sheet_l);
+                if optimize_cde_strip(
+                    &mut warm_cde,
+                    profile,
+                    prep,
+                    None,
+                    sheet_l,
+                    false,
+                    seed,
+                    deadline,
+                    cancel,
+                ) {
+                    return export_verified_solution(&warm_cde, prep, n_target);
+                }
+                return None;
+            }
+        }
+    }
+
     let rem_secs = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
     let blf_dl = (Instant::now() + Duration::from_secs_f64((rem_secs * 0.16).clamp(0.05, 1.40)))
         .min(deadline);
@@ -929,13 +992,14 @@ pub fn solve_level_sparrow_ng(
         )
         .unwrap_or_else(|| build_random_initial_cde(compiled, profile, prep, n_target, false, seed));
 
-        // Reserve room for fillers if fillers exceed ~10% of set area, otherwise target `sheet_l * 0.985`
+        // Adaptive macro target scaled by `filler_area_share` so 25..40 small/medium fillers fit cleanly inside `[0, sheet_l]`
         let macro_dl = (Instant::now()
             + Duration::from_secs_f64(
-                deadline.saturating_duration_since(Instant::now()).as_secs_f64() * 0.58,
+                deadline.saturating_duration_since(Instant::now()).as_secs_f64() * 0.56,
             ))
         .min(deadline);
-        let macro_target = sheet_l * 0.992;
+        let macro_ratio = (1.0 - 0.55 * profile.filler_area_share).clamp(0.90, 0.992) as f32;
+        let macro_target = sheet_l * macro_ratio;
         if macro_cde.used_max_x() > macro_target || !macro_cde.is_strictly_feasible() {
             macro_cde.active_len = macro_cde.used_max_x().max(macro_target);
             optimize_cde_strip(
@@ -970,7 +1034,14 @@ pub fn solve_level_sparrow_ng(
                 }
             }
         }
-        if !inject_fillers_into_cavities(&mut macro_cde, profile, prep, &fillers, cancel) {
+        if cancelled(cancel) || Instant::now() >= deadline {
+            return None;
+        }
+        let inj_dl = (Instant::now() + Duration::from_millis(850)).min(deadline);
+        if !inject_fillers_into_cavities(&mut macro_cde, profile, prep, &fillers, inj_dl, cancel) {
+            if cancelled(cancel) || Instant::now() >= deadline {
+                return None;
+            }
             // Any leftover filler that exceeded 1.25 * L is dropped inside [0, sheet_l] for Sparrow-NG to separate
             let mut rng = StdRng::seed_from_u64(seed ^ 0x517C_C1B7);
             let target_count = n_target * prep.pieces_per_set;
@@ -984,9 +1055,16 @@ pub fn solve_level_sparrow_ng(
             for set_id in 1..=n_target {
                 for (s, sp) in prep.problem.pieces.iter().enumerate() {
                     while placed_counts[set_id][s] < sp.quantity {
+                        if cancelled(cancel) || Instant::now() >= deadline {
+                            return None;
+                        }
                         placed_counts[set_id][s] += 1;
-                        if place_single_ifp_blf(&mut macro_cde, profile, s, set_id, 0.0, 4).is_none()
-                        {
+                        let placed_blf = if Instant::now() < inj_dl {
+                            place_single_ifp_blf(&mut macro_cde, profile, s, set_id, 0.0, 4).is_some()
+                        } else {
+                            false
+                        };
+                        if !placed_blf {
                             let r = profile.preferred_rots[s][0];
                             let rb = compiled.pieces[s].rot_bank[r as usize].raw_aabb;
                             let pt = macro_cde
@@ -1063,7 +1141,7 @@ pub fn minimize_strip_length_for_fixed_n(
         ))
     .min(deadline);
     let (best_insts, best_sol) =
-        solve_level_sparrow_ng(compiled, profile, prep, fixed_n, seed, init_dl, cancel)?;
+        solve_level_sparrow_ng(compiled, profile, prep, None, fixed_n, seed, init_dl, cancel)?;
 
     let mut cde = crate::solver::excavate::instances_to_cde(compiled, &best_insts, sheet_l);
     compact_3dof_linearized(&mut cde, !profile.is_discrete_rot, 8, deadline, cancel);
@@ -1172,6 +1250,7 @@ mod tests {
             &comp_r,
             &prof_r,
             &prep_r,
+            None,
             9,
             42,
             Instant::now() + Duration::from_secs(2),
@@ -1223,6 +1302,7 @@ mod tests {
                 &comp_l,
                 &prof_l,
                 &prep_l,
+                None,
                 6,
                 100 + s * 37,
                 Instant::now() + Duration::from_millis(2800),

@@ -42,7 +42,9 @@ pub fn solve_periodic_cylinder_for_n(
 
     // Rank candidate block sizes `k in {1, 2, 3, 4}` where `n_target / k >= 2` and `k * pps <= 120`
     let mut k_cands: Vec<usize> = (1..=4)
-        .filter(|&k| n_target / k >= 2 && k * prep.pieces_per_set <= 125)
+        .filter(|&k| {
+            n_target / k >= 2 && prep.scale.norm_pieces(k * prep.pieces_per_set) <= 125.0
+        })
         .collect();
     // Prefer `k` that divides `n_target` evenly or leaves smallest remainder, and `k >= 2` so pieces interlock across sets
     k_cands.sort_by_key(|&k| {

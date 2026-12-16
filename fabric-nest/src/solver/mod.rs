@@ -133,9 +133,11 @@ impl WorkBudget {
 }
 
 /// Dimensionless scale-normalized geometric parameters adapting area/grid thresholds across arbitrary `L x W` sheets.
+// shortcut: area_ratio không phân biệt tấm có tỷ lệ L/W cực đoan (18000×500 vẫn cho area_ratio = 1); nâng cấp theo aspect_ratio nếu holdout varied_lw hồi quy
 #[derive(Copy, Clone, Debug)]
 pub struct ScaleProfile {
     pub sheet_area: f64,
+    pub area_ratio: f64,
     pub char_len: f64,
     pub mean_piece_area: f64,
     pub w_scale: f64,
@@ -148,6 +150,8 @@ pub struct ScaleProfile {
 impl ScaleProfile {
     pub fn from_problem(problem: &Problem) -> Self {
         let sheet_area = problem.sheet_area().max(1.0);
+        // Floor at 0.55 (smallest real garment roll 4500x1100) so miniature toy test sheets don't inflate density 20x.
+        let area_ratio = (sheet_area / 9_000_000.0).clamp(0.55, 16.0);
         let pps = problem.pieces_per_set().max(1) as f64;
         let set_area = problem.set_area().max(1.0);
         let mean_piece_area = set_area / pps;
@@ -155,6 +159,7 @@ impl ScaleProfile {
         let w_scale = (problem.width / 1500.0).clamp(0.15, 8.0);
         Self {
             sheet_area,
+            area_ratio,
             char_len,
             mean_piece_area,
             w_scale,
@@ -163,6 +168,16 @@ impl ScaleProfile {
             small_piece_area: (sheet_area * (7_500.0 / 9_000_000.0)).min(mean_piece_area * 0.45),
             adaptive_bitset_cell: (problem.width / 250.0).max(0.5),
         }
+    }
+
+    #[inline]
+    pub fn norm_pieces(&self, total_pieces: usize) -> f64 {
+        (total_pieces as f64) / self.area_ratio
+    }
+
+    #[inline]
+    pub fn norm_sets(&self, n_sets: usize) -> f64 {
+        (n_sets as f64) / self.area_ratio
     }
 }
 
@@ -611,12 +626,13 @@ impl PreparedProblem {
             1.0
         };
         let n_est = ((problem.sheet_area() * 0.82) / problem.set_area().max(1.0)).floor() as usize;
-        let regime = if n_est <= 15
-            || (pieces.len() >= 11 && n_est <= 18)
-            || (mean_solidity < 0.855 && n_est <= 20)
+        let n_est_norm = scale.norm_sets(n_est);
+        let regime = if n_est_norm <= 15.0
+            || (pieces.len() >= 11 && n_est_norm <= 18.0)
+            || (mean_solidity < 0.855 && n_est_norm <= 20.0)
         {
             ProblemRegime::ConcaveFragmented
-        } else if n_est * pieces_per_set >= 500 || n_est >= 26 {
+        } else if scale.norm_pieces(n_est * pieces_per_set) >= 500.0 || n_est_norm >= 26.0 {
             ProblemRegime::HighPieceCrystal
         } else {
             ProblemRegime::Balanced
@@ -1796,7 +1812,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let now_orth = Instant::now();
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
-        && best_n * prep.pieces_per_set <= 650
+        && prep.scale.norm_pieces(best_n * prep.pieces_per_set) <= 650.0
         && now_orth + Duration::from_millis(120) < deadline
     {
         let orth_cap = Duration::from_secs_f64((safe_secs * 0.035 * thread_scale).clamp(0.15, 2.20));
@@ -1826,12 +1842,12 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let now_s1e = Instant::now();
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
-        && best_n * prep.pieces_per_set <= 490
+        && prep.scale.norm_pieces(best_n * prep.pieces_per_set) <= 490.0
         && prep.regime != ProblemRegime::HighPieceCrystal
-        && (best_n <= 18 || cur_util_after_1c < 0.80)
+        && (prep.scale.norm_sets(best_n) <= 18.0 || cur_util_after_1c < 0.80)
         && now_s1e + Duration::from_millis(160) < deadline
     {
-        let jostle_frac = if best_n <= 10 && problem.pieces.len() >= 10 {
+        let jostle_frac = if prep.scale.norm_sets(best_n) <= 10.0 && problem.pieces.len() >= 10 {
             0.22
         } else {
             0.14
@@ -1916,9 +1932,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_pro = Instant::now();
     let pro_n_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
-        15
+        15.0
     } else {
-        13
+        13.0
     };
     let pro_util_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
         0.798
@@ -1928,7 +1944,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && !huge(best_n)
-        && best_n <= pro_n_cap
+        && prep.scale.norm_sets(best_n) <= pro_n_cap
         && cur_util_pro < pro_util_cap
         && now_pro + Duration::from_millis(240) < deadline
     {
@@ -1989,8 +2005,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on ConcaveFragmented sets!) ---
     let now_after_tiling = Instant::now();
-    let low_n_high_types = (best_n <= 9 && problem.pieces.len() >= 10)
-        || (prep.regime == ProblemRegime::ConcaveFragmented && best_n <= 13);
+    let low_n_high_types = (prep.scale.norm_sets(best_n) <= 9.0 && problem.pieces.len() >= 10)
+        || (prep.regime == ProblemRegime::ConcaveFragmented && prep.scale.norm_sets(best_n) <= 13.0);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && (best_n == 0 || !huge(best_n))
@@ -2008,7 +2024,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         let s1b_floor = best_n.saturating_sub(1);
         let probe_floor = if best_n > 0
             && (low_n_high_types
-                || best_n * prep.pieces_per_set <= 650 && best_used_max_x > problem.length * 0.88
+                || prep.scale.norm_pieces(best_n * prep.pieces_per_set) <= 650.0
+                    && best_used_max_x > problem.length * 0.88
                 || best_used_max_x > problem.length * 0.95)
         {
             s1b_floor
@@ -2457,5 +2474,34 @@ mod tests {
             assert!(rep.valid, "gap={gap} invalid: {:?}", rep.errors);
             assert!(rep.n >= 4, "gap={gap} expected n >= 4 through full pipeline, got {}", rep.n);
         }
+    }
+
+    #[test]
+    fn scale_profile_normalizes_thresholds_across_sheet_sizes() {
+        let std_prob = read_problem_str(
+            r#"{"L": 6000, "W": 1500, "pieces": [{"id": "R", "quantity": 25, "vertices": [[0,0],[80,0],[80,60],[0,60]]}]}"#,
+        )
+        .unwrap();
+        let sp_std = ScaleProfile::from_problem(&std_prob);
+        assert_eq!(sp_std.area_ratio, 1.0);
+        assert_eq!(sp_std.norm_pieces(650), 650.0);
+        assert_eq!(sp_std.norm_sets(18), 18.0);
+
+        let small_roll = read_problem_str(
+            r#"{"L": 4500, "W": 1100, "pieces": [{"id": "R", "quantity": 25, "vertices": [[0,0],[80,0],[80,60],[0,60]]}]}"#,
+        )
+        .unwrap();
+        let sp_small = ScaleProfile::from_problem(&small_roll);
+        assert!((sp_small.area_ratio - 0.55).abs() < 1e-12);
+        // 11 sets on 4500x1100 (0.55x area) corresponds to 20 sets on 6000x1500 (> 12 -> not GiantMacroLowN).
+        assert!((sp_small.norm_sets(11) - 20.0).abs() < 1e-9);
+
+        let double_roll = read_problem_str(
+            r#"{"L": 9000, "W": 2000, "pieces": [{"id": "R", "quantity": 25, "vertices": [[0,0],[80,0],[80,60],[0,60]]}]}"#,
+        )
+        .unwrap();
+        let sp_big = ScaleProfile::from_problem(&double_roll);
+        assert!((sp_big.area_ratio - 2.0).abs() < 1e-12);
+        assert!((sp_big.norm_pieces(1300) - 650.0).abs() < 1e-9);
     }
 }

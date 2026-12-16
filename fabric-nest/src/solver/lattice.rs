@@ -5631,17 +5631,18 @@ fn try_variants_for_n(
     }
     let sheet_l = prep.problem.length;
     let found = AtomicBool::new(false);
-    let abort_ref = if n_sets * prep.pieces_per_set > 700 {
+    let abort_ref = if prep.scale.norm_pieces(n_sets * prep.pieces_per_set) > 700.0 {
         Some(&found)
     } else {
         None
     };
 
     // V11: V9 10-probe portfolio (`PROBES_10`) and V9 full set `0..22`; V10 extended variants are appended
-    // only on small instances (`<= 650` pieces) where their extra cost cannot starve the V9 search.
+    // only on small instances (`<= 650` normalized pieces) where their extra cost cannot starve the V9 search.
     const PROBES_10: [usize; 10] = [0, 1, 4, 6, 8, 11, 12, 15, 17, 21];
     const EXT_PROBES: [usize; 3] = [22, 24, 25];
-    let with_ext = n_sets * prep.pieces_per_set <= 650 && cells.has_extended();
+    let with_ext =
+        prep.scale.norm_pieces(n_sets * prep.pieces_per_set) <= 650.0 && cells.has_extended();
     let mut variant_list: Vec<usize> = if num_variants == PROBES_10.len() {
         PROBES_10.to_vec()
     } else {

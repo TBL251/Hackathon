@@ -383,7 +383,7 @@ pub fn solve_global_constructive(
     // evaluate the 4 width-knapsack variants once in parallel to pick the shortest `used_max_x`!
     if let Some(ref cur) = best_sol {
         let final_n = cur.len() / prep.pieces_per_set.max(1);
-        if final_n * prep.pieces_per_set > 650
+        if prep.scale.norm_pieces(final_n * prep.pieces_per_set) > 650.0
             && Instant::now() + std::time::Duration::from_millis(180) < deadline
         {
             let cur_mx = cur.iter().map(|i| i.aabb.max_x).fold(0.0_f64, f64::max);
@@ -527,7 +527,7 @@ fn try_pack_n_parallel(
         return None;
     }
     let strategies: [usize; 10] = [8, 9, 6, 7, 0, 1, 2, 3, 4, 5];
-    if n_sets * prep.pieces_per_set <= 650 {
+    if prep.scale.norm_pieces(n_sets * prep.pieces_per_set) <= 650.0 {
         strategies
             .par_iter()
             .filter_map(|&strat| {

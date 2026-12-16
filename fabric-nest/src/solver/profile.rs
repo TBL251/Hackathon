@@ -68,6 +68,7 @@ pub struct SoftCluster {
 pub struct SetProfile {
     pub num_types: usize,
     pub pieces_per_set: usize,
+    pub scale: crate::solver::ScaleProfile,
     pub set_area: f64,
     pub u_per_set: f64,
     pub n_est: usize,
@@ -379,6 +380,7 @@ impl SetProfile {
         Self {
             num_types,
             pieces_per_set,
+            scale: prep.scale,
             set_area,
             u_per_set,
             n_est,
@@ -438,13 +440,14 @@ impl SetProfile {
 
     #[inline]
     pub fn classify_group(&self, n_target: usize) -> SetGroup {
+        let n_norm = self.scale.norm_sets(n_target);
         if self.defect_area_ratio > 0.0 || self.pure_circles || self.rect_area_share >= 0.68 {
             SetGroup::FinalsOrSpecial
-        } else if n_target <= 12 {
+        } else if n_norm <= 12.0 {
             SetGroup::GiantMacroLowN
-        } else if self.num_types <= 8 && n_target >= 18 {
+        } else if self.num_types <= 8 && n_norm >= 18.0 {
             SetGroup::CrystalBand
-        } else if n_target * self.pieces_per_set >= 650 {
+        } else if self.scale.norm_pieces(n_target * self.pieces_per_set) >= 650.0 {
             SetGroup::UltraDense650
         } else if self.concave_area_share >= 0.85 {
             SetGroup::DeepConcave

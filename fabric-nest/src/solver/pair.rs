@@ -1777,7 +1777,7 @@ pub fn discover_continuous_macro_clusters(
         return (Vec::new(), extra_angles);
     }
 
-    let safe_gap = crate::solver::STAGE1_SAFE_GAP;
+    let safe_gap = prep.s1_gap;
     let sheet_w = prep.problem.width;
     let sheet_l = prep.problem.length;
     let set_area = prep.problem.set_area().max(1.0);

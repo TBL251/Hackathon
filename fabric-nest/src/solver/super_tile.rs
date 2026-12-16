@@ -21,7 +21,7 @@ use crate::solver::loss::{raw_pair_loss, GlsWeights};
 use crate::solver::{
     build_instance, instance_inside_sheet, instances_violate_gap, layout_used_max_x,
     translate_instance, update_instance_in_place, PlacedInstance, PreparedProblem, WorkBudget,
-    STAGE1_SAFE_GAP, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
 };
 use crate::spatial::SpatialIndex;
 
@@ -360,7 +360,7 @@ fn repack_remainder_items_nfp(
     let sheet_w = prep.problem.width;
     let margin = 1e-4;
     let pad = margin + 5e-4;
-    let safe_gap = STAGE1_SAFE_GAP;
+    let safe_gap = prep.s1_gap;
     let continuous = matches!(prep.problem.constraints.rotation, RotationPolicy::Continuous);
 
     let mut grid = SpatialIndex::new(
@@ -927,7 +927,7 @@ fn build_single_super_column(
     let sheet_l = prep.problem.length;
     let margin = 1e-4;
     let pad = margin + 5e-4;
-    let safe_gap = STAGE1_SAFE_GAP;
+    let safe_gap = prep.s1_gap;
 
     let mut counts = vec![0usize; n_specs];
     let mut insts: Vec<PlacedInstance> = Vec::with_capacity(24);
@@ -1366,7 +1366,7 @@ pub fn solve_super_column_cover(
     let sheet_l = prep.problem.length;
     let margin = 1e-4;
     let pad = margin + 5e-4;
-    let safe_gap = STAGE1_SAFE_GAP;
+    let safe_gap = prep.s1_gap;
 
     let demand: Vec<usize> = prep
         .problem

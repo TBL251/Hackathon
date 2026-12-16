@@ -13,8 +13,7 @@ use crate::solver::sparrow_ng::{
     compact_3dof_linearized, export_verified_solution, solve_level_sparrow_ng,
 };
 use crate::solver::{
-    build_instance, instances_to_solution, PlacedInstance, PreparedProblem, STAGE1_SAFE_GAP,
-    STAGE2_SHEET_MARGIN,
+    build_instance, instances_to_solution, PlacedInstance, PreparedProblem, STAGE2_SHEET_MARGIN,
 };
 use crate::verifier::verify_solution;
 
@@ -737,7 +736,6 @@ pub fn should_route_worker_to_v13_bandit(
     if w_id + reserved_compress >= num_workers {
         return false;
     }
-    let _ = STAGE1_SAFE_GAP;
     let _ = RotationPolicy::Continuous;
     let _ = Vec2::ZERO;
     let _ = instances_to_solution;

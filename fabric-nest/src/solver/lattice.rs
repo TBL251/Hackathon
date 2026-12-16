@@ -1223,7 +1223,7 @@ pub fn best_cells_for_spec_multi(
     if prep.n_max_strict * spec.quantity <= 1 || Instant::now() >= deadline {
         return empty();
     }
-    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let safe_gap = prep.s1_gap;
     let pp = &prep.pieces[spec_idx];
     let set_area = prep.problem.set_area().max(1.0);
     let curved_chord = detect_curved_arc_chord(prep, spec_idx);
@@ -1695,7 +1695,7 @@ fn attach_zero_period_co_guests(
     if prep.pieces.len() < 2 || Instant::now() >= deadline {
         return;
     }
-    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let safe_gap = prep.s1_gap;
     let continuous = matches!(prep.problem.constraints.rotation, RotationPolicy::Continuous);
 
     let mut guest_specs: Vec<usize> = (0..prep.pieces.len())
@@ -2692,7 +2692,7 @@ fn tuck_piece_leftmost(
     let w = prep.problem.width;
     let margin = 1e-4;
     let pad = margin + 5e-4;
-    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let safe_gap = prep.s1_gap;
 
     #[allow(clippy::type_complexity)]
     let mut best_cand: Option<(f64, f64, usize, f64, f64, f64, f64, f64)> = None;
@@ -2923,7 +2923,7 @@ fn tuck_piece_leftmost_nfp(
     let w = prep.problem.width;
     let margin = 1e-4;
     let pad = margin + 5e-4;
-    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let safe_gap = prep.s1_gap;
     let cur_used_x = layout_used_max_x(placed);
 
     #[allow(clippy::type_complexity)]
@@ -3991,7 +3991,7 @@ pub fn pack_lattice_for_n(
         return None;
     }
 
-    let safe_gap = prep.problem.constraints.gap.max(0.0) + 0.001;
+    let safe_gap = prep.s1_gap;
     let margin = 1e-4;
 
     // Pre-Reserved Continuous Roof Corridor (`v_mod in [12, 13, 14]` + V10 `variant 27`):

@@ -214,6 +214,8 @@ pub struct PreparedProblem {
     pub pieces: Vec<PreparedPiece>,
     pub pieces_per_set: usize,
     pub n_max_strict: usize,
+    pub s1_gap: f64,
+    pub s2_gap: f64,
     pub peer_pairs: Vec<PeerPairTemplate>,
     pub macro_clusters: Vec<MacroClusterTemplate>,
     pub scale: ScaleProfile,
@@ -232,6 +234,9 @@ impl PreparedProblem {
         let pieces_per_set = problem.pieces_per_set();
         let sheet_l = problem.length;
         let sheet_w = problem.width;
+        let base_gap = problem.constraints.gap.max(0.0);
+        let s1_gap = base_gap + 0.001;
+        let s2_gap = base_gap + 0.0005;
         let continuous_rot = matches!(problem.constraints.rotation, RotationPolicy::Continuous)
             && problem.constraints.piece_rotations.iter().all(|r| {
                 r.as_ref()
@@ -294,7 +299,7 @@ impl PreparedProblem {
                             })
                             .collect();
                         let outer_surrogate = if clean_poly.len() > 28 {
-                            Some(build_outer_surrogate(&clean_poly, 0.5005, 24))
+                            Some(build_outer_surrogate(&clean_poly, 0.5 * s1_gap, 24))
                         } else {
                             None
                         };
@@ -308,7 +313,7 @@ impl PreparedProblem {
                                 sheet_l,
                                 sheet_w,
                                 continuous_rot,
-                                STAGE1_SAFE_GAP,
+                                s1_gap,
                                 prep_deadline,
                             )
                         } else {
@@ -414,7 +419,7 @@ impl PreparedProblem {
                     pieces[g_idx].pivot,
                     &pieces[g_idx].candidate_angles,
                     want_slots,
-                    STAGE1_SAFE_GAP,
+                    s1_gap,
                     pocket_deadline,
                 );
                 if cand_slots.is_empty() {
@@ -431,7 +436,7 @@ impl PreparedProblem {
                                 pieces[g_idx].area,
                                 pieces[g_idx].pivot,
                                 &pieces[g_idx].candidate_angles,
-                                STAGE1_SAFE_GAP,
+                                s1_gap,
                                 pocket_deadline,
                             ) {
                                 cand_slots.push(pm);
@@ -444,7 +449,7 @@ impl PreparedProblem {
                     !host_claimed[h_idx].iter().any(|&(cth, coff, crad)| {
                         let dth = (cth - pm.host_theta).abs().rem_euclid(std::f64::consts::TAU);
                         let same_th = dth < 0.03 || (std::f64::consts::TAU - dth) < 0.03;
-                        same_th && coff.dist(pm.rel_offset) < (crad + g_rad) * 0.72 + STAGE1_SAFE_GAP
+                        same_th && coff.dist(pm.rel_offset) < (crad + g_rad) * 0.72 + s1_gap
                     })
                 });
                 if !cand_slots.is_empty() {
@@ -514,7 +519,7 @@ impl PreparedProblem {
                     pieces[g_idx].pivot,
                     &pieces[g_idx].candidate_angles,
                     sheet_w,
-                    STAGE1_SAFE_GAP,
+                    s1_gap,
                     prep_deadline,
                 ) {
                     if best_hm.as_ref().is_none_or(|b| hm.saved_area > b.saved_area) {
@@ -572,7 +577,7 @@ impl PreparedProblem {
                     &pieces[sb].candidate_angles,
                     sheet_w,
                     continuous_rot,
-                    STAGE1_SAFE_GAP,
+                    s1_gap,
                     peer_deadline,
                 )
             })
@@ -622,6 +627,8 @@ impl PreparedProblem {
             pieces,
             pieces_per_set,
             n_max_strict,
+            s1_gap,
+            s2_gap,
             peer_pairs,
             macro_clusters: Vec::new(),
             scale,
@@ -818,14 +825,14 @@ pub fn instance_inside_sheet(inst: &PlacedInstance, prep: &PreparedProblem, marg
             Shape::Polygon { .. } => polygon_polygon_dist(&inst.world_poly, dz),
             Shape::Circle { radius } => polygon_circle_dist(dz, inst.world_center, *radius),
         };
-        if d < STAGE1_SAFE_GAP {
+        if d < prep.s1_gap {
             return false;
         }
     }
     true
 }
 
-/// Level-3 Outer Surrogate fast safe-accept check (each outer surrogate encloses its polygon + 0.5005 mm).
+/// Level-3 Outer Surrogate fast safe-accept check (each outer surrogate encloses its polygon + `0.5 * s1_gap`).
 #[inline]
 pub fn outer_surrogates_disjoint(
     a: &PlacedInstance,
@@ -835,6 +842,7 @@ pub fn outer_surrogates_disjoint(
     if a.world_outer.is_empty() && b.world_outer.is_empty() {
         return false;
     }
+    let half_gap = 0.5 * prep.s1_gap;
     match (
         &prep.problem.pieces[a.spec_idx].shape,
         &prep.problem.pieces[b.spec_idx].shape,
@@ -853,17 +861,17 @@ pub fn outer_surrogates_disjoint(
             let need = if !a.world_outer.is_empty() && !b.world_outer.is_empty() {
                 0.0
             } else {
-                0.5005
+                half_gap
             };
             polygon_polygon_dist(pa, pb) > need
         }
         (Shape::Polygon { .. }, Shape::Circle { radius }) => {
             !a.world_outer.is_empty()
-                && polygon_circle_dist(&a.world_outer, b.world_center, radius + 0.5005) > 0.0
+                && polygon_circle_dist(&a.world_outer, b.world_center, radius + half_gap) > 0.0
         }
         (Shape::Circle { radius }, Shape::Polygon { .. }) => {
             !b.world_outer.is_empty()
-                && polygon_circle_dist(&b.world_outer, a.world_center, radius + 0.5005) > 0.0
+                && polygon_circle_dist(&b.world_outer, a.world_center, radius + half_gap) > 0.0
         }
         _ => false,
     }
@@ -1508,7 +1516,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     };
 
     // --- STAGE 0: Fast Exact Zero-Slack Boundary & Layer-0 Fast-Paths (< 15-450 ms) ---
-    let eff_stage2_gap = problem.constraints.gap.max(0.0) + 0.0005;
+    let eff_stage2_gap = prep.s2_gap;
     let rot_bank_steps = if problem.pieces.len() <= 16 && profile::quick_concave_share(&prep) >= 0.84 {
         96
     } else {

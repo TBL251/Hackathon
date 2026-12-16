@@ -1560,10 +1560,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     }
 
-    // Finals non-1mm kerf gap or per-piece grainline overrides: route cleanly through unified Fast-CDE + Sparrow-NG
-    // so legacy 1.001mm-hardcoded Stage 1 generators are cleanly bypassed without risking V9 golden paths.
-    let custom_finals_geom = (problem.constraints.gap - 1.0).abs() > 1e-6
-        || !problem.constraints.piece_rotations.is_empty()
+    // Per-piece grainline overrides or weighted-bundle objective route through Fast-CDE + Sparrow-NG;
+    // arbitrary kerf `gap` now runs through the full parameterized Stage 1 + Stage 2 pipeline.
+    let custom_finals_geom = !problem.constraints.piece_rotations.is_empty()
         || matches!(
             problem.constraints.objective,
             ObjectiveMode::MaxWeightedBundles { .. }
@@ -2424,5 +2423,39 @@ mod tests {
         let rep = verify_solution(&prob, &out.solution);
         assert!(rep.valid, "CW verification failed: {:?}", rep.errors);
         assert!(rep.n >= 5, "expected >= 5 CW sets packed cleanly, got {}", rep.n);
+    }
+
+    #[test]
+    fn full_pipeline_solves_non_1mm_gaps_validly_across_small_and_large_kerf() {
+        // Includes a 32-vertex polygon (exercising `outer_surrogate` with `0.5 * s1_gap`),
+        // a concave L-panel, and a circle across gap in {0.0, 0.2, 2.5, 5.0}.
+        let mut poly32 = Vec::with_capacity(32);
+        for k in 0..32 {
+            let a = std::f64::consts::TAU * (k as f64) / 32.0;
+            let r = if k % 4 == 0 { 42.0 } else { 50.0 };
+            poly32.push(format!("[{:.3},{:.3}]", 55.0 + r * a.cos(), 55.0 + r * a.sin()));
+        }
+        let poly32_str = poly32.join(",");
+        for gap in [0.0, 0.2, 2.5, 5.0] {
+            let raw = format!(
+                r#"{{"L": 900, "W": 360, "gap": {gap}, "pieces": [
+                    {{"id": "STAR32", "quantity": 1, "vertices": [{poly32_str}]}},
+                    {{"id": "L_CONC", "quantity": 2, "vertices": [[0,0],[120,0],[120,35],[35,35],[35,100],[0,100]]}},
+                    {{"id": "BTN", "quantity": 2, "radius": 18}}
+                ]}}"#
+            );
+            let prob = read_problem_str(&raw).unwrap();
+            let out = solve_problem(
+                &prob,
+                &SolveConfig {
+                    time_limit_secs: 0.9,
+                    seed: 42,
+                    ..SolveConfig::default()
+                },
+            );
+            let rep = verify_solution(&prob, &out.solution);
+            assert!(rep.valid, "gap={gap} invalid: {:?}", rep.errors);
+            assert!(rep.n >= 4, "gap={gap} expected n >= 4 through full pipeline, got {}", rep.n);
+        }
     }
 }

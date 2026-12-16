@@ -161,14 +161,13 @@ fn main() -> ExitCode {
         }
     };
 
+    let mut pool_builder = rayon::ThreadPoolBuilder::new().stack_size(16 << 20);
     if let Some(n) = cli.threads {
-        if let Err(err) = rayon::ThreadPoolBuilder::new()
-            .num_threads(n)
-            .build_global()
-        {
-            eprintln!("error: failed to configure thread pool: {err}");
-            return ExitCode::FAILURE;
-        }
+        pool_builder = pool_builder.num_threads(n);
+    }
+    if let Err(err) = pool_builder.build_global() {
+        eprintln!("error: failed to configure thread pool: {err}");
+        return ExitCode::FAILURE;
     }
 
     if cli.verify_only {

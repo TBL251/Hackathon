@@ -274,18 +274,42 @@ pub fn write_solution_to_writer<W: Write>(mut w: W, sol: &Solution) -> std::io::
     w.write_all(b"]}\n")
 }
 
-pub fn write_solution(path: &Path, sol: &Solution) -> Result<(), String> {
+fn temp_path_for(path: &Path) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".tmp");
+    std::path::PathBuf::from(os)
+}
+
+fn write_solution_direct(path: &Path, sol: &Solution) -> Result<(), String> {
+    let file =
+        File::create(path).map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+    let mut buf = BufWriter::with_capacity(256 * 1024, file);
+    write_solution_to_writer(&mut buf, sol)
+        .and_then(|()| buf.flush())
+        .map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+fn write_solution_with_renamer<F>(path: &Path, sol: &Solution, renamer: F) -> Result<(), String>
+where
+    F: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
         }
     }
-    let file = File::create(path)
-        .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-    let buf = BufWriter::with_capacity(256 * 1024, file);
-    write_solution_to_writer(buf, sol)
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))
+    let tmp = temp_path_for(path);
+    if write_solution_direct(&tmp, sol).is_ok() && renamer(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let res = write_solution_direct(path, sol);
+    let _ = fs::remove_file(&tmp);
+    res
+}
+
+pub fn write_solution(path: &Path, sol: &Solution) -> Result<(), String> {
+    write_solution_with_renamer(path, sol, |from, to| fs::rename(from, to))
 }
 
 pub fn solution_to_string(sol: &Solution) -> String {
@@ -425,5 +449,69 @@ mod tests {
         for entry in entries {
             read_problem(&entry.path()).unwrap();
         }
+    }
+
+    #[test]
+    fn write_solution_is_atomic() {
+        let dir = std::env::temp_dir().join(format!(
+            "fabric_nest_atomic_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("out.json");
+        let tmp_path = temp_path_for(&out_path);
+
+        // Pre-populate an older file at destination.
+        fs::write(&out_path, b"{\"placements\": []}\n").unwrap();
+
+        let sol = Solution {
+            placements: vec![Placement {
+                set_id: 1,
+                piece_id: "C1".into(),
+                shape: PlacedShape::Circle {
+                    center: Vec2::new(25.0, 35.0),
+                },
+            }],
+        };
+        write_solution(&out_path, &sol).unwrap();
+        assert!(!tmp_path.exists(), ".tmp file must be gone after atomic rename");
+        let parsed = read_solution(&out_path).unwrap();
+        assert_eq!(parsed.placements, sol.placements);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_solution_falls_back_when_rename_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "fabric_nest_fallback_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("out.json");
+        let tmp_path = temp_path_for(&out_path);
+
+        let sol = Solution {
+            placements: vec![Placement {
+                set_id: 1,
+                piece_id: "C1".into(),
+                shape: PlacedShape::Circle {
+                    center: Vec2::new(42.0, 64.0),
+                },
+            }],
+        };
+        write_solution_with_renamer(&out_path, &sol, |_from, _to| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated Windows rename lock",
+            ))
+        })
+        .unwrap();
+
+        assert!(!tmp_path.exists(), ".tmp file must be cleaned up after fallback");
+        let parsed = read_solution(&out_path).unwrap();
+        assert_eq!(parsed.placements, sol.placements);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

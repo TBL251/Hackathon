@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fabric_nest::io::{read_problem, read_solution, write_solution};
-use fabric_nest::model::Solution;
+use fabric_nest::model::{Problem, Solution};
 use fabric_nest::solver::{
     begin_run_epoch, solve_problem, take_best_snapshot_for, try_take_best_snapshot_for,
-    SolveConfig,
+    SolveConfig, SolveOutcome,
 };
 use fabric_nest::verifier::verify_solution;
 use fabric_nest::DEFAULT_TIME_LIMIT_SECS;
@@ -185,6 +185,35 @@ fn main() -> ExitCode {
     run_solve_mode(&cli.mode, &cfg)
 }
 
+fn reconcile_with_snapshot(prob: &Problem, epoch: u64, o: SolveOutcome) -> (Solution, String) {
+    if let Some((snap_n, snap_sol)) = take_best_snapshot_for(epoch) {
+        if snap_n > o.n {
+            let rep = verify_solution(prob, &snap_sol);
+            if rep.valid && rep.n > o.n {
+                eprintln!(
+                    "warning: solver returned n={} < verified snapshot n={}; writing snapshot",
+                    o.n, rep.n
+                );
+                let stats = format!(
+                    "n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
+                    rep.n,
+                    o.n_stage1,
+                    o.n_max_strict,
+                    rep.waste_area,
+                    rep.utilization,
+                    o.elapsed_secs
+                );
+                return (snap_sol, stats);
+            }
+        }
+    }
+    let stats = format!(
+        "n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
+        o.n, o.n_stage1, o.n_max_strict, o.waste_area, o.utilization, o.elapsed_secs
+    );
+    (o.solution, stats)
+}
+
 fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
     let prob = match read_problem(input) {
         Ok(p) => p,
@@ -232,22 +261,14 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
     let (solution, stats) = match rx.recv_timeout(hard) {
         Ok(o) => {
             let _ = handle.join();
-            let stats = format!(
-                "n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
-                o.n, o.n_stage1, o.n_max_strict, o.waste_area, o.utilization, o.elapsed_secs
-            );
-            (o.solution, stats)
+            reconcile_with_snapshot(&prob, epoch, o)
         }
         Err(e) => {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             // Give cooperative cancellation up to 300 ms to exit cleanly before moving on in --dir mode
             if let Ok(o) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
                 let _ = handle.join();
-                let stats = format!(
-                    "n={} (s1={}, ub={}) | WA={:.2} | util={:.4} | time={:.2}s",
-                    o.n, o.n_stage1, o.n_max_strict, o.waste_area, o.utilization, o.elapsed_secs
-                );
-                (o.solution, stats)
+                reconcile_with_snapshot(&prob, epoch, o)
             } else {
                 let (n, sol) = take_best_snapshot_for(epoch).unwrap_or((0, Solution::empty()));
                 let why = if matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout) {
@@ -457,5 +478,35 @@ mod tests {
         assert!(parse_args(to_args(&["fabric-nest"])).is_err());
         assert!(parse_args(to_args(&["fabric-nest", "--threads", "0", "a", "b"])).is_err());
         assert!(parse_args(to_args(&["fabric-nest", "--dir", "a", "b", "c"])).is_err());
+    }
+
+    #[test]
+    fn reconcile_prefers_larger_verified_snapshot() {
+        let prob = fabric_nest::io::read_problem_str(
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#,
+        )
+        .unwrap();
+        let snap_sol = fabric_nest::io::read_solution_str(
+            r#"{"placements":[
+                {"set_id":1,"piece_id":"C","center":[40,50]},
+                {"set_id":2,"piece_id":"C","center":[100,50]}
+            ]}"#,
+        )
+        .unwrap();
+        let ep = begin_run_epoch();
+        fabric_nest::solver::publish_best(2, &snap_sol);
+
+        let weaker = SolveOutcome {
+            solution: Solution::empty(),
+            n: 0,
+            n_stage1: 1,
+            n_max_strict: 10,
+            waste_area: prob.sheet_area(),
+            utilization: 0.0,
+            elapsed_secs: 0.1,
+        };
+        let (chosen, stats) = reconcile_with_snapshot(&prob, ep, weaker);
+        assert_eq!(chosen.placements.len(), 2);
+        assert!(stats.starts_with("n=2 "));
     }
 }

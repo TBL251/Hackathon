@@ -83,6 +83,12 @@ def main():
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--shard", type=str, default=None, help="1-indexed shard k/m, e.g. 1/4")
     ap.add_argument("--csv", type=Path, default=None)
+    ap.add_argument(
+        "--trace-dir",
+        type=Path,
+        default=None,
+        help="directory to save per-test stderr (<stem>.trace.log); auto-saved to --out-dir when FABRIC_NEST_TRACE is set",
+    )
     args = ap.parse_args()
 
     if not args.bin.exists():
@@ -121,6 +127,13 @@ def main():
         t0 = time.perf_counter()
         proc, peak_mb = run_with_peak_mb(cmd)
         elapsed = time.perf_counter() - t0
+
+        trace_env = os.environ.get("FABRIC_NEST_TRACE", "").strip().lower()
+        trace_on = args.trace_dir is not None or (trace_env not in ("", "0", "false"))
+        if trace_on:
+            t_dir = args.trace_dir if args.trace_dir is not None else args.out_dir
+            t_dir.mkdir(parents=True, exist_ok=True)
+            (t_dir / f"{in_file.stem}.trace.log").write_text(proc.stderr or "", encoding="utf-8")
 
         v_proc = subprocess.run(
             [str(args.bin), "--verify-only", str(in_file), str(out_file)],

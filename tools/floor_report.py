@@ -6,8 +6,11 @@ import csv
 import glob
 import json
 import math
+import os
+import platform
 import shutil
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -158,6 +161,19 @@ def classify_floor(util: float, req_util_80: float, feas_cap: float) -> str:
     return "below_infeasible"
 
 
+def detect_git_info(root: Path) -> tuple[str, str]:
+    def _git(*cmd: str) -> str:
+        try:
+            r = subprocess.run(["git", *cmd], cwd=root, capture_output=True, text=True, timeout=3)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    commit = _git("rev-parse", "--short", "HEAD") or "unknown"
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD") or "detached"
+    return branch, commit
+
+
 def run_report(args) -> int:
     base = load_baseline(args.baseline)
     csv_files = sorted(glob.glob(args.csv_glob))
@@ -228,8 +244,21 @@ def run_report(args) -> int:
     ge85 = sum(1 for u in utils_pct if u >= 85.0 - 1e-7)
     ge90 = sum(1 for u in utils_pct if u >= 90.0 - 1e-7)
 
+    root = Path(__file__).resolve().parent.parent
+    branch, commit = detect_git_info(root)
+    label = args.label or branch
+    host = args.host or platform.node() or "unknown-host"
+    threads = args.threads if args.threads is not None else (os.cpu_count() or 0)
+    tl_str = f"{args.time_limit:g}s" if args.time_limit is not None else f"<={args.hard_time_cap:g}s"
+
     lines = []
-    lines.append(f"# V10 Cloud Benchmark & Floor-80% Audit ({valid_cnt}/{cnt} VALID)\n")
+    lines.append(
+        f"# Fabric-Nest Benchmark & Floor-80% Audit — `{label}` @ `{commit}` ({valid_cnt}/{cnt} VALID)\n"
+    )
+    lines.append(
+        f"- Provenance: version=`{label}` | commit=`{commit}` | host=`{host}` | threads=`{threads}` "
+        f"| runs=`{args.runs}` | time_limit=`{tl_str}` | csv_shards=`{len(csv_files)}`"
+    )
     peaks = [float(r["peak_mb"]) for r in raw_rows.values() if r.get("peak_mb")]
     mem = f" | Peak memory: max `{max(peaks):.0f} MB` (mean `{statistics.mean(peaks):.0f} MB`)" if peaks else ""
     lines.append(f"- Valid solutions: `{valid_cnt}/{cnt}` | Max elapsed: `{max(times):.2f}s` (mean `{statistics.mean(times):.2f}s`){mem}")
@@ -380,6 +409,11 @@ def main():
     ap.add_argument("--feas-cap", type=float, default=0.885)
     ap.add_argument("--hard-time-cap", type=float, default=120.0)
     ap.add_argument("--max-regressions", type=int, default=None)
+    ap.add_argument("--label", type=str, default=None, help="version/branch label for report header")
+    ap.add_argument("--host", type=str, default=None, help="machine identifier for report header")
+    ap.add_argument("--threads", type=int, default=None, help="thread count used during benchmark")
+    ap.add_argument("--runs", type=int, default=1, help="number of benchmark repetitions summarized")
+    ap.add_argument("--time-limit", type=float, default=None, help="per-file --time-limit used")
     args = ap.parse_args()
 
     # Quick built-in self-check on floor classification boundary conditions

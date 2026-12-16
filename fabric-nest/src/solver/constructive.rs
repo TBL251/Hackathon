@@ -17,7 +17,7 @@ use crate::geom::{RigidTransform, Vec2};
 use crate::model::Shape;
 use crate::solver::{
     build_instance, chunk_pair_clear_dx, instances_violate_gap, translate_instance, PlacedInstance,
-    PreparedProblem, STAGE1_SAFE_GAP,
+    PreparedProblem,
 };
 use crate::spatial::SpatialIndex;
 
@@ -486,7 +486,7 @@ fn instance_inside_sheet_len(
             Shape::Polygon { .. } => polygon_polygon_dist(&cand.world_poly, dz),
             Shape::Circle { radius } => polygon_circle_dist(dz, cand.world_center, *radius),
         };
-        if d < STAGE1_SAFE_GAP {
+        if d < prep.s1_gap {
             return false;
         }
     }
@@ -585,7 +585,7 @@ fn slide_pocket_tuck(
             valid_y0 + rp.off_y,
             rp.off_x,
             good_x + rp.off_x,
-            STAGE1_SAFE_GAP,
+            prep.s1_gap,
             cands,
             &mut nfp_ivs,
         ) {
@@ -604,7 +604,7 @@ fn slide_pocket_tuck(
                     prep,
                     sheet_len,
                     margin,
-                    STAGE1_SAFE_GAP,
+                    prep.s1_gap,
                 ) {
                     good_x = cand_x0;
                     nfp_jumped = true;
@@ -631,7 +631,7 @@ fn slide_pocket_tuck(
                 prep,
                 sheet_len,
                 margin,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
             ) {
                 good_x = try_x;
                 if good_x <= 1e-6 {
@@ -661,7 +661,7 @@ fn slide_pocket_tuck(
                 prep,
                 sheet_len,
                 margin,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
             ) {
                 good_x = mid_x;
             } else {
@@ -698,7 +698,7 @@ fn slide_pocket_tuck(
             prep,
             sheet_len,
             margin,
-            STAGE1_SAFE_GAP,
+            prep.s1_gap,
         ) {
             good_y = try_y;
             if (good_y - wall_y).abs() <= 1e-6 {
@@ -727,7 +727,7 @@ fn slide_pocket_tuck(
                 prep,
                 sheet_len,
                 margin,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
             ) {
                 good_y = mid_y;
             } else {
@@ -756,7 +756,7 @@ fn slide_pocket_tuck(
                 prep,
                 sheet_len,
                 margin,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
             ) {
                 good_x = try_x;
                 if good_x <= 1e-6 {
@@ -785,7 +785,7 @@ fn slide_pocket_tuck(
                     prep,
                     sheet_len,
                     margin,
-                    STAGE1_SAFE_GAP,
+                    prep.s1_gap,
                 ) {
                     good_x = mid_x;
                 } else {
@@ -825,7 +825,7 @@ fn slide_pocket_tuck(
                     prep,
                     sheet_len,
                     margin,
-                    STAGE1_SAFE_GAP,
+                    prep.s1_gap,
                 ) {
                     good_x = tx;
                     good_y = ty;
@@ -850,7 +850,7 @@ fn slide_pocket_tuck(
             good_y + rp.off_y,
             rp.off_x,
             good_x + rp.off_x,
-            STAGE1_SAFE_GAP,
+            prep.s1_gap,
             cands,
             &mut nfp_ivs,
         ) {
@@ -869,7 +869,7 @@ fn slide_pocket_tuck(
                     prep,
                     sheet_len,
                     margin,
-                    STAGE1_SAFE_GAP,
+                    prep.s1_gap,
                 ) {
                     good_x = cand_x0;
                 }
@@ -971,7 +971,7 @@ fn build_width_knapsack_order(
     };
 
     let w = prep.problem.width;
-    let gap = STAGE1_SAFE_GAP;
+    let gap = prep.s1_gap;
     let area_cut = (prep.problem.set_area() * 0.015).clamp(2200.0, 5500.0);
     let is_arc: Vec<bool> = (0..n_specs)
         .map(|s| crate::solver::lattice::detect_curved_arc_chord(prep, s).is_some())
@@ -1363,7 +1363,7 @@ fn pack_n_single_strategy_len(
                             prep,
                             l,
                             margin,
-                            STAGE1_SAFE_GAP,
+                            prep.s1_gap,
                         ) {
                             matched = Some((hi, g_r_opt, test));
                             break;
@@ -1478,12 +1478,12 @@ fn pack_n_single_strategy_len(
                                 for inst in &placed[sf..] {
                                     push_py(
                                         &mut cand_ys,
-                                        inst.aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4,
+                                        inst.aabb.max_y + prep.s1_gap - margin + 5e-4,
                                         2.5,
                                     );
                                     push_py(
                                         &mut cand_ys,
-                                        inst.aabb.min_y - comb_h - STAGE1_SAFE_GAP - margin - 5e-4,
+                                        inst.aabb.min_y - comb_h - prep.s1_gap - margin - 5e-4,
                                         2.5,
                                     );
                                     if cand_ys.len() >= 14 {
@@ -1523,7 +1523,7 @@ fn pack_n_single_strategy_len(
                                     prep,
                                     l,
                                     margin,
-                                    STAGE1_SAFE_GAP,
+                                    prep.s1_gap,
                                 ) {
                                     return false;
                                 }
@@ -1536,7 +1536,7 @@ fn pack_n_single_strategy_len(
                                     prep,
                                     l,
                                     margin,
-                                    STAGE1_SAFE_GAP,
+                                    prep.s1_gap,
                                 )
                             };
 
@@ -1589,7 +1589,7 @@ fn pack_n_single_strategy_len(
                                     {
                                         break;
                                     }
-                                    let ubox = ca.aabb.union(cb.aabb).expanded(STAGE1_SAFE_GAP);
+                                    let ubox = ca.aabb.union(cb.aabb).expanded(prep.s1_gap);
                                     grid.query(ubox, usize::MAX, &mut cands);
                                     flush_ys.clear();
                                     let mut jump_x: Option<f64> = None;
@@ -1598,13 +1598,13 @@ fn pack_n_single_strategy_len(
                                             &ca,
                                             &placed[nid],
                                             prep,
-                                            STAGE1_SAFE_GAP,
+                                            prep.s1_gap,
                                         );
                                         let hit_b = instances_violate_gap(
                                             &cb,
                                             &placed[nid],
                                             prep,
-                                            STAGE1_SAFE_GAP,
+                                            prep.s1_gap,
                                         );
                                         if hit_a || hit_b {
                                             let mut clr = 0.0_f64;
@@ -1612,19 +1612,19 @@ fn pack_n_single_strategy_len(
                                                 clr = clr.max(chunk_pair_clear_dx(
                                                     &ca,
                                                     &placed[nid],
-                                                    STAGE1_SAFE_GAP,
+                                                    prep.s1_gap,
                                                 ));
                                             }
                                             if hit_b {
                                                 clr = clr.max(chunk_pair_clear_dx(
                                                     &cb,
                                                     &placed[nid],
-                                                    STAGE1_SAFE_GAP,
+                                                    prep.s1_gap,
                                                 ));
                                             }
                                             let rx = x0_est + clr + 0.08;
                                             jump_x = Some(jump_x.map_or(rx, |c: f64| c.max(rx)));
-                                            let yup = placed[nid].aabb.max_y + STAGE1_SAFE_GAP
+                                            let yup = placed[nid].aabb.max_y + prep.s1_gap
                                                 - margin
                                                 + 5e-4;
                                             if yup >= 0.0
@@ -1635,7 +1635,7 @@ fn pack_n_single_strategy_len(
                                             }
                                             let ydn = placed[nid].aabb.min_y
                                                 - comb_h
-                                                - STAGE1_SAFE_GAP
+                                                - prep.s1_gap
                                                 - margin
                                                 - 5e-4;
                                             if ydn >= 0.0
@@ -1881,7 +1881,7 @@ fn pack_n_single_strategy_len(
                                     prep,
                                     l,
                                     margin,
-                                    STAGE1_SAFE_GAP,
+                                    prep.s1_gap,
                                 ) {
                                     let wall_y = if flip_y {
                                         (max_y0 - (test.aabb.min_y - margin)).abs()
@@ -2015,8 +2015,8 @@ fn pack_n_single_strategy_len(
             if total <= 520 && !placed.is_empty() {
                 let start_f = placed.len().saturating_sub(24);
                 for inst in &placed[start_f..] {
-                    let y_up = inst.aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4;
-                    let y_dn = inst.aabb.min_y - rp.ph - STAGE1_SAFE_GAP - margin - 5e-4;
+                    let y_up = inst.aabb.max_y + prep.s1_gap - margin + 5e-4;
+                    let y_dn = inst.aabb.min_y - rp.ph - prep.s1_gap - margin - 5e-4;
                     push_y_uniq(&mut cand_ys, y_up, 2.2);
                     push_y_uniq(&mut cand_ys, y_dn, 2.2);
                     let vp = &inst.world_poly;
@@ -2038,10 +2038,10 @@ fn pack_n_single_strategy_len(
                             }
                         }
                         if let Some((_, sy)) = best_shelf {
-                            push_y_uniq(&mut cand_ys, sy + STAGE1_SAFE_GAP - margin + 5e-4, 2.5);
+                            push_y_uniq(&mut cand_ys, sy + prep.s1_gap - margin + 5e-4, 2.5);
                             push_y_uniq(
                                 &mut cand_ys,
-                                sy - rp.ph - STAGE1_SAFE_GAP - margin - 5e-4,
+                                sy - rp.ph - prep.s1_gap - margin - 5e-4,
                                 2.5,
                             );
                         }
@@ -2100,17 +2100,17 @@ fn pack_n_single_strategy_len(
                         set_id,
                         Vec2::new(x0_est + rp.off_x, y0_est + rp.off_y),
                     );
-                    grid.query(cand.aabb.expanded(STAGE1_SAFE_GAP), usize::MAX, &mut cands);
+                    grid.query(cand.aabb.expanded(prep.s1_gap), usize::MAX, &mut cands);
                     flush_ys.clear();
                     let mut jump_to_x: Option<f64> = None;
                     for &nid in &cands {
-                        if instances_violate_gap(&cand, &placed[nid], prep, STAGE1_SAFE_GAP) {
+                        if instances_violate_gap(&cand, &placed[nid], prep, prep.s1_gap) {
                             let clear_dx =
-                                chunk_pair_clear_dx(&cand, &placed[nid], STAGE1_SAFE_GAP);
+                                chunk_pair_clear_dx(&cand, &placed[nid], prep.s1_gap);
                             let req_x = x0_est + clear_dx + 0.08;
                             jump_to_x = Some(jump_to_x.map_or(req_x, |cur: f64| cur.max(req_x)));
 
-                            let y_up = placed[nid].aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4;
+                            let y_up = placed[nid].aabb.max_y + prep.s1_gap - margin + 5e-4;
                             if y_up >= 0.0
                                 && y_up <= max_y0
                                 && (y_up - y0_est).abs() <= flush_snap_tol
@@ -2118,7 +2118,7 @@ fn pack_n_single_strategy_len(
                                 flush_ys.push(y_up);
                             }
                             let y_dn =
-                                placed[nid].aabb.min_y - rp.ph - STAGE1_SAFE_GAP - margin - 5e-4;
+                                placed[nid].aabb.min_y - rp.ph - prep.s1_gap - margin - 5e-4;
                             if y_dn >= 0.0
                                 && y_dn <= max_y0
                                 && (y_dn - y0_est).abs() <= flush_snap_tol
@@ -2144,7 +2144,7 @@ fn pack_n_single_strategy_len(
                                 prep,
                                 l,
                                 margin,
-                                STAGE1_SAFE_GAP,
+                                prep.s1_gap,
                             ) {
                                 snapped = Some((x0_est, fy));
                                 break;
@@ -2170,7 +2170,7 @@ fn pack_n_single_strategy_len(
                             prep,
                             l,
                             margin,
-                            STAGE1_SAFE_GAP,
+                            prep.s1_gap,
                         ) {
                             valid_spot = Some((nx, y0_est));
                             break;
@@ -2215,7 +2215,7 @@ fn pack_n_single_strategy_len(
                         prep,
                         l,
                         margin,
-                        STAGE1_SAFE_GAP,
+                        prep.s1_gap,
                     ) {
                         vx = try_x;
                         if vx <= 1e-4 {
@@ -2244,7 +2244,7 @@ fn pack_n_single_strategy_len(
                             prep,
                             l,
                             margin,
-                            STAGE1_SAFE_GAP,
+                            prep.s1_gap,
                         ) {
                             vx = mx;
                         } else {
@@ -2357,11 +2357,11 @@ fn pack_n_single_strategy_len(
                             set_id,
                             Vec2::new(x0_est + rp.off_x, y0_est + rp.off_y),
                         );
-                        grid.query(cand.aabb.expanded(STAGE1_SAFE_GAP), usize::MAX, &mut cands);
+                        grid.query(cand.aabb.expanded(prep.s1_gap), usize::MAX, &mut cands);
                         let mut jump_x: Option<f64> = None;
                         for &nid in &cands {
-                            if instances_violate_gap(&cand, &placed[nid], prep, STAGE1_SAFE_GAP) {
-                                let cdx = chunk_pair_clear_dx(&cand, &placed[nid], STAGE1_SAFE_GAP);
+                            if instances_violate_gap(&cand, &placed[nid], prep, prep.s1_gap) {
+                                let cdx = chunk_pair_clear_dx(&cand, &placed[nid], prep.s1_gap);
                                 let rx = x0_est + cdx + 0.08;
                                 jump_x = Some(jump_x.map_or(rx, |c: f64| c.max(rx)));
                             }
@@ -2401,7 +2401,7 @@ fn pack_n_single_strategy_len(
                 prep,
                 l,
                 margin,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
             ) {
                 let final_vx = (final_inst.aabb.min_x - margin).max(0.0);
                 let is_long_panel = rp.pw.max(rp.ph) > 240.0;

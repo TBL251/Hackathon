@@ -21,7 +21,7 @@ use crate::model::{RotationPolicy, Shape};
 use crate::solver::lattice::{detect_curved_arc_chord, LatticeCell};
 use crate::solver::{
     build_instance, chunk_pair_clear_dx, instances_violate_gap, layout_used_max_x,
-    translate_instance, PlacedInstance, PreparedProblem, STAGE1_SAFE_GAP,
+    translate_instance, PlacedInstance, PreparedProblem,
 };
 use crate::spatial::SpatialIndex;
 
@@ -2136,7 +2136,7 @@ pub fn append_sets_skyline(
                     cells,
                     &one_set_demand,
                     decomp_mode,
-                    STAGE1_SAFE_GAP,
+                    prep.s1_gap,
                 );
                 let small_first = strat >= 6;
                 bricks.sort_by(|a, b| {
@@ -2197,7 +2197,7 @@ pub fn append_sets_skyline(
                         &mut grid,
                         &mut cands,
                         &mut ys_buf,
-                        STAGE1_SAFE_GAP,
+                        prep.s1_gap,
                     ) {
                         return None;
                     }
@@ -2238,7 +2238,7 @@ pub fn append_sets_skyline(
                 cells,
                 &cur_insts,
                 l,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
                 deadline,
             ) {
                 if mx <= l {
@@ -2490,7 +2490,7 @@ pub fn solve_extended_jostle_seeds(
         }
         let decomp_mode = w_id % 4;
         let bricks =
-            decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, STAGE1_SAFE_GAP);
+            decompose_demand_into_bricks(prep, cells, &demand, decomp_mode, prep.s1_gap);
         if bricks.is_empty() {
             return;
         }
@@ -2529,7 +2529,7 @@ pub fn solve_extended_jostle_seeds(
             w_id % 2 == 1,
             ext_length,
             total_pieces,
-            STAGE1_SAFE_GAP,
+            prep.s1_gap,
             deadline,
         ) else {
             return;
@@ -2581,7 +2581,7 @@ pub fn solve_extended_jostle_seeds(
                 &orient_biases,
                 best_mx,
                 total_pieces,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
                 deadline,
             ) {
                 if jmx + 0.5 < best_mx {
@@ -2650,7 +2650,7 @@ pub fn solve_extended_jostle_seeds(
                 iter % 4 == 2,
                 cap_len,
                 total_pieces,
-                STAGE1_SAFE_GAP,
+                prep.s1_gap,
                 deadline,
             ) {
                 if nmx <= best_mx + 22.0 && Instant::now() < deadline {
@@ -2661,7 +2661,7 @@ pub fn solve_extended_jostle_seeds(
                         &cand_biases,
                         nmx,
                         total_pieces,
-                        STAGE1_SAFE_GAP,
+                        prep.s1_gap,
                         deadline,
                     ) {
                         if jmx < nmx {

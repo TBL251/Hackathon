@@ -7,7 +7,7 @@ use crate::geom::{Aabb, RigidTransform, Vec2};
 use crate::model::RotationPolicy;
 use crate::solver::{
     build_instance, chunk_pair_clear_dx, instance_inside_sheet, instances_violate_gap,
-    translate_instance, PlacedInstance, PreparedProblem, STAGE1_SAFE_GAP,
+    translate_instance, PlacedInstance, PreparedProblem,
 };
 use crate::spatial::SpatialIndex;
 
@@ -114,7 +114,7 @@ pub fn solve_periodic_tiling(
             let area_min_pitch =
                 ((k as f64) * prep.problem.set_area() / prep.problem.width.max(1.0)) * 0.94;
             let lo_bound = area_min_pitch.max(1.0).min(block_span);
-            let hi_bound = block_span + STAGE1_SAFE_GAP + 0.05;
+            let hi_bound = block_span + prep.s1_gap + 0.05;
 
             let pitch = if max_x + lo_bound <= prep.problem.length && k < prep.n_max_strict {
                 find_interlocking_pitch(prep, &block, block_span, lo_bound, hi_bound, deadline)
@@ -172,12 +172,12 @@ pub fn solve_periodic_tiling(
                     let span1 = (b1_max_x - b1_min_x).max(1.0);
                     if b1_max_x <= prep.problem.length {
                         let lo1 = area_min_pitch.max(1.0).min(span1);
-                        let hi1 = span1 + STAGE1_SAFE_GAP + 0.05;
+                        let hi1 = span1 + prep.s1_gap + 0.05;
                         let mut pitch1 =
                             find_interlocking_pitch(prep, &block1, span1, lo1, hi1, deadline);
                         // Ensure shifted copies c = 1, 2 of `block1` also stay clear of `block0`
                         while blocks_conflict_at_shift(prep, &block, &block1, pitch1)
-                            && pitch1 < span1 + STAGE1_SAFE_GAP + 4.0
+                            && pitch1 < span1 + prep.s1_gap + 4.0
                         {
                             if Instant::now() >= deadline {
                                 break;
@@ -269,12 +269,12 @@ fn blocks_conflict_at_shift(
             };
             let mut sb_opt: Option<PlacedInstance> = None;
             for a in prefix {
-                if !a.aabb.expanded(STAGE1_SAFE_GAP).intersects(shifted_aabb) {
+                if !a.aabb.expanded(prep.s1_gap).intersects(shifted_aabb) {
                     continue;
                 }
                 let sb =
                     sb_opt.get_or_insert_with(|| translate_instance(b, b.set_id, Vec2::new(s, 0.0)));
-                if instances_violate_gap(a, sb, prep, STAGE1_SAFE_GAP) {
+                if instances_violate_gap(a, sb, prep, prep.s1_gap) {
                     return true;
                 }
             }
@@ -304,12 +304,12 @@ fn find_interlocking_pitch(
                 };
                 let mut shifted_opt: Option<PlacedInstance> = None;
                 for a in block {
-                    if !a.aabb.expanded(STAGE1_SAFE_GAP).intersects(shifted_aabb) {
+                    if !a.aabb.expanded(prep.s1_gap).intersects(shifted_aabb) {
                         continue;
                     }
                     let sb = shifted_opt
                         .get_or_insert_with(|| translate_instance(b, b.set_id, Vec2::new(s, 0.0)));
-                    if instances_violate_gap(a, sb, prep, STAGE1_SAFE_GAP) {
+                    if instances_violate_gap(a, sb, prep, prep.s1_gap) {
                         return true;
                     }
                 }
@@ -320,7 +320,7 @@ fn find_interlocking_pitch(
 
     while shift_conflicts(hi) && hi < block_span * 2.0 + 10.0 {
         if Instant::now() >= deadline {
-            return block_span + STAGE1_SAFE_GAP + 1.0;
+            return block_span + prep.s1_gap + 1.0;
         }
         hi += 2.0;
     }
@@ -519,7 +519,7 @@ fn pack_compact_block_variant(
                             &mut cands,
                             prep,
                             margin,
-                            STAGE1_SAFE_GAP,
+                            prep.s1_gap,
                         ) {
                             matched_idx = Some(hi);
                             chosen_guest = Some(cand);
@@ -638,7 +638,7 @@ fn pack_compact_block_variant(
                                     &mut cands,
                                     prep,
                                     margin,
-                                    STAGE1_SAFE_GAP,
+                                    prep.s1_gap,
                                 )
                             {
                                 pair_inst = Some((target, cand));
@@ -820,12 +820,12 @@ fn place_atomic_pair_leftmost(
     for inst in placed.iter().rev().take(16) {
         push_y(
             &mut cand_ys,
-            inst.aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4,
+            inst.aabb.max_y + prep.s1_gap - margin + 5e-4,
             2.5,
         );
         push_y(
             &mut cand_ys,
-            inst.aabb.min_y - comb_h - STAGE1_SAFE_GAP - margin - 5e-4,
+            inst.aabb.min_y - comb_h - prep.s1_gap - margin - 5e-4,
             2.5,
         );
     }
@@ -843,11 +843,11 @@ fn place_atomic_pair_leftmost(
             let pa = Vec2::new(tx + off_x, ty + off_y);
             let pb = pa + tpl.rel_offset;
             let ca = translate_instance(&proto_a, set_id_a, pa);
-            if !is_valid_placement(&ca, placed, g_ref, cb, prep, margin, STAGE1_SAFE_GAP) {
+            if !is_valid_placement(&ca, placed, g_ref, cb, prep, margin, prep.s1_gap) {
                 return false;
             }
             let c_b = translate_instance(&proto_b, set_id_b, pb);
-            is_valid_placement(&c_b, placed, g_ref, cb, prep, margin, STAGE1_SAFE_GAP)
+            is_valid_placement(&c_b, placed, g_ref, cb, prep, margin, prep.s1_gap)
         };
 
     let mut best_spot: Option<(f64, f64, f64, f64)> = None;
@@ -874,7 +874,7 @@ fn place_atomic_pair_leftmost(
                 break;
             }
             grid.query(
-                ca.aabb.union(cb.aabb).expanded(STAGE1_SAFE_GAP),
+                ca.aabb.union(cb.aabb).expanded(prep.s1_gap),
                 usize::MAX,
                 cands,
             );
@@ -882,22 +882,22 @@ fn place_atomic_pair_leftmost(
             let mut fy_up: Option<f64> = None;
             let mut fy_dn: Option<f64> = None;
             for &nid in cands.iter() {
-                let ha = instances_violate_gap(&ca, &placed[nid], prep, STAGE1_SAFE_GAP);
-                let hb = instances_violate_gap(&cb, &placed[nid], prep, STAGE1_SAFE_GAP);
+                let ha = instances_violate_gap(&ca, &placed[nid], prep, prep.s1_gap);
+                let hb = instances_violate_gap(&cb, &placed[nid], prep, prep.s1_gap);
                 if ha || hb {
                     let mut jmp = 0.0_f64;
                     if ha {
-                        jmp = jmp.max(chunk_pair_clear_dx(&ca, &placed[nid], STAGE1_SAFE_GAP));
+                        jmp = jmp.max(chunk_pair_clear_dx(&ca, &placed[nid], prep.s1_gap));
                     }
                     if hb {
-                        jmp = jmp.max(chunk_pair_clear_dx(&cb, &placed[nid], STAGE1_SAFE_GAP));
+                        jmp = jmp.max(chunk_pair_clear_dx(&cb, &placed[nid], prep.s1_gap));
                     }
                     next_x = Some(next_x.map_or(x0 + jmp + 0.08, |c: f64| c.max(x0 + jmp + 0.08)));
-                    let yu = placed[nid].aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4;
+                    let yu = placed[nid].aabb.max_y + prep.s1_gap - margin + 5e-4;
                     if yu >= 0.0 && yu <= max_y0 && (yu - y0).abs() <= flush_tol {
                         fy_up = Some(yu);
                     }
-                    let yd = placed[nid].aabb.min_y - comb_h - STAGE1_SAFE_GAP - margin - 5e-4;
+                    let yd = placed[nid].aabb.min_y - comb_h - prep.s1_gap - margin - 5e-4;
                     if yd >= 0.0 && yd <= max_y0 && (yd - y0).abs() <= flush_tol {
                         fy_dn = Some(yd);
                     }
@@ -1018,7 +1018,7 @@ fn place_atomic_pair_leftmost(
 }
 
 /// Places a single piece minimizing `max_x` (with bottom/top gravity tie-break) using coarse y-lanes
-/// followed by exact continuous binary-search sliding along -x and -y/+y to `STAGE1_SAFE_GAP`.
+/// followed by exact continuous binary-search sliding along -x and -y/+y to `prep.s1_gap`.
 #[allow(clippy::too_many_arguments)]
 fn place_leftmost_exact(
     prep: &PreparedProblem,
@@ -1117,12 +1117,12 @@ fn place_leftmost_exact(
             for inst in &placed[start_f..] {
                 push_y(
                     &mut cand_ys,
-                    inst.aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4,
+                    inst.aabb.max_y + prep.s1_gap - margin + 5e-4,
                     2.2,
                 );
                 push_y(
                     &mut cand_ys,
-                    inst.aabb.min_y - ph - STAGE1_SAFE_GAP - margin - 5e-4,
+                    inst.aabb.min_y - ph - prep.s1_gap - margin - 5e-4,
                     2.2,
                 );
                 if cand_ys.len() >= 14 {
@@ -1162,22 +1162,22 @@ fn place_leftmost_exact(
                 if !instance_inside_sheet(&cand, prep, margin) {
                     break;
                 }
-                grid.query(cand.aabb.expanded(STAGE1_SAFE_GAP), usize::MAX, cands);
+                grid.query(cand.aabb.expanded(prep.s1_gap), usize::MAX, cands);
                 let mut next_jump_x: Option<f64> = None;
                 let mut flush_y_up: Option<f64> = None;
                 let mut flush_y_dn: Option<f64> = None;
                 for &nid in cands.iter() {
-                    if instances_violate_gap(&cand, &placed[nid], prep, STAGE1_SAFE_GAP) {
+                    if instances_violate_gap(&cand, &placed[nid], prep, prep.s1_gap) {
                         let jump =
-                            chunk_pair_clear_dx(&cand, &placed[nid], STAGE1_SAFE_GAP) + 0.08;
+                            chunk_pair_clear_dx(&cand, &placed[nid], prep.s1_gap) + 0.08;
                         next_jump_x =
                             Some(next_jump_x.map_or(x0 + jump, |cur: f64| cur.max(x0 + jump)));
-                        let y_up = placed[nid].aabb.max_y + STAGE1_SAFE_GAP - margin + 5e-4;
+                        let y_up = placed[nid].aabb.max_y + prep.s1_gap - margin + 5e-4;
                         if y_up >= 0.0 && y_up <= max_y0 && (y_up - y0).abs() <= flush_tol {
                             flush_y_up = Some(y_up);
                         }
                         let y_dn =
-                            placed[nid].aabb.min_y - ph - STAGE1_SAFE_GAP - margin - 5e-4;
+                            placed[nid].aabb.min_y - ph - prep.s1_gap - margin - 5e-4;
                         if y_dn >= 0.0 && y_dn <= max_y0 && (y_dn - y0).abs() <= flush_tol {
                             flush_y_dn = Some(y_dn);
                         }
@@ -1190,7 +1190,7 @@ fn place_leftmost_exact(
                             set_id,
                             Vec2::new(x0 + off_x, fy + off_y),
                         );
-                        if is_valid_placement(&fc, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP)
+                        if is_valid_placement(&fc, placed, grid, cands, prep, margin, prep.s1_gap)
                         {
                             feasible_spot = Some((x0, fy));
                             break;
@@ -1225,7 +1225,7 @@ fn place_leftmost_exact(
                     set_id,
                     Vec2::new(try_x + off_x, valid_y0 + off_y),
                 );
-                if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+                if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
                     hi_x = try_x;
                     if hi_x <= 1e-4 {
                         break;
@@ -1245,7 +1245,7 @@ fn place_leftmost_exact(
                         set_id,
                         Vec2::new(mid_x + off_x, valid_y0 + off_y),
                     );
-                    if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP)
+                    if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap)
                     {
                         hi_x = mid_x;
                     } else {
@@ -1289,7 +1289,7 @@ fn place_leftmost_exact(
             set_id,
             Vec2::new(mid_x + off_x, valid_y0 + off_y),
         );
-        if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+        if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
             hi_x = mid_x;
         } else {
             lo_x = mid_x;
@@ -1312,7 +1312,7 @@ fn place_leftmost_exact(
         }
         let test =
             crate::solver::translate_instance(&proto, set_id, Vec2::new(hi_x + off_x, try_y + off_y));
-        if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+        if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
             cur_y = try_y;
             y_step *= 1.8;
         } else {
@@ -1329,7 +1329,7 @@ fn place_leftmost_exact(
                 set_id,
                 Vec2::new(hi_x + off_x, mid_y + off_y),
             );
-            if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+            if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
                 cur_y = mid_y;
             } else {
                 bad_y = mid_y;
@@ -1350,7 +1350,7 @@ fn place_leftmost_exact(
             set_id,
             Vec2::new(try_x + off_x, cur_y + off_y),
         );
-        if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+        if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
             hi_x = try_x;
             if hi_x <= 1e-4 {
                 break;
@@ -1370,7 +1370,7 @@ fn place_leftmost_exact(
                 set_id,
                 Vec2::new(mid_x + off_x, cur_y + off_y),
             );
-            if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+            if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
                 hi_x = mid_x;
             } else {
                 bx2 = mid_x;
@@ -1395,7 +1395,7 @@ fn place_leftmost_exact(
                     set_id,
                     Vec2::new(tx + off_x, ty + off_y),
                 );
-                if is_valid_placement(&test, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+                if is_valid_placement(&test, placed, grid, cands, prep, margin, prep.s1_gap) {
                     hi_x = tx;
                     cur_y = ty;
                 } else {
@@ -1407,7 +1407,7 @@ fn place_leftmost_exact(
 
     let final_inst =
         crate::solver::translate_instance(&proto, set_id, Vec2::new(hi_x + off_x, cur_y + off_y));
-    if is_valid_placement(&final_inst, placed, grid, cands, prep, margin, STAGE1_SAFE_GAP) {
+    if is_valid_placement(&final_inst, placed, grid, cands, prep, margin, prep.s1_gap) {
         Some(final_inst)
     } else {
         None

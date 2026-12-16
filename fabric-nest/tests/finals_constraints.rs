@@ -87,6 +87,7 @@ fn finals_01_three_interior_defect_zones_strictly_avoided() {
     let out = solve_problem(&prob, &fast_cfg(1.8));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 5, "expected >= 5 sets around 3 defects, got {}", rep.n);
 }
 
@@ -104,6 +105,7 @@ fn finals_02_full_height_wall_defect_splits_sheet_cleanly() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 4, "expected sets packed on both sides of defect wall, got {}", rep.n);
 }
 
@@ -141,6 +143,7 @@ fn finals_04_global_grainline_0_180_only_enforced_and_solved() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "grainline errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 4);
 }
 
@@ -174,6 +177,7 @@ fn finals_06_per_piece_grainline_locks_bodice_while_rotating_accessories() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "per-piece grainline errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 4);
 }
 
@@ -199,6 +203,7 @@ fn finals_07_json_parses_optional_finals_fields_cleanly() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid && rep.n >= 5, "n={} errs={:?}", rep.n, rep.errors);
+    assert!(out.n >= out.n_stage1);
 }
 
 #[test]
@@ -244,6 +249,7 @@ fn finals_10_large_kerf_gap_3mm_solved_and_verified() {
     let out = solve_problem(&prob, &fast_cfg(1.6));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "gap=3mm errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 5, "expected >= 5 sets at 3mm gap, got {}", rep.n);
 }
 
@@ -255,6 +261,7 @@ fn finals_11_extra_wide_kerf_gap_5mm_solved_and_verified() {
     let out = solve_problem(&prob, &fast_cfg(1.6));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "gap=5mm errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 4, "expected >= 4 sets at 5mm gap, got {}", rep.n);
 }
 
@@ -266,6 +273,7 @@ fn finals_12_tight_kerf_gap_0_2mm_solved_and_verified() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid, "gap=0.2mm errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
     assert!(rep.n >= 5);
 }
 
@@ -277,6 +285,7 @@ fn finals_13_min_strip_length_objective_compresses_fixed_n_tightly() {
     let out = solve_problem(&prob, &fast_cfg(1.8));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid && rep.n == 4, "errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
 
     let used_max_x = out
         .solution
@@ -305,6 +314,7 @@ fn finals_14_weighted_bundles_objective_solves_validly() {
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid && rep.n >= 5, "errs={:?}", rep.errors);
+    assert!(out.n >= out.n_stage1);
 }
 
 #[test]
@@ -325,4 +335,5 @@ fn finals_15_cooperative_cancellation_stops_cleanly_within_budget() {
         "pre-cancelled run must return almost immediately"
     );
     assert!(verify_solution(&prob, &out.solution).valid);
+    assert!(out.n >= out.n_stage1);
 }

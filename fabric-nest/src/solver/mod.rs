@@ -993,11 +993,30 @@ pub fn begin_run_epoch() -> u64 {
 }
 
 /// Records `sol` (already verified valid with `n` sets) if it belongs to the active epoch and beats the current snapshot.
+/// Clones `Solution` outside the mutex so a concurrent panic hook never contends on a large allocation.
 pub fn publish_best(n: usize, sol: &Solution) {
     let active = ACTIVE_RUN_EPOCH.load(Ordering::Relaxed);
+    {
+        let g = snapshot_guard();
+        if g.0 != active || !g.1.as_ref().is_none_or(|(bn, _)| n > *bn) {
+            return;
+        }
+    }
+    let cloned = sol.clone();
     let mut g = snapshot_guard();
     if g.0 == active && g.1.as_ref().is_none_or(|(bn, _)| n > *bn) {
-        g.1 = Some((n, sol.clone()));
+        g.1 = Some((n, cloned));
+    }
+}
+
+/// Non-destructively clones the best verified solution published for `epoch` (or any current epoch when `epoch == 0`),
+/// leaving `BEST_SNAPSHOT` intact for the panic hook and CLI watchdog.
+pub fn peek_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
+    let g = snapshot_guard();
+    if epoch == 0 || g.0 == epoch {
+        g.1.clone()
+    } else {
+        None
     }
 }
 
@@ -1015,7 +1034,7 @@ pub fn take_best_snapshot() -> Option<(usize, Solution)> {
     take_best_snapshot_for(0)
 }
 
-/// Non-blocking epoch-checked variant for the panic hook.
+/// Non-blocking epoch-checked variant for the panic hook (retries briefly if a short swap holds the lock).
 pub fn try_take_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
     let take_if = |g: &mut (u64, Option<(usize, Solution)>)| {
         if epoch == 0 || g.0 == epoch {
@@ -1024,15 +1043,93 @@ pub fn try_take_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
             None
         }
     };
-    match BEST_SNAPSHOT.try_lock() {
-        Ok(mut g) => take_if(&mut g),
-        Err(std::sync::TryLockError::Poisoned(e)) => take_if(&mut e.into_inner()),
-        Err(std::sync::TryLockError::WouldBlock) => None,
+    for attempt in 0..10 {
+        match BEST_SNAPSHOT.try_lock() {
+            Ok(mut g) => return take_if(&mut g),
+            Err(std::sync::TryLockError::Poisoned(e)) => return take_if(&mut e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if attempt < 9 {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
     }
+    None
 }
 
 pub fn try_take_best_snapshot() -> Option<(usize, Solution)> {
     try_take_best_snapshot_for(0)
+}
+
+fn solution_used_max_x(problem: &Problem, sol: &Solution) -> f64 {
+    sol.placements
+        .iter()
+        .map(|pl| match &pl.shape {
+            crate::model::PlacedShape::Polygon { vertices } => {
+                vertices.iter().map(|v| v.x).fold(0.0_f64, f64::max)
+            }
+            crate::model::PlacedShape::Circle { center } => {
+                let r = problem
+                    .pieces
+                    .iter()
+                    .find(|p| p.id == pl.piece_id)
+                    .and_then(|p| match p.shape {
+                        Shape::Circle { radius } => Some(radius),
+                        _ => None,
+                    })
+                    .unwrap_or(0.0);
+                center.x + r
+            }
+        })
+        .fold(0.0_f64, f64::max)
+}
+
+/// Verifies each candidate and returns the valid solution with maximal `n` (tie-broken by shorter `used_max_x`).
+pub fn select_final(
+    problem: &Problem,
+    cands: Vec<Solution>,
+) -> (Solution, crate::verifier::VerifyReport) {
+    let mut best: Option<(Solution, crate::verifier::VerifyReport, f64)> = None;
+    for cand in cands {
+        if best
+            .as_ref()
+            .is_some_and(|(bsol, _, _)| bsol.placements == cand.placements)
+        {
+            continue;
+        }
+        let rep = verify_solution(problem, &cand);
+        if !rep.valid {
+            continue;
+        }
+        let max_x = if rep.n == 0 {
+            0.0
+        } else {
+            solution_used_max_x(problem, &cand)
+        };
+        let better = match &best {
+            None => true,
+            Some((_, brep, bmax_x)) => {
+                rep.n > brep.n || (rep.n == brep.n && max_x + 1e-9 < *bmax_x)
+            }
+        };
+        if better {
+            best = Some((cand, rep, max_x));
+        }
+    }
+    if let Some((sol, rep, _)) = best {
+        (sol, rep)
+    } else {
+        (
+            Solution::empty(),
+            crate::verifier::VerifyReport {
+                valid: true,
+                n: 0,
+                waste_area: problem.sheet_area(),
+                utilization: 0.0,
+                errors: Vec::new(),
+            },
+        )
+    }
 }
 
 /// Exact zero-margin (`margin = 0`), exact-gap (`gap`, without `+0.001 mm` padding) cardinal packing pass.
@@ -1447,6 +1544,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             );
         }
         let n_s1 = best_n;
+        let s1_sol = best_sol.clone();
         let num_thr = rayon::current_num_threads().clamp(1, 32);
         while !cfg.is_cancelled()
             && best_n < prep.n_max_strict
@@ -1497,27 +1595,19 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             best_sol = new_sol;
             best_n = n_target;
         }
-        let final_rep = verify_solution(problem, &best_sol);
-        return if final_rep.valid {
-            SolveOutcome {
-                solution: best_sol,
-                n: final_rep.n,
-                n_stage1: n_s1,
-                n_max_strict: prep.n_max_strict,
-                waste_area: final_rep.waste_area,
-                utilization: final_rep.utilization,
-                elapsed_secs: start.elapsed().as_secs_f64(),
-            }
-        } else {
-            SolveOutcome {
-                solution: Solution::empty(),
-                n: 0,
-                n_stage1: 0,
-                n_max_strict: prep.n_max_strict,
-                waste_area: problem.sheet_area(),
-                utilization: 0.0,
-                elapsed_secs: start.elapsed().as_secs_f64(),
-            }
+        let mut final_cands = vec![best_sol, s1_sol];
+        if let Some((_, snap)) = peek_best_snapshot_for(cfg.run_epoch) {
+            final_cands.push(snap);
+        }
+        let (safe_sol, final_rep) = select_final(problem, final_cands);
+        return SolveOutcome {
+            solution: safe_sol,
+            n: final_rep.n,
+            n_stage1: n_s1,
+            n_max_strict: prep.n_max_strict,
+            waste_area: final_rep.waste_area,
+            utilization: final_rep.utilization,
+            elapsed_secs: start.elapsed().as_secs_f64(),
         };
     }
 
@@ -1943,9 +2033,15 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     // --- STAGE 2: Multi-threaded Sparrow Overlap Minimization + Strip-Shrink + Periodic Block + LatticeSeed ---
+    let is_huge = huge(best_n);
+    let s1_sol = if !is_huge {
+        Some(best_sol.clone())
+    } else {
+        None
+    };
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
-        && !huge(best_n)
+        && !is_huge
         && Instant::now() + Duration::from_millis(80) < deadline
     {
         let (s2_sol, _s2_n) = sparrow::run_stage2_portfolio(
@@ -1964,26 +2060,37 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         best_sol = s2_sol;
     }
 
-    // Final independent safety audit
-    let final_rep = verify_solution(problem, &best_sol);
-    let (safe_sol, safe_n, wa, util) = if final_rep.valid {
-        (
-            best_sol,
-            final_rep.n,
-            final_rep.waste_area,
-            final_rep.utilization,
-        )
+    // Final independent safety audit: fall back to verified Stage 1 or snapshot rather than returning empty
+    let (safe_sol, final_rep) = if is_huge {
+        let rep = verify_solution(problem, &best_sol);
+        if rep.valid {
+            (best_sol, rep)
+        } else {
+            let mut cands = Vec::new();
+            if let Some((_, snap)) = peek_best_snapshot_for(cfg.run_epoch) {
+                cands.push(snap);
+            }
+            select_final(problem, cands)
+        }
     } else {
-        (Solution::empty(), 0, problem.sheet_area(), 0.0)
+        let mut final_cands = Vec::with_capacity(3);
+        final_cands.push(best_sol);
+        if let Some(s1) = s1_sol {
+            final_cands.push(s1);
+        }
+        if let Some((_, snap)) = peek_best_snapshot_for(cfg.run_epoch) {
+            final_cands.push(snap);
+        }
+        select_final(problem, final_cands)
     };
 
     SolveOutcome {
         solution: safe_sol,
-        n: safe_n,
+        n: final_rep.n,
         n_stage1,
         n_max_strict: prep.n_max_strict,
-        waste_area: wa,
-        utilization: util,
+        waste_area: final_rep.waste_area,
+        utilization: final_rep.utilization,
         elapsed_secs: start.elapsed().as_secs_f64(),
     }
 }
@@ -2180,5 +2287,72 @@ mod tests {
         assert!(out.n >= 2);
         assert!(out.elapsed_secs <= 3.0, "elapsed={:.2}s", out.elapsed_secs);
         assert!(verify_solution(&prob, &out.solution).valid);
+    }
+
+    #[test]
+    fn select_final_prefers_valid_over_invalid() {
+        let prob = read_problem_str(
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#,
+        )
+        .unwrap();
+        // Candidate 1 has n = 2 sets but overlapping circles (dist = 10 < 41 mm -> invalid).
+        let invalid_n2 = crate::io::read_solution_str(
+            r#"{"placements":[
+                {"set_id":1,"piece_id":"C","center":[50,50]},
+                {"set_id":2,"piece_id":"C","center":[60,50]}
+            ]}"#,
+        )
+        .unwrap();
+        // Candidate 2 is valid with n = 1.
+        let valid_n1 = crate::io::read_solution_str(
+            r#"{"placements":[{"set_id":1,"piece_id":"C","center":[50,50]}]}"#,
+        )
+        .unwrap();
+
+        let (chosen, rep) = select_final(&prob, vec![invalid_n2, valid_n1.clone()]);
+        assert!(rep.valid);
+        assert_eq!(rep.n, 1);
+        assert_eq!(chosen.placements, valid_n1.placements);
+    }
+
+    #[test]
+    fn select_final_tie_prefers_shorter() {
+        let prob = read_problem_str(
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#,
+        )
+        .unwrap();
+        let long_sol = crate::io::read_solution_str(
+            r#"{"placements":[{"set_id":1,"piece_id":"C","center":[300,50]}]}"#,
+        )
+        .unwrap();
+        let short_sol = crate::io::read_solution_str(
+            r#"{"placements":[{"set_id":1,"piece_id":"C","center":[40,50]}]}"#,
+        )
+        .unwrap();
+
+        let (chosen, rep) = select_final(&prob, vec![long_sol, short_sol.clone()]);
+        assert!(rep.valid && rep.n == 1);
+        assert_eq!(chosen.placements, short_sol.placements);
+    }
+
+    #[test]
+    fn peek_does_not_clear_snapshot() {
+        let ep = begin_run_epoch();
+        let sol = crate::io::read_solution_str(
+            r#"{"placements":[{"set_id":1,"piece_id":"C","center":[40,50]}]}"#,
+        )
+        .unwrap();
+        let sentinel_n = usize::MAX - 7;
+        publish_best(sentinel_n, &sol);
+
+        let p1 = peek_best_snapshot_for(ep);
+        let p2 = peek_best_snapshot_for(ep);
+        let t1 = take_best_snapshot_for(ep);
+        let after = peek_best_snapshot_for(ep);
+
+        assert_eq!(p1.as_ref().map(|(n, _)| *n), Some(sentinel_n));
+        assert_eq!(p2.as_ref().map(|(n, _)| *n), Some(sentinel_n));
+        assert_eq!(t1.as_ref().map(|(n, _)| *n), Some(sentinel_n));
+        assert!(after.is_none());
     }
 }

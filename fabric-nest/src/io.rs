@@ -97,6 +97,16 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
                 if vertices.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
                     return Err(format!("polygon {} has non-finite coordinates", rp.id));
                 }
+                let area = crate::geom::polygon_area(&vertices);
+                if area <= 1e-6 {
+                    eprintln!(
+                        "warning: polygon {} has near-zero area ({area:.3e} mm^2)",
+                        rp.id
+                    );
+                }
+                if polygon_self_intersects(&vertices) {
+                    eprintln!("warning: polygon {} has self-intersecting edges", rp.id);
+                }
                 Shape::Polygon { vertices }
             }
             (None, Some(r)) => {
@@ -121,10 +131,16 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
                 ));
             }
         };
-        let p_rot = rp.allowed_angles_deg.filter(|v| !v.is_empty()).map(|degs| {
-            any_piece_rot = true;
-            RotationPolicy::AllowedAnglesRad(degs.into_iter().map(|d| d.to_radians()).collect())
-        });
+        let p_rot = match rp.allowed_angles_deg.filter(|v| !v.is_empty()) {
+            Some(degs) => {
+                any_piece_rot = true;
+                Some(parse_allowed_angles(
+                    degs,
+                    &format!("piece {}", rp.id),
+                )?)
+            }
+            None => None,
+        };
         piece_rotations.push(p_rot);
         pieces.push(PieceSpec {
             id: rp.id,
@@ -144,18 +160,27 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
         constraints.allow_flip = fl;
     }
     if let Some(degs) = raw.allowed_angles_deg.filter(|v| !v.is_empty()) {
-        constraints.rotation =
-            RotationPolicy::AllowedAnglesRad(degs.into_iter().map(|d| d.to_radians()).collect());
+        constraints.rotation = parse_allowed_angles(degs, "problem")?;
     }
     if any_piece_rot {
         constraints.piece_rotations = piece_rotations;
     }
     if let Some(dzs) = raw.defect_zones {
-        constraints.defect_zones = dzs
-            .into_iter()
-            .filter(|dz| dz.len() >= 3)
-            .map(|dz| dz.into_iter().map(|[x, y]| Vec2::new(x, y)).collect())
-            .collect();
+        let mut zones = Vec::with_capacity(dzs.len());
+        for (z_idx, dz) in dzs.into_iter().enumerate() {
+            if dz.len() < 3 {
+                return Err(format!("defect_zones[{z_idx}] has < 3 vertices"));
+            }
+            let mut poly = Vec::with_capacity(dz.len());
+            for [x, y] in dz {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(format!("defect_zones[{z_idx}] has non-finite coordinates"));
+                }
+                poly.push(Vec2::new(x, y));
+            }
+            zones.push(poly);
+        }
+        constraints.defect_zones = zones;
     }
 
     Ok(Problem {
@@ -164,6 +189,77 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
         pieces,
         constraints,
     })
+}
+
+fn parse_allowed_angles(degs: Vec<f64>, ctx: &str) -> Result<RotationPolicy, String> {
+    if let Some(bad) = degs.iter().copied().find(|d| !d.is_finite()) {
+        return Err(format!(
+            "{ctx}: allowed_angles_deg must be finite, got {bad}"
+        ));
+    }
+    Ok(RotationPolicy::AllowedAnglesRad(
+        degs.into_iter().map(|d| d.to_radians()).collect(),
+    ))
+}
+
+fn segments_properly_or_interior_intersect(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> bool {
+    let eps = 1e-9;
+    if a1.x.max(a2.x) < b1.x.min(b2.x) - eps
+        || b1.x.max(b2.x) < a1.x.min(a2.x) - eps
+        || a1.y.max(a2.y) < b1.y.min(b2.y) - eps
+        || b1.y.max(b2.y) < a1.y.min(a2.y) - eps
+    {
+        return false;
+    }
+    let da = a2 - a1;
+    let db = b2 - b1;
+    let la = da.norm();
+    let lb = db.norm();
+    if la <= 1e-12 || lb <= 1e-12 {
+        return false;
+    }
+    let o1 = da.cross(b1 - a1) / la;
+    let o2 = da.cross(b2 - a1) / la;
+    let o3 = db.cross(a1 - b1) / lb;
+    let o4 = db.cross(a2 - b1) / lb;
+    if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+        && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+    {
+        return true;
+    }
+    let on_seg = |p: Vec2, s1: Vec2, s2: Vec2| -> bool {
+        let d = s2 - s1;
+        let l2 = d.norm_sq();
+        if l2 <= 1e-24 {
+            return false;
+        }
+        let t = (p - s1).dot(d) / l2;
+        t > 1e-7 && t < 1.0 - 1e-7 && (d.cross(p - s1).abs() / l2.sqrt()) <= eps
+    };
+    on_seg(b1, a1, a2) || on_seg(b2, a1, a2) || on_seg(a1, b1, b2) || on_seg(a2, b1, b2)
+}
+
+fn polygon_self_intersects(pts: &[Vec2]) -> bool {
+    let clean = crate::geom::clean_collinear(pts, 1e-10);
+    let m = clean.len();
+    if m < 4 {
+        return false;
+    }
+    for i in 0..m {
+        let a1 = clean[i];
+        let a2 = clean[(i + 1) % m];
+        for j in (i + 2)..m {
+            if i == 0 && j + 1 == m {
+                continue;
+            }
+            let b1 = clean[j];
+            let b2 = clean[(j + 1) % m];
+            if segments_properly_or_interior_intersect(a1, a2, b1, b2) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn read_solution(path: &Path) -> Result<Solution, String> {
@@ -513,5 +609,44 @@ mod tests {
         let parsed = read_solution(&out_path).unwrap();
         assert_eq!(parsed.placements, sol.placements);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_defect_zones_angles_and_detects_self_intersection() {
+        // 1. Defect zone with < 3 vertices must error instead of being silently dropped
+        let bad_dz = r#"{"L": 500, "W": 300, "defect_zones": [[[10, 10], [20, 20]]], "pieces": [
+            {"id": "R", "quantity": 1, "vertices": [[0,0],[50,0],[50,40],[0,40]]}
+        ]}"#;
+        let err = read_problem_str(bad_dz).unwrap_err();
+        assert!(err.contains("defect_zones[0]"), "unexpected err: {err}");
+
+        // 2. Non-finite allowed_angles_deg rejected
+        assert!(parse_allowed_angles(vec![0.0, f64::NAN], "problem").is_err());
+        assert!(parse_allowed_angles(vec![f64::INFINITY], "piece P").is_err());
+
+        // 3. Self-intersecting bowtie detected, simple concave L not flagged
+        let bowtie = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(80.0, 80.0),
+            Vec2::new(80.0, 0.0),
+            Vec2::new(0.0, 80.0),
+        ];
+        assert!(polygon_self_intersects(&bowtie));
+        let l_shape = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(80.0, 0.0),
+            Vec2::new(80.0, 30.0),
+            Vec2::new(30.0, 30.0),
+            Vec2::new(30.0, 80.0),
+            Vec2::new(0.0, 80.0),
+        ];
+        assert!(!polygon_self_intersects(&l_shape));
+
+        // 4. Near-zero-area and bowtie polygons warn but still parse for compatibility
+        let compat = r#"{"L": 500, "W": 300, "pieces": [
+            {"id": "BOW", "quantity": 1, "vertices": [[0,0],[80,80],[80,0],[0,80]]},
+            {"id": "TINY", "quantity": 1, "vertices": [[0,0],[10,0],[5,0.00000001]]}
+        ]}"#;
+        assert!(read_problem_str(compat).is_ok());
     }
 }

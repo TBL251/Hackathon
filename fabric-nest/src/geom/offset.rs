@@ -69,6 +69,11 @@ pub fn safe_minkowski_lower_area(shape: &Shape, r: f64) -> f64 {
             let mut outer_len = 0.0;
             let nh = hull.len();
             let nv = vertices.len();
+            let ccw_sign = if crate::geom::polygon_signed_area(vertices) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
 
             for i in 0..nv {
                 let p0 = vertices[i];
@@ -83,7 +88,7 @@ pub fn safe_minkowski_lower_area(shape: &Shape, r: f64) -> f64 {
                     let h1 = hull[(k + 1) % nh];
                     if point_segment_dist_sq(p0, h0, h1) <= 1e-12
                         && point_segment_dist_sq(p1, h0, h1) <= 1e-12
-                        && edge_vec.dot(h1 - h0) > 0.0
+                        && edge_vec.dot(h1 - h0) * ccw_sign > 0.0
                     {
                         outer_len += len;
                         break;

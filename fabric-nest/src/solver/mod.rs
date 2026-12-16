@@ -269,7 +269,10 @@ impl PreparedProblem {
                         pocket_slots: Vec::new(),
                     },
                     Shape::Polygon { vertices } => {
-                        let clean_poly = clean_collinear(vertices, 1e-8);
+                        let mut clean_poly = clean_collinear(vertices, 1e-8);
+                        if crate::geom::polygon_signed_area(&clean_poly) < 0.0 {
+                            clean_poly.reverse();
+                        }
                         let pivot = polygon_centroid(&clean_poly);
                         let bounding_radius = clean_poly
                             .iter()
@@ -2386,5 +2389,32 @@ mod tests {
         assert_eq!(p2.as_ref().map(|(n, _)| *n), Some(sentinel_n));
         assert_eq!(t1.as_ref().map(|(n, _)| *n), Some(sentinel_n));
         assert!(after.is_none());
+    }
+
+    #[test]
+    fn clockwise_input_polygon_normalizes_derived_geometry_and_preserves_procrustes_order() {
+        // Concave L-shape supplied in CW vertex order: derived `clean_poly` must be CCW,
+        // while output placements preserve exact CW vertex ordering for Procrustes verification.
+        let cw_json = r#"{"L": 600, "W": 300, "pieces": [
+            {"id": "CW_L", "quantity": 2, "vertices": [[0,0],[0,110],[40,110],[40,40],[120,40],[120,0]]}
+        ]}"#;
+        let prob = read_problem_str(cw_json).unwrap();
+        if let Shape::Polygon { vertices } = &prob.pieces[0].shape {
+            assert!(crate::geom::polygon_signed_area(vertices) < 0.0);
+        }
+        let prep = PreparedProblem::new(prob.clone());
+        assert!(crate::geom::polygon_signed_area(&prep.pieces[0].clean_poly) > 0.0);
+
+        let out = solve_problem(
+            &prob,
+            &SolveConfig {
+                time_limit_secs: 0.8,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        let rep = verify_solution(&prob, &out.solution);
+        assert!(rep.valid, "CW verification failed: {:?}", rep.errors);
+        assert!(rep.n >= 5, "expected >= 5 CW sets packed cleanly, got {}", rep.n);
     }
 }

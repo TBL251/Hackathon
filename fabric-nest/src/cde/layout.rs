@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::cde::quadtree::HazardQuadtree;
 use crate::cde::rot_bank::{
@@ -168,6 +169,15 @@ impl CompiledProblem {
 }
 
 const CUSTOM_ROT_SENTINEL: u16 = u16::MAX;
+static NEXT_LAYOUT_UID: AtomicU32 = AtomicU32::new(1);
+
+#[inline]
+fn alloc_layout_uid() -> u32 {
+    NEXT_LAYOUT_UID
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
+        .max(1)
+}
 
 /// Compact 32-byte hot item record kept contiguous in L1/L2 cache.
 #[derive(Copy, Clone, Debug)]
@@ -191,9 +201,10 @@ pub struct PlacedMeta {
 
 /// High-throughput Exact-CDE Collision Detection & Proxy-Loss Layout (`0.000 mm` bloat, `0` hot-loop heap allocs).
 /// Supports both bounded sheets (`periodic_x = None`) and seamless periodic X-cylinders (`periodic_x = Some(P)`).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CdeLayout<'p> {
     pub compiled: &'p CompiledProblem,
+    layout_uid: u32,
     pub hot: Vec<PlacedHot>,
     pub meta: Vec<PlacedMeta>,
     custom_entries: Vec<RotEntry>,
@@ -205,6 +216,31 @@ pub struct CdeLayout<'p> {
     scratch_ids: Vec<u16>,
     scratch_cand_verts: Vec<Vec2f>,
     scratch_cand_chunks: Vec<EdgeChunkf>,
+}
+
+impl<'p> Clone for CdeLayout<'p> {
+    fn clone(&self) -> Self {
+        let new_uid = alloc_layout_uid();
+        let mut custom_entries = self.custom_entries.clone();
+        for e in &mut custom_entries {
+            e.owner_layout_uid = new_uid;
+        }
+        Self {
+            compiled: self.compiled,
+            layout_uid: new_uid,
+            hot: self.hot.clone(),
+            meta: self.meta.clone(),
+            custom_entries,
+            custom_verts_flat: self.custom_verts_flat.clone(),
+            custom_chunks_flat: self.custom_chunks_flat.clone(),
+            qt: self.qt.clone(),
+            active_len: self.active_len,
+            periodic_x: self.periodic_x,
+            scratch_ids: Vec::with_capacity(self.scratch_ids.capacity().max(64)),
+            scratch_cand_verts: Vec::with_capacity(self.scratch_cand_verts.capacity()),
+            scratch_cand_chunks: Vec::with_capacity(self.scratch_cand_chunks.capacity()),
+        }
+    }
 }
 
 impl<'p> CdeLayout<'p> {
@@ -227,6 +263,7 @@ impl<'p> CdeLayout<'p> {
             .unwrap_or(64);
         Self {
             compiled,
+            layout_uid: alloc_layout_uid(),
             hot: Vec::with_capacity(expected_items),
             meta: Vec::with_capacity(expected_items),
             custom_entries: Vec::new(),
@@ -293,7 +330,10 @@ impl<'p> CdeLayout<'p> {
 
     #[inline]
     fn prepare_entry_scratch(&mut self, entry: &RotEntry) {
-        if entry.bank_kind != BANK_STACK_TEMP || entry.is_circle {
+        let needs_scratch = !entry.is_circle
+            && (entry.bank_kind == BANK_STACK_TEMP
+                || (entry.bank_kind == BANK_CUSTOM && entry.owner_layout_uid != self.layout_uid));
+        if !needs_scratch {
             return;
         }
         let raw = self.compiled.pieces[entry.spec_idx as usize].raw_local_slice();
@@ -318,6 +358,7 @@ impl<'p> CdeLayout<'p> {
     #[inline]
     fn resolve_entry_ref<'a>(
         compiled: &'a CompiledProblem,
+        layout_uid: u32,
         custom_verts_flat: &'a [Vec2f],
         custom_chunks_flat: &'a [EdgeChunkf],
         scratch_v: &'a [Vec2f],
@@ -346,7 +387,13 @@ impl<'p> CdeLayout<'p> {
                     raw_local: cp.raw_local_slice(),
                 }
             }
-            BANK_CUSTOM => {
+            BANK_CUSTOM
+                if entry.owner_layout_uid == layout_uid
+                    && (entry.verts_start as usize) + (entry.verts_len as usize)
+                        < custom_verts_flat.len()
+                    && (entry.chunks_start as usize) + (entry.chunks_len as usize)
+                        <= custom_chunks_flat.len() =>
+            {
                 let cp = &compiled.pieces[entry.spec_idx as usize];
                 let vs = entry.verts_start as usize;
                 let vl = entry.verts_len as usize;
@@ -425,6 +472,7 @@ impl<'p> CdeLayout<'p> {
         if !self.compiled.defects.is_empty() {
             let s_cand = Self::resolve_entry_ref(
                 self.compiled,
+                self.layout_uid,
                 &self.custom_verts_flat,
                 &self.custom_chunks_flat,
                 &[],
@@ -455,6 +503,7 @@ impl<'p> CdeLayout<'p> {
         if !self.compiled.defects.is_empty() {
             let s_cand = Self::resolve_entry_ref(
                 self.compiled,
+                self.layout_uid,
                 &self.custom_verts_flat,
                 &self.custom_chunks_flat,
                 &[],
@@ -505,6 +554,7 @@ impl<'p> CdeLayout<'p> {
         }
         let mut entry = cp.entry_at_angle(theta_rad);
         entry.bank_kind = BANK_CUSTOM;
+        entry.owner_layout_uid = self.layout_uid;
         let (vs, vl, cs, cl) = populate_exact_rotated_slices(
             cp.raw_local_slice(),
             entry.sin_th,
@@ -589,6 +639,7 @@ impl<'p> CdeLayout<'p> {
         let tx = self.normalize_x(tx);
         let mut entry = cp.entry_at_angle(theta_rad);
         entry.bank_kind = BANK_CUSTOM;
+        entry.owner_layout_uid = self.layout_uid;
         let old_b = self.hot[u].surr_aabb;
         let new_b = entry.surr_aabb.shifted(tx, ty);
 
@@ -658,6 +709,7 @@ impl<'p> CdeLayout<'p> {
 
         let s_cand = Self::resolve_entry_ref(
             self.compiled,
+            self.layout_uid,
             &self.custom_verts_flat,
             &self.custom_chunks_flat,
             &self.scratch_cand_verts,
@@ -703,6 +755,7 @@ impl<'p> CdeLayout<'p> {
 
         let s_cand = Self::resolve_entry_ref(
             self.compiled,
+            self.layout_uid,
             &self.custom_verts_flat,
             &self.custom_chunks_flat,
             &self.scratch_cand_verts,
@@ -1214,6 +1267,63 @@ mod tests {
         let rep = verify_solution(&prob, &sol);
         assert!(rep.valid, "Verifier failed: {:?}", rep.errors);
         assert_eq!(rep.n, 1);
+    }
+
+    #[test]
+    fn foreign_custom_rot_entry_across_two_cde_layouts_never_panics_and_matches_exact() {
+        // Regression test for `cylinder.rs` unrolling: `cyl_cde.entry_of(i)` (`BANK_CUSTOM` with `verts_start > 0`)
+        // passed into a separate `sheet_cde` whose `custom_verts_flat` is empty!
+        let prob = Problem {
+            length: 800.0,
+            width: 400.0,
+            pieces: vec![PieceSpec {
+                id: "L_CYL".into(),
+                quantity: 2,
+                shape: Shape::Polygon {
+                    vertices: vec![
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(130.0, 0.0),
+                        Vec2::new(130.0, 40.0),
+                        Vec2::new(40.0, 40.0),
+                        Vec2::new(40.0, 130.0),
+                        Vec2::new(0.0, 130.0),
+                    ],
+                },
+            }],
+            constraints: Constraints {
+                defect_zones: vec![vec![
+                    Vec2::new(500.0, 50.0),
+                    Vec2::new(560.0, 50.0),
+                    Vec2::new(560.0, 110.0),
+                    Vec2::new(500.0, 110.0),
+                ]],
+                ..Constraints::default()
+            },
+        };
+        let prep = PreparedProblem::new(prob);
+        let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+
+        let mut cyl_cde = CdeLayout::new(&compiled, 8, 400.0, Some(400.0));
+        cyl_cde.push_angle(0, 1, 0.371, 100.0, 100.0);
+        cyl_cde.push_angle(0, 1, 1.113, 250.0, 220.0);
+        let foreign_entry = *cyl_cde.entry_of(1);
+        assert_eq!(foreign_entry.bank_kind, BANK_CUSTOM);
+        assert!(foreign_entry.verts_start > 0);
+
+        let mut sheet_cde = CdeLayout::new(&compiled, 8, 800.0, None);
+        sheet_cde.push_rot(0, 1, 0, 120.0, 120.0);
+        // `sheet_cde.custom_verts_flat` is EMPTY (len == 0), while `foreign_entry.verts_start > 0`!
+        let hit_near = sheet_cde.collides_entry(&foreign_entry, 125.0, 125.0, None);
+        let loss_near = sheet_cde.eval_entry(&foreign_entry, 125.0, 125.0, None, None);
+        assert!(hit_near && loss_near > 0.0);
+
+        let hit_clear = sheet_cde.collides_entry(&foreign_entry, 320.0, 220.0, None);
+        let loss_clear = sheet_cde.eval_entry(&foreign_entry, 320.0, 220.0, None, None);
+        assert!(!hit_clear && loss_clear == 0.0);
+
+        // Also test defect collision path (`&self` without scratch) with foreign `BANK_CUSTOM`
+        assert!(sheet_cde.violates_boundary_or_defects(&foreign_entry, 520.0, 80.0));
+        assert!(sheet_cde.boundary_and_defect_loss(&foreign_entry, 520.0, 80.0) > 0.0);
     }
 
     #[test]

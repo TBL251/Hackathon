@@ -713,10 +713,12 @@ fn move_single_item_sparrow(
     let sp = cde.hot[u].spec_idx as usize;
     let cur_tx = cde.hot[u].tx;
     let cur_ty = cde.hot[u].ty;
-    let cur_rot = if cde.hot[u].rot_idx != u16::MAX {
+    let was_custom = cde.hot[u].rot_idx == u16::MAX;
+    let orig_th = cde.meta[u].theta_rad;
+    let cur_rot = if !was_custom {
         cde.hot[u].rot_idx
     } else {
-        cde.compiled.pieces[sp].nearest_rot_idx(cde.meta[u].theta_rad)
+        cde.compiled.pieces[sp].nearest_rot_idx(orig_th)
     };
     let n_rots = cde.compiled.pieces[sp].rot_bank.len();
     let margin = cde.compiled.sheet_margin;
@@ -1087,7 +1089,9 @@ fn move_single_item_sparrow(
     // Always accept when improved OR when forced escape triggered on a stalled colliding item
     if bl < cur_w_loss || force_escape {
         cde.move_to_rot(id, br, bx, by);
-    } else if cde.hot[u].rot_idx != u16::MAX {
+    } else if was_custom {
+        cde.move_to_angle(id, orig_th, cur_tx, cur_ty);
+    } else {
         cde.move_to_rot(id, cur_rot, cur_tx, cur_ty);
     }
 }

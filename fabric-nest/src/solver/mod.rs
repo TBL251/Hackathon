@@ -1385,7 +1385,55 @@ fn solve_zero_slack_exact(prep: &PreparedProblem) -> Option<Vec<PlacedInstance>>
             hi = mid - 1;
         }
     }
-    Some(best)
+    if verify_zero_slack_tight(prep, &best) {
+        Some(best)
+    } else {
+        None
+    }
+}
+
+/// Requires zero-slack boundary candidates to pass verification at `epsilon / 10`
+/// so 10-decimal rounding leaves a safety buffer against the official checker.
+fn verify_zero_slack_tight(prep: &PreparedProblem, insts: &[PlacedInstance]) -> bool {
+    let sol = instances_to_solution(prep, insts);
+    let mut strict_prob = prep.problem.clone();
+    strict_prob.constraints.epsilon *= 0.1;
+    let rep = verify_solution(&strict_prob, &sol);
+    rep.valid && rep.n > 0
+}
+
+/// Stage-0 identity candidate (WP8.1): tests whether placing 1 set at its exact input coordinates
+/// (`RigidTransform::identity()`) already forms a valid solution inside the sheet.
+fn try_identity_coordinates_stage0(prep: &PreparedProblem) -> Option<Vec<PlacedInstance>> {
+    if prep.n_max_strict == 0
+        || prep.pieces_per_set == 0
+        || prep.pieces_per_set > 128
+        || prep.problem.pieces.iter().any(|p| p.quantity != 1)
+    {
+        return None;
+    }
+    for spec_idx in 0..prep.pieces.len() {
+        if let RotationPolicy::AllowedAnglesRad(angs) =
+            prep.problem.constraints.effective_rotation_for(spec_idx)
+        {
+            let zero_ok = angs.is_empty()
+                || angs.iter().any(|&a| {
+                    let d = a.abs().rem_euclid(std::f64::consts::TAU);
+                    d <= 1e-4 || (std::f64::consts::TAU - d) <= 1e-4
+                });
+            if !zero_ok {
+                return None;
+            }
+        }
+    }
+    let insts: Vec<PlacedInstance> = (0..prep.pieces.len())
+        .map(|spec_idx| build_instance(prep, spec_idx, 1, RigidTransform::identity()))
+        .collect();
+    if verify_zero_slack_tight(prep, &insts) {
+        Some(insts)
+    } else {
+        None
+    }
 }
 
 /// Full end-to-end two-stage solver with mandatory Exact Vector Verifier gate before returning.
@@ -1669,14 +1717,25 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         };
     }
 
-    if let Some(exact_cand) = solve_zero_slack_exact(&prep) {
+    if let Some(id_cand) = try_identity_coordinates_stage0(&prep) {
         consider_stage1_cand(
-            exact_cand,
+            id_cand,
             &mut best_n,
             &mut best_used_max_x,
             &mut best_sol,
             &mut best_insts,
         );
+    }
+    if best_n < prep.n_max_strict {
+        if let Some(exact_cand) = solve_zero_slack_exact(&prep) {
+            consider_stage1_cand(
+                exact_cand,
+                &mut best_n,
+                &mut best_used_max_x,
+                &mut best_sol,
+                &mut best_insts,
+            );
+        }
     }
     if best_n < prep.n_max_strict && !cfg.is_cancelled() {
         if let Some((hex_n, hex_max_x, hex_sol, hex_insts)) =
@@ -2249,7 +2308,7 @@ mod tests {
         assert_eq!(o_halves.n, 1);
         assert!(verify_solution(&p_halves, &o_halves.solution).valid);
 
-        // 3. adv_10: Two r = 750 circles (diameter 1500 == W) -> n = 1
+        // 3. adv_10: Two r = 750 circles (diameter 1500 == W) -> n = 1, n_max_strict = 1, instant exit!
         let p_circ = read_problem_str(
             r#"{"L":6000,"W":1500,"pieces":[{"id":"C","quantity":2,"radius":750}]}"#,
         )
@@ -2257,13 +2316,34 @@ mod tests {
         let o_circ = solve_problem(
             &p_circ,
             &SolveConfig {
-                time_limit_secs: 1.0,
+                time_limit_secs: 5.0,
                 seed: 42,
                 ..SolveConfig::default()
             },
         );
         assert_eq!(o_circ.n, 1);
+        assert_eq!(o_circ.n_max_strict, 1);
+        assert!(o_circ.elapsed_secs < 0.5, "expected instant exit on adv_10, took {:.2}s", o_circ.elapsed_secs);
         assert!(verify_solution(&p_circ, &o_circ.solution).valid);
+
+        // 4. Multi-piece pre-arranged zero-slack interlocking kit solved by Stage-0 identity candidate
+        let p_id = read_problem_str(
+            r#"{"L":200,"W":100,"gap":1.0,"pieces":[
+                {"id":"LEFT_L","quantity":1,"vertices":[[0,0],[120,0],[120,49.5],[60,49.5],[60,100],[0,100]]},
+                {"id":"RIGHT_L","quantity":1,"vertices":[[61,50.5],[200,50.5],[200,100],[61,100]]}
+            ]}"#,
+        )
+        .unwrap();
+        let o_id = solve_problem(
+            &p_id,
+            &SolveConfig {
+                time_limit_secs: 0.3,
+                seed: 42,
+                ..SolveConfig::default()
+            },
+        );
+        assert!(o_id.n >= 1);
+        assert!(verify_solution(&p_id, &o_id.solution).valid);
     }
 
     #[test]

@@ -106,7 +106,9 @@ pub fn strict_upper_bound_n(problem: &Problem) -> usize {
     if !all_single_pieces_fit_sheet(problem) {
         return 0;
     }
-    let r = 0.5 * (problem.constraints.gap - problem.constraints.epsilon).max(0.0);
+    let eps = problem.constraints.epsilon;
+    let gap = problem.constraints.gap.max(0.0);
+    let r = 0.5 * (gap - eps).max(0.0);
     let dilated_set_area: f64 = problem
         .pieces
         .iter()
@@ -115,8 +117,45 @@ pub fn strict_upper_bound_n(problem: &Problem) -> usize {
     if dilated_set_area <= 0.0 {
         return 0;
     }
-    let dilated_sheet = (problem.length + 1.0) * (problem.width + 1.0);
-    (dilated_sheet / dilated_set_area).floor() as usize
+    // Preserve exact `(L + 1) * (W + 1)` formula at `gap == 1` for bit-exact parity; generalize for `gap != 1`.
+    let sheet_pad = if (problem.constraints.gap - 1.0).abs() <= 1e-9 {
+        1.0
+    } else {
+        2.0 * (r + eps)
+    };
+    let dilated_sheet = (problem.length + sheet_pad) * (problem.width + sheet_pad);
+    let mut ub = (dilated_sheet / dilated_set_area).floor() as usize;
+
+    // Exact 1D single-file circle packing bound when diameter exceeds half the sheet width (or length),
+    // e.g. `adv_10` (`r = 750` in `6000 x 1500`, `gap = 1` -> at most 3 circles = 1 set of 2).
+    for p in &problem.pieces {
+        if p.quantity == 0 {
+            continue;
+        }
+        if let Shape::Circle { radius } = p.shape {
+            let dx_max = problem.length - 2.0 * radius + 2.0 * eps;
+            let dy_max = problem.width - 2.0 * radius + 2.0 * eps;
+            if dx_max < 0.0 || dy_max < 0.0 {
+                return 0;
+            }
+            let min_dist = (2.0 * radius + gap - eps).max(0.0);
+            if min_dist > 0.0 && dy_max < min_dist {
+                let step_x = (min_dist * min_dist - dy_max * dy_max).max(0.0).sqrt();
+                if step_x > 1e-9 {
+                    let max_copies = 1 + (dx_max / step_x).floor() as usize;
+                    ub = ub.min(max_copies / p.quantity);
+                }
+            }
+            if min_dist > 0.0 && dx_max < min_dist {
+                let step_y = (min_dist * min_dist - dx_max * dx_max).max(0.0).sqrt();
+                if step_y > 1e-9 {
+                    let max_copies = 1 + (dy_max / step_y).floor() as usize;
+                    ub = ub.min(max_copies / p.quantity);
+                }
+            }
+        }
+    }
+    ub
 }
 
 /// Fast single-piece feasibility test for n = 0 detection in < 1 ms:

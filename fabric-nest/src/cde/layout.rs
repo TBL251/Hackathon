@@ -65,6 +65,7 @@ pub struct CompiledProblem {
     pub sheet_w: f32,
     pub sheet_margin: f32,
     pub safe_gap: f64,
+    pub float_pad: f64,
     pub pieces: Vec<CompiledPiece>,
     /// Permanent Finals `defect_zones` compiled as static obstacles at `(0, 0)` with exact flat slices.
     pub defects: Vec<RotEntry>,
@@ -80,8 +81,10 @@ impl CompiledProblem {
         sheet_margin: f64,
         uniform_bins: usize,
     ) -> Self {
+        let float_pad =
+            crate::cde::cde_float_pad_for_sheet(prep.problem.length, prep.problem.width);
         let pieces: Vec<CompiledPiece> = (0..prep.pieces.len())
-            .map(|idx| CompiledPiece::compile(prep, idx, safe_gap, uniform_bins))
+            .map(|idx| CompiledPiece::compile(prep, idx, safe_gap, float_pad, uniform_bins))
             .collect();
 
         let empty_poles = PolesSoa::default();
@@ -98,7 +101,7 @@ impl CompiledProblem {
             .filter(|dz| dz.len() >= 3)
         {
             let def_idx = defects.len() as u16;
-            let surr = ConcaveSurrogate::compile_polygon(dz, safe_gap);
+            let surr = ConcaveSurrogate::compile_polygon(dz, safe_gap, float_pad);
             let mut entry =
                 RotEntry::build_polygon(def_idx, BANK_DEFECT, &surr, &empty_poles, safe_gap, 0.0);
             let (vs, vl, cs, cl) = populate_exact_rotated_slices(
@@ -121,6 +124,7 @@ impl CompiledProblem {
             sheet_w: prep.problem.width as f32,
             sheet_margin: sheet_margin as f32,
             safe_gap,
+            float_pad,
             pieces,
             defects,
             defect_raw_locals,

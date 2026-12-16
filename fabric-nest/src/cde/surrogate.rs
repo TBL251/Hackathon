@@ -1,4 +1,4 @@
-use crate::cde::{CDE_FLOAT_PAD_MM, MAX_PART_VERTS, MAX_SURR_PARTS};
+use crate::cde::{MAX_PART_VERTS, MAX_SURR_PARTS};
 use crate::geom::decompose::decompose_outer_convex_polygons_for_nfp;
 use crate::geom::distance::{point_in_polygon, point_segment_dist_sq};
 use crate::geom::nfp::dilate_convex_ccw_outer;
@@ -23,9 +23,9 @@ pub struct ConcaveSurrogate {
 
 impl ConcaveSurrogate {
     /// Compiles a simple polygon (already shifted relative to its pivot `(0, 0)`) into an audited
-    /// concave outer-enclosing surrogate for cut gap `safe_gap` (e.g. `1.0005 mm`).
-    pub fn compile_polygon(local_pts: &[Vec2], safe_gap: f64) -> Self {
-        let expand_radius = 0.5 * safe_gap.max(0.0) + CDE_FLOAT_PAD_MM;
+    /// concave outer-enclosing surrogate for cut gap `safe_gap` and sheet-scaled `float_pad`.
+    pub fn compile_polygon(local_pts: &[Vec2], safe_gap: f64, float_pad: f64) -> Self {
+        let expand_radius = 0.5 * safe_gap.max(0.0) + float_pad.max(0.0);
         let mut raw_local = clean_collinear(local_pts, 1e-9);
         if raw_local.len() < 3 {
             raw_local = local_pts.to_vec();

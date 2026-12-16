@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use crate::cde::surrogate::ConcaveSurrogate;
-use crate::cde::{CDE_FLOAT_PAD_MM, MAX_CDE_POLES, MAX_PART_VERTS, MAX_SURR_PARTS};
+use crate::cde::{MAX_CDE_POLES, MAX_PART_VERTS, MAX_SURR_PARTS};
 use crate::geom::distance::{point_segment_dist_sq, segment_segment_dist_sq};
 use crate::geom::poles::PolesSoa;
 use crate::geom::{Aabb, Vec2};
@@ -434,9 +434,10 @@ pub struct RotEntry {
 }
 
 impl RotEntry {
-    pub fn build_circle(spec_idx: u16, radius: f64, safe_gap: f64) -> Self {
+    pub fn build_circle(spec_idx: u16, radius: f64, safe_gap: f64, float_pad: f64) -> Self {
         let r_raw = (radius as f32) + F32_OUTER_EPS;
-        let r_surr = ((radius + 0.5 * safe_gap.max(0.0) + CDE_FLOAT_PAD_MM) as f32) + F32_OUTER_EPS;
+        let r_surr =
+            ((radius + 0.5 * safe_gap.max(0.0) + float_pad.max(0.0)) as f32) + F32_OUTER_EPS;
         let r_pole = ((radius + 0.5 * safe_gap.max(0.0)) as f32) - F32_OUTER_EPS;
         let mut pole_r = [0.0f32; MAX_CDE_POLES];
         pole_r[0] = r_pole.max(0.0);
@@ -1361,12 +1362,18 @@ pub struct CompiledPiece {
 }
 
 impl CompiledPiece {
-    pub fn compile(prep: &PreparedProblem, spec_idx: usize, safe_gap: f64, uniform_bins: usize) -> Self {
+    pub fn compile(
+        prep: &PreparedProblem,
+        spec_idx: usize,
+        safe_gap: f64,
+        float_pad: f64,
+        uniform_bins: usize,
+    ) -> Self {
         let pp = &prep.pieces[spec_idx];
         let spec = &prep.problem.pieces[spec_idx];
         match &spec.shape {
             Shape::Circle { radius } => {
-                let entry = RotEntry::build_circle(spec_idx as u16, *radius, safe_gap);
+                let entry = RotEntry::build_circle(spec_idx as u16, *radius, safe_gap, float_pad);
                 Self {
                     spec_idx,
                     pivot: pp.pivot,
@@ -1390,7 +1397,7 @@ impl CompiledPiece {
                     local_poles.xs[i] -= pp.pivot.x;
                     local_poles.ys[i] -= pp.pivot.y;
                 }
-                let surr = ConcaveSurrogate::compile_polygon(&local_pts, safe_gap);
+                let surr = ConcaveSurrogate::compile_polygon(&local_pts, safe_gap, float_pad);
 
                 let mut angles: Vec<f64> = Vec::with_capacity(uniform_bins + 32);
                 let push_uniq = |list: &mut Vec<f64>, raw: f64| {

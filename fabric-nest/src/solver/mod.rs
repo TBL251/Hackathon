@@ -1040,11 +1040,15 @@ pub fn publish_best(n: usize, sol: &Solution) {
     }
 }
 
-/// Non-destructively clones the best verified solution published for `epoch` (or any current epoch when `epoch == 0`),
+/// Non-destructively clones the best verified solution published for `epoch` (`epoch > 0`),
 /// leaving `BEST_SNAPSHOT` intact for the panic hook and CLI watchdog.
+/// Returns `None` when `epoch == 0` so un-epoched library calls never read snapshots from other runs.
 pub fn peek_best_snapshot_for(epoch: u64) -> Option<(usize, Solution)> {
+    if epoch == 0 {
+        return None;
+    }
     let g = snapshot_guard();
-    if epoch == 0 || g.0 == epoch {
+    if g.0 == epoch {
         g.1.clone()
     } else {
         None
@@ -1531,12 +1535,8 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 deadline,
                 cfg.cancel.as_deref(),
             ) {
-                let mut cands = vec![sol];
-                if let Some((_, snap)) = peek_best_snapshot_for(cfg.run_epoch) {
-                    cands.push(snap);
-                }
-                let (safe_sol, rep) = select_final(problem, cands);
-                if rep.valid && rep.n > 0 {
+                let (safe_sol, rep) = select_final(problem, vec![sol]);
+                if rep.valid && rep.n == target_n {
                     publish_best(rep.n, &safe_sol);
                     return SolveOutcome {
                         solution: safe_sol,

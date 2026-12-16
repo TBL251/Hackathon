@@ -21,7 +21,7 @@ use crate::solver::loss::{raw_pair_loss, GlsWeights};
 use crate::solver::{
     build_instance, instance_inside_sheet, instances_violate_gap, layout_used_max_x,
     translate_instance, update_instance_in_place, PlacedInstance, PreparedProblem, WorkBudget,
-    STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    STAGE2_SHEET_MARGIN,
 };
 use crate::spatial::SpatialIndex;
 
@@ -102,7 +102,7 @@ fn toroidal_pair_loss(
     pitch: f64,
     prep: &PreparedProblem,
 ) -> f64 {
-    let exp_a = a.aabb.expanded(STAGE2_SAFE_GAP);
+    let exp_a = a.aabb.expanded(prep.s2_gap);
     let mut sum = 0.0;
     for m in [-1isize, 0, 1] {
         let shift_x = (m as f64) * pitch;
@@ -135,7 +135,7 @@ fn toroidal_single_loss(
     prep: &PreparedProblem,
 ) -> f64 {
     let mut loss = y_wall_loss(cand, sheet_w);
-    if cand.aabb.width() + STAGE2_SAFE_GAP >= pitch {
+    if cand.aabb.width() + prep.s2_gap >= pitch {
         let wrap_self = translate_instance(cand, cand.set_id, Vec2::new(pitch, 0.0));
         loss += raw_pair_loss(cand, &wrap_self, prep) * 2.0;
     }
@@ -161,7 +161,7 @@ fn toroidal_total_loss(
     let mut total = 0.0;
     for (i, a) in insts.iter().enumerate() {
         total += y_wall_loss(a, sheet_w);
-        if a.aabb.width() + STAGE2_SAFE_GAP >= pitch {
+        if a.aabb.width() + prep.s2_gap >= pitch {
             let wrap_self = translate_instance(a, a.set_id, Vec2::new(pitch, 0.0));
             total += raw_pair_loss(a, &wrap_self, prep) * 2.0;
         }

@@ -17,7 +17,7 @@ use crate::model::{RotationPolicy, Shape, Solution};
 use crate::solver::loss::LayoutState;
 use crate::solver::{
     build_instance, instances_to_solution, instances_violate_gap, translate_instance,
-    PlacedInstance, PreparedProblem, ProblemRegime, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    PlacedInstance, PreparedProblem, ProblemRegime, STAGE2_SHEET_MARGIN,
 };
 use crate::verifier::verify_solution;
 
@@ -1277,7 +1277,7 @@ pub fn run_stage2_portfolio(
                         lattice_cells.for_aux(total_pieces),
                         &best_instances,
                         sheet_l * 1.12,
-                        STAGE2_SAFE_GAP,
+                        prep.s2_gap,
                         exc_dl,
                     ) {
                         cands.push(exc_seed);
@@ -3034,7 +3034,9 @@ fn try_global_jump(
                 max_y: (sp0.y + 280.0).min(prep.problem.width - STAGE2_SHEET_MARGIN),
             };
             let mut near_ids = Vec::with_capacity(16);
-            state.grid.query(reg.expanded(2.0), 16, &mut near_ids);
+            state
+                .grid
+                .query(reg.expanded(2.0_f64.max(prep.s2_gap)), 16, &mut near_ids);
             near_ids.retain(|&oid| oid != idx);
             if !near_ids.is_empty() {
                 let mut nfp_pts = Vec::with_capacity(8);
@@ -3047,7 +3049,7 @@ fn try_global_jump(
                     theta,
                     proto_j.aabb,
                     reg,
-                    STAGE2_SAFE_GAP,
+                    prep.s2_gap,
                     8,
                     &mut nfp_pts,
                 );
@@ -3581,7 +3583,7 @@ fn try_neighbor_push(
     rng: &mut StdRng,
 ) {
     let mut cands = Vec::with_capacity(16);
-    let qbox = state.instances[idx].aabb.expanded(STAGE2_SAFE_GAP);
+    let qbox = state.instances[idx].aabb.expanded(prep.s2_gap);
     state.grid.query(qbox, idx, &mut cands);
     let mut blocker: Option<(f64, usize)> = None;
     for &nb in &cands {
@@ -3882,9 +3884,13 @@ fn try_coupled_pair_move(
     let spec_a = state.instances[idx].spec_idx;
     let th_a = state.instances[idx].tf.theta;
     let mut cands = Vec::with_capacity(16);
-    state
-        .grid
-        .query(state.instances[idx].aabb.expanded(8.0), idx, &mut cands);
+    state.grid.query(
+        state.instances[idx]
+            .aabb
+            .expanded(8.0_f64.max(prep.s2_gap * 2.0)),
+        idx,
+        &mut cands,
+    );
 
     let mut partner: Option<usize> = None;
     let mut best_d = f64::INFINITY;
@@ -4079,7 +4085,7 @@ fn ruin_and_recreate_hotspot(
         &ruined_items,
         x_lo,
         state.active_length,
-        STAGE2_SAFE_GAP,
+        prep.s2_gap,
         rng.gen_range(0..6),
         sky_dl,
     ) {
@@ -4681,7 +4687,7 @@ fn run_jostle_lns_worker(
                 &ruined_items,
                 x_scan_lo,
                 target_cap,
-                STAGE2_SAFE_GAP,
+                prep.s2_gap,
                 worker_id + round * 7 + lns_it,
                 iter_dl,
             ) {
@@ -5069,7 +5075,7 @@ fn build_periodic_block_sparrow_seed(
         .collect();
 
     let mut lo = ((k as f64) * prep.problem.set_area() / sheet_w.max(1.0) * 0.92).max(1.0);
-    let mut hi = span + STAGE2_SAFE_GAP + 0.1;
+    let mut hi = span + prep.s2_gap + 0.1;
     if lo > hi {
         lo = hi * 0.5;
     }
@@ -5088,12 +5094,12 @@ fn build_periodic_block_sparrow_seed(
                 };
                 let mut sb_opt: Option<PlacedInstance> = None;
                 for a in &norm_block {
-                    if !a.aabb.expanded(STAGE2_SAFE_GAP).intersects(shifted_aabb) {
+                    if !a.aabb.expanded(prep.s2_gap).intersects(shifted_aabb) {
                         continue;
                     }
                     let sb = sb_opt
                         .get_or_insert_with(|| translate_instance(b, b.set_id, Vec2::new(s, 0.0)));
-                    if instances_violate_gap(a, sb, prep, STAGE2_SAFE_GAP) {
+                    if instances_violate_gap(a, sb, prep, prep.s2_gap) {
                         clash = true;
                         break 'chk;
                     }

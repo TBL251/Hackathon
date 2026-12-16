@@ -10,7 +10,7 @@ use crate::geom::{Aabb, RigidTransform};
 use crate::model::Shape;
 use crate::solver::{
     exact_instances_dist_upto, outer_surrogates_disjoint, update_instance_in_place, PlacedInstance,
-    PreparedProblem, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    PreparedProblem, STAGE2_SHEET_MARGIN,
 };
 use crate::spatial::SpatialIndex;
 
@@ -99,21 +99,21 @@ pub fn sheet_boundary_loss(
                 crate::geom::distance::polygon_circle_dist(dz, inst.world_center, *radius)
             }
         };
-        if d < STAGE2_SAFE_GAP {
-            loss += (STAGE2_SAFE_GAP - d) * 3.0;
+        if d < prep.s2_gap {
+            loss += (prep.s2_gap - d) * 3.0;
         }
     }
     loss
 }
 
 /// Smooth, zero-allocation pairwise overlap & gap loss:
-/// - `raw_pair_loss == 0.0` IF AND ONLY IF exact Euclidean distance >= `STAGE2_SAFE_GAP` (`1.0005 mm`).
+/// - `raw_pair_loss == 0.0` IF AND ONLY IF exact Euclidean distance >= `prep.s2_gap` (`1.0005 mm`).
 /// - Strictly monotonic across both the `(0, g_safe)` gap zone AND deep interior / sharp-tip overlap (`d == 0`).
 pub fn raw_pair_loss(a: &PlacedInstance, b: &PlacedInstance, prep: &PreparedProblem) -> f64 {
-    if !a.aabb.expanded(STAGE2_SAFE_GAP).intersects(b.aabb) {
+    if !a.aabb.expanded(prep.s2_gap).intersects(b.aabb) {
         return 0.0;
     }
-    let pole_pen = a.world_poles.penetration_sum(&b.world_poles, STAGE2_SAFE_GAP);
+    let pole_pen = a.world_poles.penetration_sum(&b.world_poles, prep.s2_gap);
     if pole_pen == 0.0 && outer_surrogates_disjoint(a, b, prep) {
         return 0.0;
     }
@@ -121,20 +121,20 @@ pub fn raw_pair_loss(a: &PlacedInstance, b: &PlacedInstance, prep: &PreparedProb
     // then `exact_instances_dist == 0.0` is 100% mathematically guaranteed — skip O(V^2) edge distance!
     if pole_pen > 0.0 && a.world_poles.violates_gap(&b.world_poles, 0.0) {
         let geom_pen = geometric_overlap_depth(a, b, prep);
-        return STAGE2_SAFE_GAP + 0.45 * pole_pen + geom_pen;
+        return prep.s2_gap + 0.45 * pole_pen + geom_pen;
     }
 
-    let d = exact_instances_dist_upto(a, b, prep, STAGE2_SAFE_GAP);
-    if d >= STAGE2_SAFE_GAP {
+    let d = exact_instances_dist_upto(a, b, prep, prep.s2_gap);
+    if d >= prep.s2_gap {
         return 0.0;
     }
     if d > 0.0 {
-        return (STAGE2_SAFE_GAP - d) + 0.35 * pole_pen;
+        return (prep.s2_gap - d) + 0.35 * pole_pen;
     }
 
     // `d == 0.0`: interiors touch or overlap! Combine Poles depth + exact geometric penetration outside Poles.
     let geom_pen = geometric_overlap_depth(a, b, prep);
-    STAGE2_SAFE_GAP + 0.45 * pole_pen + geom_pen
+    prep.s2_gap + 0.45 * pole_pen + geom_pen
 }
 
 #[inline]
@@ -341,7 +341,7 @@ impl LayoutState {
             self.piece_weighted[i] += b_loss * 2.0;
             total_raw += b_loss;
 
-            let q_aabb = self.instances[i].aabb.expanded(STAGE2_SAFE_GAP);
+            let q_aabb = self.instances[i].aabb.expanded(prep.s2_gap);
             self.grid.query(q_aabb, i, &mut self.cand_buf);
             for k in 0..self.cand_buf.len() {
                 let j = self.cand_buf[k];
@@ -387,7 +387,7 @@ impl LayoutState {
         let mut weighted = b_loss * 2.0;
 
         self.grid
-            .query(self.scratch.aabb.expanded(STAGE2_SAFE_GAP), idx, &mut self.cand_buf);
+            .query(self.scratch.aabb.expanded(prep.s2_gap), idx, &mut self.cand_buf);
         for k in 0..self.cand_buf.len() {
             let j = self.cand_buf[k];
             let pl = raw_pair_loss(&self.scratch, &self.instances[j], prep);
@@ -421,7 +421,7 @@ impl LayoutState {
         }
 
         self.grid
-            .query(self.scratch.aabb.expanded(STAGE2_SAFE_GAP), idx, &mut self.cand_buf);
+            .query(self.scratch.aabb.expanded(prep.s2_gap), idx, &mut self.cand_buf);
         for k in 0..self.cand_buf.len() {
             let j = self.cand_buf[k];
             let pl = raw_pair_loss(&self.scratch, &self.instances[j], prep);
@@ -458,7 +458,7 @@ impl LayoutState {
         let mut weighted = b_loss * 2.0;
 
         self.grid
-            .query(self.scratch.aabb.expanded(STAGE2_SAFE_GAP), idx, &mut self.cand_buf);
+            .query(self.scratch.aabb.expanded(prep.s2_gap), idx, &mut self.cand_buf);
         for k in 0..self.cand_buf.len() {
             let j = self.cand_buf[k];
             let pl = raw_pair_loss(&self.scratch, &self.instances[j], prep);
@@ -480,7 +480,7 @@ impl LayoutState {
         let old_b = sheet_boundary_loss(&self.instances[idx], prep, self.active_length);
         let mut old_raw_sum = old_b;
 
-        let old_q = self.instances[idx].aabb.expanded(STAGE2_SAFE_GAP);
+        let old_q = self.instances[idx].aabb.expanded(prep.s2_gap);
         self.grid.query(old_q, idx, &mut self.old_cand_buf);
         for k in 0..self.old_cand_buf.len() {
             let j = self.old_cand_buf[k];
@@ -510,7 +510,7 @@ impl LayoutState {
         let mut new_raw = new_b;
         let mut new_weighted = new_b * 2.0;
 
-        let new_q = self.instances[idx].aabb.expanded(STAGE2_SAFE_GAP);
+        let new_q = self.instances[idx].aabb.expanded(prep.s2_gap);
         self.grid.query(new_q, idx, &mut self.cand_buf);
         for k in 0..self.cand_buf.len() {
             let j = self.cand_buf[k];
@@ -540,7 +540,7 @@ impl LayoutState {
             if self.piece_raw[i] <= 0.0 {
                 continue;
             }
-            let q = self.instances[i].aabb.expanded(STAGE2_SAFE_GAP);
+            let q = self.instances[i].aabb.expanded(prep.s2_gap);
             self.grid.query(q, i, &mut self.cand_buf);
             for k in 0..self.cand_buf.len() {
                 let j = self.cand_buf[k];

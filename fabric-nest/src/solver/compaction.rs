@@ -24,7 +24,7 @@ use crate::geom::{Aabb, RigidTransform, Vec2};
 use crate::model::{RotationPolicy, Shape};
 use crate::solver::{
     build_instance, instance_inside_sheet, instances_violate_gap, layout_used_max_x,
-    translate_instance, PlacedInstance, PreparedProblem, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN,
+    translate_instance, PlacedInstance, PreparedProblem, STAGE2_SHEET_MARGIN,
 };
 use crate::spatial::SpatialIndex;
 
@@ -409,7 +409,7 @@ pub fn compact_simultaneous_flow_len(
     let sheet_l = active_sheet_l.max(10.0);
     let sheet_w = prep.problem.width;
     let margin = STAGE2_SHEET_MARGIN;
-    let safe_gap = STAGE2_SAFE_GAP;
+    let safe_gap = prep.s2_gap;
     // Reach 44 mm > 2 * sqrt(16.5^2 + 11.0^2) = 39.66 mm guarantees unconstrained pairs cannot collide
     let reach = 44.0_f64;
     let tau_x = 16.5_f64;
@@ -587,7 +587,7 @@ pub fn unlock_critical_arch_keystones(
     let sheet_l = prep.problem.length;
     let sheet_w = prep.problem.width;
     let margin = STAGE2_SHEET_MARGIN;
-    let safe_gap = STAGE2_SAFE_GAP;
+    let safe_gap = prep.s2_gap;
     let orig_max_x = layout_used_max_x(insts);
 
     let mut grid = SpatialIndex::new(sheet_l + 240.0, sheet_w, 120.0, n + 8);
@@ -876,7 +876,7 @@ pub fn ruin_and_recreate_nfp_cluster(
     let max_len = active_len.min(prep.problem.length);
     let margin = STAGE2_SHEET_MARGIN;
     let pad = margin + 3e-4;
-    let safe_gap = STAGE2_SAFE_GAP;
+    let safe_gap = prep.s2_gap;
     let continuous = matches!(prep.problem.constraints.rotation, RotationPolicy::Continuous);
 
     let mut placed: Vec<PlacedInstance> = Vec::with_capacity(n);
@@ -1056,7 +1056,7 @@ mod tests {
         let nose = build_instance(&prep, 1, 1, RigidTransform::new(0.0, 118.0, 46.0));
         // Snap NOSE purely in `-x` (dy = 0) first so 1D `-x` alone is 100% exhausted!
         let mut init = vec![t_bot, t_top, nose];
-        polish_leftward_nfp_rays(&prep, &mut init, STAGE2_SAFE_GAP);
+        polish_leftward_nfp_rays(&prep, &mut init, prep.s2_gap);
         let x_after_1d_only = init[2].aabb.max_x;
 
         let flowed = compact_simultaneous_flow(

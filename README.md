@@ -19,40 +19,72 @@ Hackathon/
 ├── Dockerfile                     # Multi-stage Docker build (Rust release + Python 3 tools)
 ├── docker-compose.yml             # Chạy ngay solver hoặc benchmark offline (network_mode: none)
 ├── train/                         # 1.000 bộ dữ liệu rập quần huấn luyện (set_000000..set_000999.json)
+├── holdout/                       # 150 bộ kiểm thử tổng quát hóa (đa dạng L x W, mảnh tròn, lõm đồng lát)
 ├── stress_tests/                  # 52 bộ kiểm thử cực biên tổng hợp (tròn, 256 đỉnh, lõm sâu, n=0/1/100+)
+├── adversarial_tests/             # 20 bộ đối kháng biên (khít tuyệt đối, vi mảnh 1.000.000+, hốc răng lược)
 ├── tools/
 │   ├── gen_stress_tests.py        # Sinh và tự kiểm tra hình học 52 bộ stress_tests/
+│   ├── gen_gap_variants.py        # Sinh bộ kiểm thử đa mức khe cắt gap cho WP3
 │   ├── render_svg.py              # Xuất sơ đồ cắt ra ảnh SVG (tự đảo trục y, gốc (0,0) ở dưới-trái)
-│   ├── benchmark.py               # Đo hàng loạt, hỗ trợ chia shard (--shard k/N) và xuất CSV
+│   ├── benchmark.py               # Đo hàng loạt, chia shard (--shard k/N), xuất CSV và lưu *.trace.log
+│   ├── floor_report.py            # Chọn tập con (strat120, hard45, ...) và lập báo cáo kèm tiêu đề nguồn gốc
+│   ├── regression_gate.py         # Cổng đối chiếu 1 lượt chạy với bảng mốc cố định
+│   ├── stat_gate.py               # Cổng hồi quy thống kê đa lượt chạy (trung vị, biên nhiễu B, kiểm định dấu)
+│   ├── trace_digest.py            # Trích xuất n_stage1, stage thắng và time-to-best theo nhóm G0–G3
+│   ├── time_policy_report.py      # Phân tích phân phối time-to-best và đường cong cắt sớm T giây
 │   └── kaggle_sharded_run.sh      # Script dự phòng chạy chia phần trên Kaggle CPU
+├── docs/
+│   └── plan_v13_3.md              # Kế hoạch khắc phục khuyết điểm và kiểm thử thống kê v13.3
 ├── tasks/
-│   ├── plan.md                    # Kiến trúc kỹ thuật tổng thể và lộ trình V1 -> V8
-│   └── todo.md                    # Danh sách task và kết quả nghiệm thu V1 -> V7
+│   ├── plan.md                    # Kiến trúc kỹ thuật tổng thể giai đoạn đầu
+│   └── todo.md                    # Nhật ký nghiệm thu các phiên bản đầu
 └── fabric-nest/                   # Mã nguồn Rust chính
     ├── Cargo.toml
     ├── .cargo/config.toml         # Bật -C target-cpu=native
-    ├── ARCHITECTURE.md            # Bảng điểm nối mở rộng nhanh cho Vòng Chung kết
+    ├── ARCHITECTURE.md            # Kiến trúc v13.3 và trạng thái hỗ trợ các ràng buộc Vòng Chung kết
+    ├── tests/
+    │   ├── finals_constraints.rs  # 15 bài kiểm thử tích hợp cho ràng buộc Chung kết và đọc objective
+    │   └── degenerate_fuzz.rs     # Bộ kiểm thử suy biến (đỉnh trùng, thẳng hàng, cạnh 0,05 mm, tự cắt)
     └── src/
         ├── lib.rs
         ├── main.rs                # CLI chạy 1 file, chạy thư mục (--dir) và kiểm chứng (--verify-only)
-        ├── model.rs               # Problem, PieceSpec, Shape, Placement, Solution, Constraints
-        ├── io.rs                  # Đọc/ghi JSON bằng BufWriter (tọa độ cố định 10 chữ số thập phân)
+        ├── model.rs               # Problem, PieceSpec, Shape, Placement, Solution, Constraints, ObjectiveMode
+        ├── io.rs                  # Đọc/ghi JSON nguyên tử (.tmp + rename), kiểm tra đầu vào và đọc objective
         ├── verifier.rs            # Exact Vector Verifier độc lập (khớp Procrustes trung bình đỉnh gốc)
         ├── spatial.rs             # UniformGrid cập nhật tăng dần O(1) + lưới mật độ 50x50 mm
+        ├── cde/
+        │   ├── mod.rs             # Biên an toàn f32 co giãn theo kích thước tấm, cờ FABRIC_NEST_TRACE
+        │   ├── layout.rs          # CompiledProblem và CdeLayout (SoA f32 + kiểm tra chính xác f64)
+        │   ├── quadtree.rs        # HazardQuadtree truy vấn không gian phân cấp
+        │   ├── rot_bank.rs        # Ngân hàng góc xoay tiền biên dịch và tiếp xúc cặp mảnh
+        │   └── surrogate.rs       # Phủ bao lồi ngoài <= 6 phần cho đa giác lõm
         ├── geom/
-        │   ├── mod.rs             # Vec2, Aabb, RigidTransform, lọc đỉnh thẳng hàng nội bộ
+        │   ├── mod.rs             # Vec2, Aabb, RigidTransform, cmp_f64_asc/desc an toàn với NaN
         │   ├── distance.rs        # Khoảng cách f64 chính xác + chuỗi cạnh chia 8 khúc [Aabb; 8]
-        │   ├── decompose.rs       # Tam giác hóa Ear Clipping + độ sâu xuyên thấu SAT
-        │   ├── offset.rs          # Cận dưới Minkowski qua bao lồi Conv(P) & bao ngoài <= 24 đỉnh
+        │   ├── decompose.rs       # Tam giác hóa Ear Clipping + phân rã lồi bao ngoài + SAT
+        │   ├── nfp.rs             # IFP, NFP vát góc bao ngoài và tiếp xúc quỹ đạo 2D
+        │   ├── offset.rs          # Cận trên n_max_strict (Minkowski + cận 1D hình tròn) & bao ngoài <= 24 đỉnh
         │   └── poles.rs           # Đường tròn nội tiếp cực đại (Medial-Axis Poles) dạng SoA
         └── solver/
-            ├── mod.rs             # Cắt nhanh n=0, lõi va chạm 4 cấp Fail-Fast, điều phối 2 tầng
-            ├── pair.rs            # Góc xoay theo cạnh bao lồi/đường chéo & cặp tự ăn khớp 180°
-            ├── tiling.rs          # Tầng 1A: Periodic Interlocking Strip Tiling (khối k = 6..1 bộ)
-            ├── constructive.rs    # Tầng 1B: Global Multi-Set Constructive (bitset [u64; 4] + trượt 3 trục)
-            ├── lattice.rs         # Tầng 1C: Lattice Band Nesting (dải mạng tinh thể kép 180° theo loại mảnh)
+            ├── mod.rs             # Stage 0 khít biên, select_final, snapshot epoch, ScaleProfile, điều phối 2 tầng
+            ├── profile.rs         # SetProfile và phân loại SetGroup theo mật độ tương đối
+            ├── router.rs          # Đầu dò Fast-CDE, đường nhanh lục giác/kim chéo, bandit đa worker
+            ├── pair.rs            # Góc xoay theo cạnh bao lồi/đường chéo, cặp 180°, pocket mate, macro-cluster
+            ├── tiling.rs          # Tầng 1A: Periodic Interlocking Strip Tiling
+            ├── super_tile.rs      # Tầng 1A-PRO: Toroidal Periodic Tiling & Super-Column Set-Cover
+            ├── constructive.rs    # Tầng 1B: Global Multi-Set Constructive + chèn đuôi phải/hốc lớn
+            ├── lattice.rs         # Tầng 1C: Lattice Band Nesting + 1C-ORTH + golden V9
+            ├── strip_pack.rs      # Tầng 1E: Continuous Skyline BLF & Bidirectional Jostle
+            ├── strip_pack_v9.rs   # Bản đối chiếu V9 sinh hạt giống jostle cho Tầng 2
+            ├── nfp_blf.rs         # IFP + NFP Bottom-Left-Fill đa thứ tự
+            ├── hetero_beam.rs     # Tìm kiếm chùm NFP đa loại mảnh
+            ├── cylinder.rs        # Xếp tuần hoàn trên mặt trụ X rồi trải phẳng
+            ├── excavate.rs        # Đào rỗng đường nối băng và đuôi phải
+            ├── compaction.rs      # Nén đồng thời theo trục tách, nới mảnh khóa vòm và LNS cụm NFP
+            ├── qp_compact.rs      # Nén tuyến tính hóa 3 bậc tự do bằng Dual-QP
             ├── loss.rs            # Hàm phạt trơn không phẳng gradient + trọng số GLS thưa
-            └── sparrow.rs         # Tầng 2: Left-Gravity, Smart Insertion, LatticeSeed, 2-Phase Coord Descent, Portfolio
+            ├── sparrow.rs         # Tầng 2 chính: StripShrink, LatticeSeed, JostleLns, Compress, Coord Descent
+            └── sparrow_ng.rs      # Tầng 2 trên lõi Fast-CDE + chế độ MinStripLength
 ```
 
 ---
@@ -120,8 +152,11 @@ cargo --version
 ```powershell
 cd fabric-nest
 
-# Chạy toàn bộ 41 unit test ở chế độ tối ưu release
-cargo test --release --offline
+# Chạy toàn bộ 110+ bài kiểm thử (unit test, CLI test, finals_constraints, degenerate_fuzz) ở chế độ release
+cargo test --release --offline -- --test-threads=2
+
+# Chạy bài kiểm thử golden đối chiếu trùng bit với dải tinh thể V9
+cargo test --release --offline --lib -- --ignored classic_variants_match_v9_golden
 
 # Biên dịch file thực thi tại fabric-nest\target\release\fabric-nest.exe
 cargo build --release --offline
@@ -139,6 +174,9 @@ cargo build --release --offline
 .\fabric-nest\target\release\fabric-nest.exe train\set_000000.json out\set_000000.json --time-limit 105 --threads 20 --seed 42
 
 # 2. Chạy giải tuần tự toàn bộ 1 thư mục (mỗi file nhận trọn số luồng và time-limit riêng)
+# Lưu ý: Cargo.toml đặt panic = "abort"; nếu một file gặp panic bất ngờ thì hook vẫn ghi được
+# snapshot hợp lệ của file đang chạy nhưng toàn bộ lượt --dir sẽ dừng lại. Khi thi chính thức,
+# khuyến nghị gọi binary riêng cho từng file (như mục 4 bên dưới hoặc qua tools\benchmark.py).
 .\fabric-nest\target\release\fabric-nest.exe --dir train out_all --time-limit 105 --threads 20
 
 # 3. Chế độ chỉ kiểm tra tính hợp lệ và tính WA (--verify-only) cho 1 file hoặc cả thư mục
@@ -171,6 +209,29 @@ python tools\render_svg.py train\set_000000.json out\set_000000.json out\set_000
 # - Máy 3 (i7 chủ đạo): --shard 3/4
 # - Máy 4: --shard 4/4
 python tools\benchmark.py --input-dir train --out-dir out_shard1 --shard 1/4 --time-limit 30 --csv shard1.csv
+```
+
+### 2.5 Kiểm thử thống kê và đọc tiêu đề nguồn gốc báo cáo
+
+Do Tầng 2 chạy đa luồng phụ thuộc thời gian thực, kết quả `n` cuối giữa hai lần chạy đơn lẻ có độ nhiễu tự nhiên. Khi đo đánh giá thay đổi trên máy thi, chạy lặp tối thiểu 3 lần trên tập phân tầng `strat120` và dùng bộ công cụ thống kê:
+
+```powershell
+# 1. Chọn tập con phân tầng 120 bài và chạy lặp 3 lần kèm ghi log FABRIC_NEST_TRACE
+python tools\floor_report.py --select strat120 --out-dir bench\in_strat120
+$env:FABRIC_NEST_TRACE = "1"
+1..3 | ForEach-Object {
+    python tools\benchmark.py --input-dir bench\in_strat120 --out-dir "bench\run$_" --time-limit 105 --seed 42 --csv "bench\strat120_r$_.csv"
+}
+
+# 2. Xuất báo cáo tổng hợp: dòng Provenance đầu báo cáo ghi rõ nhánh/phiên bản, mã commit, tên máy, số luồng, số lần chạy và time_limit
+python tools\floor_report.py --report --csv-glob "bench\strat120_r1.csv" --label v13.3 --runs 3 --time-limit 105 --summary-out bench\summary.md
+
+# 3. Trích xuất n_stage1, stage thắng, time-to-best và phân tích đường cong dừng sớm
+python tools\trace_digest.py --trace-glob "bench\run1\*.trace.log" --out-csv bench\trace_digest.csv
+python tools\time_policy_report.py --digest-csv bench\trace_digest.csv --markdown bench\time_policy.md
+
+# 4. So sánh thống kê trước/sau bằng trung vị, biên nhiễu B = max(B_pair, B_var, B_boot) và kiểm định dấu
+python tools\stat_gate.py --before-glob "bench\v13_2_baseline\strat120_r*.csv" --after-glob "bench\strat120_r*.csv" --markdown bench\stat_gate.md
 ```
 
 ---

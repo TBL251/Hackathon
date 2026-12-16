@@ -1,45 +1,65 @@
-# Kiến trúc mở rộng Vòng Chung kết — `fabric-nest`
+# Kiến trúc mở rộng Vòng Chung kết: `fabric-nest`
 
-Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` và chỉ rõ các điểm nối (extension points) để bổ sung nhanh ràng buộc mới khi đề thi **Vòng Chung kết IT Hackathon 2026** được công bố mà không cần viết lại lõi hình học hay bộ điều phối đa luồng.
+Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` (bản v13.3) và trạng thái thực tế của các điểm mở rộng dành cho đề thi Vòng Chung kết IT Hackathon 2026.
 
 ## 1. Sơ đồ phân tầng
 
 ```text
 src/
-├── lib.rs                 # Thư viện gốc (tách biệt hoàn toàn khỏi CLI)
-├── main.rs                # Giao diện CLI (<in> <out> | --dir, --time-limit, --threads, --verify-only, --seed)
-├── model.rs               # Hợp đồng dữ liệu + Constraints (điểm mở rộng chính cho Chung kết)
-├── io.rs                  # Đọc/ghi JSON (BufWriter, tọa độ cố định 10 chữ số thập phân)
+├── lib.rs                      # Thư viện gốc (bật cảnh báo clippy::unwrap_used cho solver)
+├── main.rs                     # CLI (<in> <out> | --dir, --time-limit, --threads, --verify-only, --seed, --early-stop)
+├── model.rs                    # Problem, PieceSpec, Shape, Placement, Solution, Constraints, ObjectiveMode
+├── io.rs                       # Đọc/ghi JSON (kiểm tra đầu vào, đọc objective, ghi nguyên tử qua .tmp + rename)
+├── spatial.rs                  # UniformGrid cập nhật tăng dần O(1) + lưới mật độ 50x50 mm
+├── verifier.rs                 # Exact Vector Verifier độc lập (khớp Procrustes trung bình đỉnh gốc, 0 vi phạm)
+├── cde/
+│   ├── mod.rs                  # Hằng số Fast-CDE, cde_float_pad_for_sheet co giãn theo max(L, W), trace_enabled
+│   ├── layout.rs               # CompiledProblem, CdeLayout (SoA f32 + kiểm chứng khoảng cách chính xác f64)
+│   ├── quadtree.rs             # HazardQuadtree truy vấn lân cận phân cấp
+│   ├── rot_bank.rs             # Ngân hàng góc xoay tiền biên dịch + tiếp xúc cặp mảnh chính xác
+│   └── surrogate.rs            # ConcaveSurrogate (phủ bao lồi ngoài <= 6 phần cho mảnh lõm)
 ├── geom/
-│   ├── mod.rs             # Vec2, Aabb, RigidTransform, làm tròn 10 chữ số, lọc đỉnh thẳng hàng nội bộ
-│   ├── distance.rs        # Khoảng cách Euclid f64 chính xác (đa giác, hình tròn, biên vải)
-│   ├── decompose.rs       # Tam giác hóa Ear Clipping + độ sâu xuyên thấu SAT giữa 2 tam giác
-│   ├── offset.rs          # Bao lồi, cận dưới Minkowski an toàn n_max_strict, đa giác bao ngoài <= 24 đỉnh
-│   └── poles.rs           # Đường tròn nội tiếp cực đại (Medial-Axis Poles) dạng SoA thân thiện SIMD
-├── spatial.rs             # UniformGrid cập nhật tăng dần O(1) + lưới mật độ tĩnh 50x50 mm cho Global Jump
-├── verifier.rs            # Exact Vector Verifier độc lập (khớp Procrustes trung bình đỉnh, 0 lỗi)
+│   ├── mod.rs                  # Vec2, Aabb, RigidTransform, làm tròn 10 chữ số, cmp_f64_asc/desc an toàn NaN
+│   ├── distance.rs             # Khoảng cách Euclid f64 chính xác + cắt tỉa theo 8 khúc cạnh
+│   ├── decompose.rs            # Tam giác hóa Ear Clipping + phân rã phần lồi bao ngoài + SAT tam giác
+│   ├── nfp.rs                  # IFP, NFP bao ngoài vát góc và tiếp xúc quỹ đạo 2D có bộ nhớ đệm
+│   ├── offset.rs               # Bao lồi, cận trên n_max_strict (Minkowski + cận 1D hình tròn khít chiều rộng), bao ngoài <= 24 đỉnh
+│   └── poles.rs                # Đường tròn nội tiếp cực đại (Medial-Axis Poles) dạng SoA
 └── solver/
-    ├── mod.rs             # Chuẩn bị hình học, kiểm tra va chạm 4 cấp Fail-Fast, điều phối Tầng 1 -> Tầng 2
-    ├── pair.rs            # Bộ góc xoay ứng viên (theo cạnh bao lồi + đường chéo) & cặp tự ăn khớp 180°
-    ├── tiling.rs          # Tầng 1A: Periodic Interlocking Strip Tiling (khối k = 1..4 bộ)
-    ├── constructive.rs    # Tầng 1B: Global Multi-Set Constructive (bitset [u64; 4] + exact vector slide)
-    ├── loss.rs            # Hàm phạt trơn không phẳng gradient (Poles + SAT tam giác) + trọng số GLS thưa
-    └── sparrow.rs         # Tầng 2: Global Jump + Multi-Scale Coord Descent + Strip-Shrink + Portfolio không khóa
+    ├── mod.rs                  # PreparedProblem (s1_gap, s2_gap, ScaleProfile), Stage 0 khít biên, select_final, snapshot epoch
+    ├── profile.rs              # SetProfile, phân loại SetGroup theo mật độ tương đối ScaleProfile::area_ratio
+    ├── router.rs               # Đầu dò Fast-CDE sớm, đường nhanh lục giác/kim chéo, bộ chọn nhánh bandit đa worker
+    ├── pair.rs                 # Góc xoay ứng viên, cặp tự ăn khớp 180°, pocket mate và macro-cluster
+    ├── tiling.rs               # Tầng 1A: Periodic Interlocking Strip Tiling
+    ├── super_tile.rs           # Tầng 1A-PRO: Toroidal Periodic Tiling & Super-Column Set-Cover
+    ├── constructive.rs         # Tầng 1B: Global Multi-Set Constructive + chèn thêm bộ ở đuôi phải và hốc lớn
+    ├── lattice.rs              # Tầng 1C: Lattice Band Nesting + dải thuần trực giao an toàn (1C-ORTH) + golden V9
+    ├── strip_pack.rs           # Tầng 1E: Continuous Skyline Bottom-Left-Fill & Bidirectional Jostle
+    ├── strip_pack_v9.rs        # Bản đối chiếu V9 phục vụ sinh hạt giống jostle ở Tầng 2
+    ├── nfp_blf.rs              # IFP + NFP Bottom-Left-Fill đa thứ tự trên lõi Fast-CDE
+    ├── hetero_beam.rs          # Tìm kiếm chùm NFP đa loại mảnh
+    ├── cylinder.rs             # Xếp tuần hoàn trên mặt trụ X (khối k = 1..4 bộ) rồi trải phẳng
+    ├── excavate.rs             # Đào rỗng đường nối băng và đuôi phải để nhét thêm bộ
+    ├── compaction.rs           # Nén đồng thời theo trục tách, nới mô-men mảnh khóa vòm và LNS cụm NFP
+    ├── qp_compact.rs           # Nén tuyến tính hóa 3 bậc tự do (x, y, theta) bằng Dual-QP
+    ├── loss.rs                 # Hàm phạt trơn (Poles + SAT tam giác) + trọng số GLS thưa
+    ├── sparrow.rs              # Tầng 2 chính: StripShrink, LatticeSeed, JostleLns, Compress, Coordinate Descent
+    └── sparrow_ng.rs           # Tầng 2 trên lõi Fast-CDE + chế độ nén chiều dài cố định n (MinStripLength)
 ```
 
-## 2. Bảng điểm nối nhanh cho các kịch bản Vòng Chung kết
+## 2. Trạng thái hỗ trợ các ràng buộc Vòng Chung kết
 
-| Ràng buộc mới có thể xuất hiện ở Chung kết | Nơi đã chừa sẵn móc nối | Cách cập nhật trong 10–20 phút |
+| Ràng buộc / chế độ | Trạng thái trong v13.3 | Vị trí mã nguồn & lưu ý khi đề chính thức công bố |
 |---|---|---|
-| **Vùng lỗi / khuyết tật trên tấm vải** (lỗ thủng, vết bẩn dạng đa giác hoặc hình chữ nhật) | `Constraints::defect_zones: Vec<Vec<Vec2>>` trong `src/model.rs` | Đã nối sẵn kiểm tra trong `verifier.rs`, `solver::instance_inside_sheet` (Tầng 1) và `loss::sheet_boundary_loss` (Tầng 2). Chỉ cần đọc mảng vùng lỗi từ JSON vào `problem.constraints.defect_zones` trong `src/io.rs`. |
-| **Giới hạn góc xoay / canh sợi dọc vải (grainline)** (ví dụ chỉ cho xoay `0°`, `180°` hoặc `±5°`) | `RotationPolicy` trong `src/model.rs` | Đặt `RotationPolicy::AllowedAnglesRad(vec![0.0, PI])` cho toàn bộ hoặc thêm trường `rotation` riêng trên `PieceSpec`. `PreparedProblem::new` và `sparrow::coordinate_descent_piece` tự động khóa xoay liên tục khi `RotationPolicy` là danh sách góc rời rạc. |
-| **Cho phép lật mặt mảnh rập (mirror/flip)** | `Constraints::allow_flip: bool` trong `src/model.rs` | Nhân đôi biến thể gương `(-x, y)` (đảo thứ tự đỉnh để giữ ngược chiều kim đồng hồ) thành mẫu phụ trong `PreparedPiece`, và mở kiểm tra phép phản xạ trong `verifier::fit_rigid_polygon` khi `allow_flip == true`. |
-| **Thay đổi khe dao cắt `g` theo từng file hoặc từng loại mảnh** | `Constraints::gap: f64` trong `src/model.rs` | Đọc `g` từ JSON trong `io.rs`; truyền `problem.constraints.gap + 0.0005` thay cho hằng `STAGE2_SAFE_GAP`. `offset::strict_upper_bound_n` và `verifier::verify_solution` đã đọc trực tiếp `problem.constraints.gap`. |
-| **Nhiều loại bộ sản phẩm khác nhau (S, M, L) hoặc trọng số lợi nhuận khác nhau trên cùng tấm vải** | `Placement { set_id, piece_id, .. }` và `Problem::pieces` | Thêm `bundle_type` hoặc danh sách `sets` vào `Problem`; đổi hàm mục tiêu từ đếm `n` đồng nhất sang tối đa hóa tổng giá trị bộ trong `constructive.rs` và `sparrow.rs`. |
-| **Tối thiểu hóa chiều dài vải sử dụng `L_used` cho số bộ `n` cố định** (bài toán Strip Packing chuẩn) | `LayoutState::active_length` và nhánh `Strip-Shrink` trong `src/solver/sparrow.rs` | Đã có sẵn cơ chế thu hẹp liên tục `active_length` khi `total_raw_loss == 0.0`! Chỉ cần bỏ điều kiện dừng ở `L = 6000` và tiếp tục nén `active_length` nhỏ nhất có thể đến khi hết `time_limit`. |
+| Vùng lỗi trên tấm vải (`defect_zones`) | Hỗ trợ đầy đủ (đọc JSON, từ chối vùng `< 3` đỉnh hoặc tọa độ không hữu hạn, né lỗi ở cả Tầng 1, Tầng 2, Fast-CDE và `verifier`) | `io.rs` (`read_problem_str`), `solver::instance_inside_sheet`, `loss::sheet_boundary_loss`, `cde::CompiledProblem`, `verifier.rs` |
+| Khe dao cắt tùy biến (`gap`) | Hỗ trợ đầy đủ trên toàn bộ pipeline Tầng 1 + Tầng 2 (`s1_gap = gap + 0.001`, `s2_gap = gap + 0.0005`, bỏ nhánh rút gọn cho `gap != 1`) | `io.rs`, `PreparedProblem` (`solver/mod.rs`), `geom/offset.rs` (`strict_upper_bound_n`); sinh bộ kiểm thử bằng `tools/gen_gap_variants.py` |
+| Kích thước tấm `L x W` bất kỳ | Hỗ trợ đầy đủ: ngưỡng số mảnh/số bộ chuẩn hóa theo `ScaleProfile::area_ratio`, biên lượng tử `f32` tự tăng theo `max(L, W)` | `ScaleProfile` (`solver/mod.rs`), `SetProfile::classify_group` (`solver/profile.rs`), `cde::cde_float_pad_for_sheet` |
+| Giới hạn góc xoay / canh sợi (`allowed_angles_deg`) | Toàn cục chạy toàn bộ pipeline chính; theo từng mảnh (`pieces[i].allowed_angles_deg`) chạy qua nhánh `Fast-CDE + Sparrow-NG` | `io.rs`, `Constraints::effective_rotation_for` (`model.rs`), `custom_finals_geom` (`solver/mod.rs`); mở rộng grainline từng mảnh lên toàn bộ Stage 1 thuộc lộ trình v13.4 |
+| Mục tiêu tối ưu (`objective`) | Đã đọc từ JSON (`max_complete_sets`, `min_strip_length` kèm `fixed_n`, `max_weighted_bundles` kèm `set_weights`) | Cấu trúc JSON tạm cô lập tại `RawObjective` trong `io.rs`. `min_strip_length` đã hoạt động qua `sparrow_ng::minimize_strip_length_for_fixed_n`; ở `max_weighted_bundles` hiện trọng số `set_weights` mới lưu hợp đồng và chưa dùng để đổi tỷ lệ bộ (solver vẫn tối đa số bộ hoàn chỉnh đồng nhất) |
+| Lật mặt mảnh rập (`allow_flip`) | Đã đọc từ JSON và hỗ trợ kiểm tra phản xạ gương trong `verifier.rs`; solver hiện **chưa** sinh biến thể lật mặt | `verifier::fit_rigid_polygon`; nếu đề bật `allow_flip = true`, bổ sung mẫu phản xạ `(-x, y)` đảo chiều đỉnh vào `PreparedPiece` |
 
-## 3. Quy tắc an toàn bắt buộc khi sửa đổi ở Vòng Chung kết
+## 3. Quy tắc an toàn bắt buộc khi sửa đổi
 
-1. **Không bao giờ bỏ cổng `verify_solution` ở cuối `solve_problem`:** Mọi nghiệm từ Tầng 1 hoặc Tầng 2 đều phải được làm tròn 10 chữ số thập phân (`Placement::from_transform_rounded`) từ mảng đỉnh gốc (giữ nguyên cả đỉnh thẳng hàng) và vượt qua `verify_solution` trước khi ghi đè `best_sol`.
-2. **Biên dịch trực tiếp trên máy thi chủ đạo i7-13650HX:** Do `.cargo/config.toml` bật `-C target-cpu=native`, luôn chạy `cargo build --release --offline` trực tiếp trên máy i7 trước khi chạy tập test chấm điểm.
-3. **Chạy hoàn toàn ngoại tuyến:** Không thêm bất kỳ dependency mạng nào vào `Cargo.toml` và không dựa vào tên file test để phân nhánh thuật toán.
+1. **Mọi đường thoát đều đi qua `select_final` và đối chiếu snapshot:** Không trả nghiệm chưa qua `verify_solution`. Ở cuối lượt giải, `select_final` đối chiếu nghiệm Tầng 2, nghiệm Tầng 1 và snapshot cùng epoch để không bao giờ trả nghiệm rỗng khi đã có nghiệm hợp lệ `n > 0`.
+2. **Ghi file nguyên tử và cô lập tiến trình khi thi:** `io::write_solution` ghi qua `<out>.tmp` rồi `fs::rename` (kèm nhánh ghi trực tiếp dự phòng). Do bản release dùng `panic = "abort"`, khi chấm điểm nhiều file nên gọi binary riêng cho từng file thay vì gộp chung một lệnh `--dir`.
+3. **Biên dịch trực tiếp trên máy thi i7-13650HX và chạy hoàn toàn ngoại tuyến:** `.cargo/config.toml` bật `-C target-cpu=native`, nên luôn chạy `cargo build --release --offline` trực tiếp trên máy thi; không thêm crate mạng và không phân nhánh theo tên file test.

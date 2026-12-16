@@ -1500,11 +1500,15 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 deadline,
                 cfg.cancel.as_deref(),
             ) {
-                publish_best(target_n, &sol);
-                let rep = verify_solution(problem, &sol);
-                if rep.valid {
+                let mut cands = vec![sol];
+                if let Some((_, snap)) = peek_best_snapshot_for(cfg.run_epoch) {
+                    cands.push(snap);
+                }
+                let (safe_sol, rep) = select_final(problem, cands);
+                if rep.valid && rep.n > 0 {
+                    publish_best(rep.n, &safe_sol);
                     return SolveOutcome {
-                        solution: sol,
+                        solution: safe_sol,
                         n: rep.n,
                         n_stage1: rep.n,
                         n_max_strict: prep.n_max_strict,

@@ -1,17 +1,13 @@
 use std::f64::consts::PI;
 
 use crate::geom::distance::point_segment_dist_sq;
-use crate::geom::{polygon_area, Vec2};
+use crate::geom::{cmp_f64_asc, polygon_area, Vec2};
 use crate::model::{Problem, Shape};
 
 /// Monotone chain CCW convex hull in O(V log V).
 pub fn convex_hull(pts: &[Vec2]) -> Vec<Vec2> {
     let mut sorted: Vec<Vec2> = pts.to_vec();
-    sorted.sort_by(|a, b| {
-        a.x.partial_cmp(&b.x)
-            .unwrap()
-            .then_with(|| a.y.partial_cmp(&b.y).unwrap())
-    });
+    sorted.sort_by(|a, b| cmp_f64_asc(a.x, b.x).then_with(|| cmp_f64_asc(a.y, b.y)));
     sorted.dedup_by(|a, b| a.dist_sq(*b) <= 1e-18);
     if sorted.len() <= 2 {
         return sorted;

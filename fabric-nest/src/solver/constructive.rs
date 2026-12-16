@@ -404,9 +404,9 @@ pub fn solve_global_constructive(
                         compact_cap,
                     )?;
                     let mx = s.iter().map(|i| i.aabb.max_x).fold(0.0_f64, f64::max);
-                    Some((mx, s))
+                    mx.is_finite().then_some((mx, s))
                 })
-                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+                .min_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0))
             {
                 if best_mx + 1.0 < cur_mx {
                     best_sol = Some(tighter);
@@ -537,9 +537,9 @@ fn try_pack_n_parallel(
                 let sol =
                     pack_n_single_strategy(prep, protos, sheet_template, n_sets, strat, deadline)?;
                 let mx = sol.iter().map(|i| i.aabb.max_x).fold(0.0_f64, f64::max);
-                Some((mx, sol))
+                mx.is_finite().then_some((mx, sol))
             })
-            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+            .min_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0))
             .map(|(_, sol)| sol)
     } else {
         strategies.par_iter().find_map_any(|&strat| {
@@ -996,7 +996,7 @@ fn build_width_knapsack_order(
         })
         .collect();
     slender_completers
-        .sort_by(|&a, &b| prep.pieces[b].area.partial_cmp(&prep.pieces[a].area).unwrap());
+        .sort_by(|&a, &b| crate::geom::cmp_f64_desc(prep.pieces[a].area, prep.pieces[b].area));
     struct_specs.sort_by(|&a, &b| {
         let ka = if variant.is_multiple_of(2) {
             protos[a][0].pw * 100.0 + prep.pieces[a].area * 0.02
@@ -1008,7 +1008,7 @@ fn build_width_knapsack_order(
         } else {
             prep.pieces[b].area
         };
-        kb.partial_cmp(&ka).unwrap()
+        crate::geom::cmp_f64_desc(ka, kb)
     });
 
     let unit_info = |s: usize, rem: usize| -> (usize, f64) {
@@ -1034,7 +1034,8 @@ fn build_width_knapsack_order(
                 && prep.pieces[s].pocket_mate.is_none()
         })
         .collect();
-    filler_specs.sort_by(|&a, &b| prep.pieces[b].area.partial_cmp(&prep.pieces[a].area).unwrap());
+    filler_specs
+        .sort_by(|&a, &b| crate::geom::cmp_f64_desc(prep.pieces[a].area, prep.pieces[b].area));
     let wave_cols = if variant >= 2 && n_sets >= 8 {
         ((n_sets / 4).max(3)) * 2
     } else {
@@ -1135,7 +1136,8 @@ fn build_width_knapsack_order(
 
     // Append all remaining small fillers in descending area order
     let mut rem_specs: Vec<usize> = (0..n_specs).filter(|&s| !queues[s].is_empty()).collect();
-    rem_specs.sort_by(|&a, &b| prep.pieces[b].area.partial_cmp(&prep.pieces[a].area).unwrap());
+    rem_specs
+        .sort_by(|&a, &b| crate::geom::cmp_f64_desc(prep.pieces[a].area, prep.pieces[b].area));
     for s in rem_specs {
         while let Some(sid) = queues[s].pop_front() {
             out.push((s, sid));
@@ -1212,7 +1214,7 @@ fn pack_n_single_strategy_len(
             let ka = key(pa, sa, set_a);
             let kb = key(pb, sb, set_b);
             da.cmp(&db)
-                .then_with(|| kb.partial_cmp(&ka).unwrap())
+                .then_with(|| crate::geom::cmp_f64_desc(ka, kb))
                 .then_with(|| sa.cmp(&sb))
                 .then_with(|| set_a.cmp(&set_b))
         });
@@ -2291,7 +2293,8 @@ fn pack_n_single_strategy_len(
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .max_by(|(_, a), (_, b)| (a.ph - a.pw).partial_cmp(&(b.ph - b.pw)).unwrap())
+                    .filter(|(_, r)| (r.ph - r.pw).is_finite())
+                    .max_by(|(_, a), (_, b)| crate::geom::cmp_f64_asc(a.ph - a.pw, b.ph - b.pw))
                 {
                     unlocked_ortho_idx = Some(oidx);
                     effective_rot_limit = 2;

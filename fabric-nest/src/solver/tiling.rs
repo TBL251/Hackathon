@@ -389,7 +389,7 @@ fn pack_compact_block_variant(
             _ => pb.area * 0.65 + pb.bounding_radius * 50.0,
         };
         da.cmp(&db)
-            .then_with(|| kb.partial_cmp(&ka).unwrap())
+            .then_with(|| crate::geom::cmp_f64_desc(ka, kb))
             .then_with(|| a.0.cmp(&b.0))
             .then_with(|| a.1.cmp(&b.1))
     });
@@ -727,7 +727,7 @@ fn try_append_one_tail_set(
             items.push(spec_idx);
         }
     }
-    items.sort_by(|&a, &b| prep.pieces[b].area.partial_cmp(&prep.pieces[a].area).unwrap());
+    items.sort_by(|&a, &b| crate::geom::cmp_f64_desc(prep.pieces[a].area, prep.pieces[b].area));
 
     let cap = existing.len() + items.len() + 2;
     let mut all: Vec<PlacedInstance> = Vec::with_capacity(cap);

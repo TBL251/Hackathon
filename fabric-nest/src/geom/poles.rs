@@ -1,5 +1,5 @@
 use crate::geom::distance::{point_in_polygon, point_to_polygon_boundary_dist};
-use crate::geom::{Aabb, RigidTransform, Vec2};
+use crate::geom::{cmp_f64_desc, Aabb, RigidTransform, Vec2};
 use crate::model::Shape;
 
 /// Structure-of-Arrays (SoA) layout of Medial-Axis Poles (maximal inscribed circles)
@@ -207,7 +207,7 @@ pub fn compute_poles(shape: &Shape, max_poles: usize) -> PolesSoa {
                 }
             }
 
-            chosen.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            chosen.sort_by(|a, b| cmp_f64_desc(a.1, b.1));
             let mut soa = PolesSoa {
                 xs: Vec::with_capacity(chosen.len()),
                 ys: Vec::with_capacity(chosen.len()),

@@ -1248,7 +1248,8 @@ pub fn best_cells_for_spec_multi(
             let mut arc_cells = arc_pool.clone();
             let mut selected = Vec::with_capacity(k);
             // Keep top horizontal-row `(((((((` cells AND top vertical-column stacked-`C` cells
-            arc_cells.sort_by(|a, b| b.strip_density.partial_cmp(&a.strip_density).unwrap());
+            arc_cells
+                .sort_by(|a, b| crate::geom::cmp_f64_desc(a.strip_density, b.strip_density));
             for want_horiz in [true, false] {
                 let mut picked_mode = 0usize;
                 for c in &arc_cells {
@@ -1267,7 +1268,8 @@ pub fn best_cells_for_spec_multi(
                     }
                 }
             }
-            arc_cells.sort_by(|a, b| b.bulk_density.partial_cmp(&a.bulk_density).unwrap());
+            arc_cells
+                .sort_by(|a, b| crate::geom::cmp_f64_desc(a.bulk_density, b.bulk_density));
             for c in &arc_cells {
                 if selected.len() >= k {
                     break;
@@ -1322,7 +1324,7 @@ pub fn best_cells_for_spec_multi(
                 }
             }
         }
-        cells.sort_by(|a, b| b.strip_density.partial_cmp(&a.strip_density).unwrap());
+        cells.sort_by(|a, b| crate::geom::cmp_f64_desc(a.strip_density, b.strip_density));
         return sels
             .iter()
             .map(|sel| {
@@ -1393,9 +1395,10 @@ pub fn best_cells_for_spec_multi(
     // Targets both top overhang-adjusted strip winners AND cells within 24% of unlocking +1 extra row in W = 1500 mm!
     if continuous && !is_secondary && !all_cells.is_empty() && Instant::now() < deadline {
         all_cells.sort_by(|a, b| {
-            overhang_adjusted_strip_density(b, est_copies, sheet_w, 1e-4)
-                .partial_cmp(&overhang_adjusted_strip_density(a, est_copies, sheet_w, 1e-4))
-                .unwrap()
+            crate::geom::cmp_f64_desc(
+                overhang_adjusted_strip_density(a, est_copies, sheet_w, 1e-4),
+                overhang_adjusted_strip_density(b, est_copies, sheet_w, 1e-4),
+            )
         });
         let mut refine_seeds: Vec<f64> = Vec::with_capacity(4);
         for c in &all_cells {
@@ -2376,11 +2379,8 @@ fn collect_lattice_sites_in_y_window(
     }
 
     out_sites.sort_by(|a, b| {
-        a.aabb
-            .max_x
-            .partial_cmp(&b.aabb.max_x)
-            .unwrap()
-            .then_with(|| a.aabb.min_y.partial_cmp(&b.aabb.min_y).unwrap())
+        crate::geom::cmp_f64_asc(a.aabb.max_x, b.aabb.max_x)
+            .then_with(|| crate::geom::cmp_f64_asc(a.aabb.min_y, b.aabb.min_y))
     });
     if out_sites.len() > need {
         out_sites.truncate(need);
@@ -3318,7 +3318,7 @@ fn find_best_horizontal_lane_split(
     if cands.is_empty() {
         return None;
     }
-    cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    cands.sort_by(|a, b| crate::geom::cmp_f64_desc(a.0, b.0));
     let pick = prefer_alt % cands.len().min(3);
     let (fill, ia, ib, split_y) = cands[pick];
     Some((ia, ib, split_y, fill))
@@ -5789,13 +5789,13 @@ pub fn solve_from_cells(
                             probe_dl,
                         )?;
                         let mx = layout_used_max_x(&insts);
-                        if mx <= sheet_l + 36.0 {
+                        if mx.is_finite() && mx <= sheet_l + 36.0 {
                             Some((mx, insts))
                         } else {
                             None
                         }
                     })
-                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                    .min_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
                 if let Some((_, cand)) = near_cand {
                     if let Some((rep_insts, _)) = crate::solver::sparrow::repair_near_valid_layout(
                         prep,
@@ -5910,7 +5910,8 @@ mod tests {
         assert!(!cells.is_empty());
         let best_bulk = cells
             .iter()
-            .max_by(|a, b| a.bulk_density.partial_cmp(&b.bulk_density).unwrap())
+            .filter(|c| c.bulk_density.is_finite())
+            .max_by(|a, b| crate::geom::cmp_f64_asc(a.bulk_density, b.bulk_density))
             .unwrap();
         let expected_dens = (100.0 * 50.0) / (101.001 * 51.001);
         assert!(

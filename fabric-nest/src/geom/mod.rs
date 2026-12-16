@@ -290,6 +290,45 @@ pub fn round_vec2_10(p: Vec2) -> Vec2 {
     Vec2::new(round_10(p.x), round_10(p.y))
 }
 
+/// Ascending `f64` comparator that pushes non-finite values (`NaN`, `±inf`) to the end (`Greater`),
+/// while preserving `Ordering::Equal` for `-0.0` and `+0.0` so finite inputs sort bit-identically.
+#[inline]
+pub fn cmp_f64_asc(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_finite(), b.is_finite()) {
+        (true, true) => {
+            if a < b {
+                std::cmp::Ordering::Less
+            } else if a > b {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        }
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Descending `f64` comparator that pushes non-finite values (`NaN`, `±inf`) to the end (`Greater`).
+#[inline]
+pub fn cmp_f64_desc(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_finite(), b.is_finite()) {
+        (true, true) => {
+            if a > b {
+                std::cmp::Ordering::Less
+            } else if a < b {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        }
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => std::cmp::Ordering::Equal,
+    }
+}
+
 pub fn polygon_signed_area(pts: &[Vec2]) -> f64 {
     let n = pts.len();
     if n < 3 {
@@ -388,4 +427,25 @@ pub fn clean_collinear(pts: &[Vec2], rel_eps: f64) -> Vec<Vec2> {
         cur = next;
     }
     cur
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmp_f64_asc_puts_nan_last() {
+        let mut vals = vec![3.0, f64::NAN, -1.0, -f64::NAN, f64::INFINITY, 2.0, f64::NEG_INFINITY];
+        vals.sort_by(|&a, &b| cmp_f64_asc(a, b));
+        assert_eq!(&vals[..3], &[-1.0, 2.0, 3.0]);
+        assert!(vals[3..].iter().all(|v| !v.is_finite()));
+    }
+
+    #[test]
+    fn cmp_f64_desc_puts_nan_last() {
+        let mut vals = vec![3.0, f64::NAN, -1.0, -f64::NAN, f64::INFINITY, 2.0, f64::NEG_INFINITY];
+        vals.sort_by(|&a, &b| cmp_f64_desc(a, b));
+        assert_eq!(&vals[..3], &[3.0, 2.0, -1.0]);
+        assert!(vals[3..].iter().all(|v| !v.is_finite()));
+    }
 }

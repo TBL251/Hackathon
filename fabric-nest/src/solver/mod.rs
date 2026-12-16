@@ -360,7 +360,7 @@ impl PreparedProblem {
             .collect();
         let mut host_claimed: Vec<Vec<(f64, Vec2, f64)>> = vec![Vec::new(); pieces.len()];
         let mut guest_order: Vec<usize> = (0..pieces.len()).collect();
-        guest_order.sort_by(|&a, &b| pieces[b].area.partial_cmp(&pieces[a].area).unwrap());
+        guest_order.sort_by(|&a, &b| crate::geom::cmp_f64_desc(pieces[a].area, pieces[b].area));
         let creates_cycle = |h_idx: usize, g_idx: usize, pcs: &[PreparedPiece]| -> bool {
             let mut cur = h_idx;
             for _ in 0..pcs.len() {
@@ -658,6 +658,13 @@ pub fn build_instance(
     set_id: usize,
     tf: RigidTransform,
 ) -> PlacedInstance {
+    debug_assert!(
+        tf.tx.is_finite()
+            && tf.ty.is_finite()
+            && tf.theta.is_finite()
+            && tf.cos.is_finite()
+            && tf.sin.is_finite()
+    );
     let pp = &prep.pieces[spec_idx];
     let mut inst = PlacedInstance {
         spec_idx,
@@ -685,6 +692,13 @@ pub fn update_instance_in_place(
     set_id: usize,
     tf: RigidTransform,
 ) {
+    debug_assert!(
+        tf.tx.is_finite()
+            && tf.ty.is_finite()
+            && tf.theta.is_finite()
+            && tf.cos.is_finite()
+            && tf.sin.is_finite()
+    );
     let pp = &prep.pieces[spec_idx];
     inst.spec_idx = spec_idx;
     inst.set_id = set_id;
@@ -949,12 +963,26 @@ pub fn instances_to_solution(prep: &PreparedProblem, instances: &[PlacedInstance
     if instances.is_empty() {
         return Solution::empty();
     }
-    let mut set_ids: Vec<usize> = instances.iter().map(|i| i.set_id).collect();
+    let tf_finite = |i: &PlacedInstance| {
+        i.tf.tx.is_finite()
+            && i.tf.ty.is_finite()
+            && i.tf.theta.is_finite()
+            && i.tf.cos.is_finite()
+            && i.tf.sin.is_finite()
+    };
+    let mut set_ids: Vec<usize> = instances
+        .iter()
+        .filter(|i| tf_finite(i))
+        .map(|i| i.set_id)
+        .collect();
     set_ids.sort_unstable();
     set_ids.dedup();
 
     let mut placements = Vec::with_capacity(instances.len());
     for inst in instances {
+        if !tf_finite(inst) {
+            continue;
+        }
         let canonical_set = set_ids.binary_search(&inst.set_id).unwrap_or(0) + 1;
         let spec = &prep.problem.pieces[inst.spec_idx];
         placements.push(Placement::from_transform_rounded(

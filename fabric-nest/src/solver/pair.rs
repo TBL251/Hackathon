@@ -107,7 +107,7 @@ pub fn compute_candidate_angles(
                     edge_angles.push((len, e.y.atan2(e.x)));
                 }
             }
-            edge_angles.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            edge_angles.sort_by(|a, b| crate::geom::cmp_f64_desc(a.0, b.0));
 
             let needs_sheet_diag =
                 !hull.is_empty() && b0.width().hypot(b0.height()) > sheet_w.min(sheet_l) * 0.96;
@@ -712,7 +712,7 @@ pub fn discover_pocket_mates(
         if cav_pts.is_empty() && cav_box.min_x > cav_box.max_x {
             continue;
         }
-        cav_pts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        cav_pts.sort_by(|a, b| crate::geom::cmp_f64_desc(a.0, b.0));
 
         // Pick diverse cavity seeds: cavity AABB center first (ideal for deep U/C frames),
         // followed by spatially separated high-clearance peaks (ideal for multi-valley stars/combs/crosses).
@@ -1147,7 +1147,7 @@ pub fn discover_pair_pocket_mate(
             }
         }
     }
-    seeds.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    seeds.sort_by(|a, b| crate::geom::cmp_f64_desc(a.0, b.0));
     seeds.truncate(3);
 
     let center_ab = Vec2::new(

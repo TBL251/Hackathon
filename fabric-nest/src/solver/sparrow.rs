@@ -385,11 +385,7 @@ pub fn compact_valid_layout_left(
 
     let mut order: Vec<usize> = (0..state.instances.len()).collect();
     order.sort_by(|&a, &b| {
-        state.instances[a]
-            .aabb
-            .min_x
-            .partial_cmp(&state.instances[b].aabb.min_x)
-            .unwrap()
+        crate::geom::cmp_f64_asc(state.instances[a].aabb.min_x, state.instances[b].aabb.min_x)
     });
 
     for &idx in &order {
@@ -485,11 +481,7 @@ pub fn compact_valid_layout_left(
     {
         let p2_deadline = (Instant::now() + Duration::from_millis(95)).min(deadline);
         order.sort_by(|&a, &b| {
-            state.instances[a]
-                .aabb
-                .min_x
-                .partial_cmp(&state.instances[b].aabb.min_x)
-                .unwrap()
+            crate::geom::cmp_f64_asc(state.instances[a].aabb.min_x, state.instances[b].aabb.min_x)
         });
         const MICRO_DELTAS_DEG: [f64; 4] = [-5.0, -2.0, 2.0, 5.0];
         for &idx in &order {
@@ -652,11 +644,7 @@ fn evacuate_right_tail_zero_loss(
         .filter(|&i| !is_lifted[i] && state.instances[i].aabb.max_x > global_max_x - 950.0)
         .collect();
     tail_order.sort_by(|&a, &b| {
-        state.instances[b]
-            .aabb
-            .max_x
-            .partial_cmp(&state.instances[a].aabb.max_x)
-            .unwrap()
+        crate::geom::cmp_f64_desc(state.instances[a].aabb.max_x, state.instances[b].aabb.max_x)
     });
     tail_order.truncate(110);
 
@@ -764,10 +752,10 @@ fn evacuate_right_tail_zero_loss(
         }
 
         lifted.sort_by(|&(a, _), &(b, _)| {
-            prep.pieces[state.instances[b].spec_idx]
-                .area
-                .partial_cmp(&prep.pieces[state.instances[a].spec_idx].area)
-                .unwrap()
+            crate::geom::cmp_f64_desc(
+                prep.pieces[state.instances[a].spec_idx].area,
+                prep.pieces[state.instances[b].spec_idx].area,
+            )
         });
         let new_max_x = state
             .instances
@@ -1306,7 +1294,7 @@ pub fn run_stage2_portfolio(
                 }
                 lead_rank = next;
             }
-            cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            cands.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
             // Pre-level Simultaneous 3-DOF Dual-QP Seed Rescue (`<= 160 ms` before worker fan-out):
             // Checks top overhanging seed(s) in `(sheet_l, sheet_l + 115 mm]` for an instant `<= sheet_l` unlock.
             // Never displaces `cands[0]` (`shared.lattice_seeds[0]`), preserving pure crystal band seeds for `LatticeSeed` & `SeamTailExcavate`.
@@ -2323,7 +2311,7 @@ fn pick_low_density_seam(insts: &[PlacedInstance], best_len: f64, rng: &mut StdR
         }
     }
     let mut ranked: [(usize, f64); BINS] = std::array::from_fn(|i| (i, cross[i]));
-    ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    ranked.sort_by(|a, b| crate::geom::cmp_f64_asc(a.1, b.1));
     let pick_pool = 6.min(BINS);
     let chosen_bin = ranked[rng.gen_range(0..pick_pool)].0;
     let base_x = best_len * ((chosen_bin as f64 + 1.0) / ((BINS + 1) as f64));
@@ -2766,7 +2754,7 @@ fn try_elastic_cavity_evacuate_one(
     if frontier.is_empty() {
         return None;
     }
-    frontier.sort_by(|&a, &b| base[b].aabb.max_x.partial_cmp(&base[a].aabb.max_x).unwrap());
+    frontier.sort_by(|&a, &b| crate::geom::cmp_f64_desc(base[a].aabb.max_x, base[b].aabb.max_x));
     let pick_pool = frontier.len().min(10);
     let tail_idx = if rng.gen_bool(0.50) {
         frontier[0]
@@ -2870,7 +2858,7 @@ fn try_elastic_cavity_evacuate_one(
             }
         })
         .collect();
-    near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    near.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
     for &(_, idx) in near.iter().take(18) {
         in_neighborhood[idx] = true;
         active_list.push(idx);
@@ -4044,7 +4032,7 @@ fn ruin_and_recreate_hotspot(
             }
         })
         .collect();
-    in_strip.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    in_strip.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
     let cap = rng.gen_range(8..=20).min(state.instances.len());
     let mut ruined: Vec<usize> = if in_strip.len() >= 4 {
         in_strip.into_iter().take(cap).map(|(_, i)| i).collect()
@@ -4059,7 +4047,7 @@ fn ruin_and_recreate_hotspot(
                 (d * bias, i)
             })
             .collect();
-        dists.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        dists.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
         dists
             .into_iter()
             .take(cap.min(12))
@@ -4114,7 +4102,7 @@ fn ruin_and_recreate_hotspot(
     ruined.sort_by(|&a, &b| {
         let area_a = prep.pieces[state.instances[a].spec_idx].area;
         let area_b = prep.pieces[state.instances[b].spec_idx].area;
-        area_b.partial_cmp(&area_a).unwrap()
+        crate::geom::cmp_f64_desc(area_a, area_b)
     });
     for &p_idx in &ruined {
         state.grid.remove(p_idx);
@@ -4224,7 +4212,7 @@ fn smart_insert_set_into_layout(
             new_items.push(spec_idx);
         }
     }
-    new_items.sort_by(|&a, &b| prep.pieces[b].area.partial_cmp(&prep.pieces[a].area).unwrap());
+    new_items.sort_by(|&a, &b| crate::geom::cmp_f64_desc(prep.pieces[a].area, prep.pieces[b].area));
 
     // Reserve fixed capacity slots, then immediately remove unplaced placeholders from `state.grid`!
     let start_idx = base_insts.len();
@@ -4632,11 +4620,7 @@ fn run_jostle_lns_worker(
                     .filter(|&i| insts[i].aabb.max_x >= cur_len - win_w)
                     .collect();
                 by_right.sort_by(|&a, &b| {
-                    insts[b]
-                        .aabb
-                        .max_x
-                        .partial_cmp(&insts[a].aabb.max_x)
-                        .unwrap()
+                    crate::geom::cmp_f64_desc(insts[a].aabb.max_x, insts[b].aabb.max_x)
                 });
                 let cap = rng.gen_range(10..=28).min(by_right.len());
                 for &idx in by_right.iter().take(cap) {
@@ -4659,18 +4643,14 @@ fn run_jostle_lns_worker(
                         }
                     })
                     .collect();
-                seam_cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                seam_cands.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
                 let cap_s = rng.gen_range(8..=20).min(seam_cands.len());
                 for &(_, idx) in seam_cands.iter().take(cap_s) {
                     is_ruined[idx] = true;
                 }
                 let mut tail_cands: Vec<usize> = (0..n_all).filter(|&i| !is_ruined[i]).collect();
                 tail_cands.sort_by(|&a, &b| {
-                    insts[b]
-                        .aabb
-                        .max_x
-                        .partial_cmp(&insts[a].aabb.max_x)
-                        .unwrap()
+                    crate::geom::cmp_f64_desc(insts[a].aabb.max_x, insts[b].aabb.max_x)
                 });
                 for &idx in tail_cands.iter().take(rng.gen_range(3..=6)) {
                     is_ruined[idx] = true;
@@ -4936,7 +4916,7 @@ fn init_from_scratch(
             }
         }
     }
-    items.sort_by(|a, b| prep.pieces[b.0].area.partial_cmp(&prep.pieces[a.0].area).unwrap());
+    items.sort_by(|a, b| crate::geom::cmp_f64_desc(prep.pieces[a.0].area, prep.pieces[b.0].area));
 
     let cols = ((total as f64 * (sheet_l / sheet_w)).sqrt().ceil() as usize).max(1);
     let rows = total.div_ceil(cols).max(1);

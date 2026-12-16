@@ -7,7 +7,8 @@ use serde::Deserialize;
 
 use crate::geom::Vec2;
 use crate::model::{
-    Constraints, PlacedShape, Placement, PieceSpec, Problem, RotationPolicy, Shape, Solution,
+    Constraints, ObjectiveMode, PlacedShape, Placement, PieceSpec, Problem, RotationPolicy, Shape,
+    Solution,
 };
 
 #[derive(Deserialize)]
@@ -25,6 +26,19 @@ struct RawProblem {
     allowed_angles_deg: Option<Vec<f64>>,
     #[serde(default)]
     defect_zones: Option<Vec<Vec<[f64; 2]>>>,
+    // Temporary Finals JSON schema for `objective`; isolated in `RawProblem` until official Finals spec is published.
+    #[serde(default)]
+    objective: Option<RawObjective>,
+}
+
+#[derive(Deserialize)]
+struct RawObjective {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    fixed_n: Option<usize>,
+    #[serde(default)]
+    set_weights: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +196,9 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
         }
         constraints.defect_zones = zones;
     }
+    if let Some(raw_obj) = raw.objective {
+        constraints.objective = parse_objective(raw_obj)?;
+    }
 
     Ok(Problem {
         length: raw.l,
@@ -189,6 +206,47 @@ pub fn read_problem_str(json_str: &str) -> Result<Problem, String> {
         pieces,
         constraints,
     })
+}
+
+fn parse_objective(raw_obj: RawObjective) -> Result<ObjectiveMode, String> {
+    match raw_obj.kind.as_str() {
+        "max_complete_sets" => Ok(ObjectiveMode::MaxCompleteSets),
+        "min_strip_length" => {
+            let Some(fixed_n) = raw_obj.fixed_n else {
+                return Err("objective 'min_strip_length' requires 'fixed_n'".to_string());
+            };
+            if fixed_n == 0 {
+                return Err("objective 'min_strip_length' requires fixed_n >= 1".to_string());
+            }
+            Ok(ObjectiveMode::MinStripLength { fixed_n })
+        }
+        "max_weighted_bundles" => {
+            let Some(weights) = raw_obj.set_weights else {
+                return Err(
+                    "objective 'max_weighted_bundles' requires 'set_weights'".to_string(),
+                );
+            };
+            if weights.is_empty() {
+                return Err(
+                    "objective 'max_weighted_bundles' requires non-empty 'set_weights'".to_string(),
+                );
+            }
+            if weights.iter().any(|w| !w.is_finite() || *w < 0.0)
+                || weights.iter().all(|w| *w == 0.0)
+            {
+                return Err(
+                    "objective 'max_weighted_bundles' requires finite non-negative 'set_weights' with at least one positive weight"
+                        .to_string(),
+                );
+            }
+            Ok(ObjectiveMode::MaxWeightedBundles {
+                set_weights: weights,
+            })
+        }
+        other => Err(format!(
+            "unknown objective.type '{other}'; expected 'max_complete_sets', 'min_strip_length', or 'max_weighted_bundles'"
+        )),
+    }
 }
 
 fn parse_allowed_angles(degs: Vec<f64>, ctx: &str) -> Result<RotationPolicy, String> {

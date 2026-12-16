@@ -189,6 +189,7 @@ fn finals_07_json_parses_optional_finals_fields_cleanly() {
             "gap": 2.5,
             "allow_flip": false,
             "defect_zones": [[[350, 100], [420, 100], [420, 200], [350, 200]]],
+            "objective": {"type": "max_complete_sets"},
             "pieces": [
                 {"id": "MAIN", "quantity": 1, "allowed_angles_deg": [0, 180], "vertices": [[0,0],[120,0],[120,80],[0,80]]},
                 {"id": "SUB", "quantity": 2, "vertices": [[0,0],[60,0],[60,35],[0,35]]}
@@ -200,10 +201,50 @@ fn finals_07_json_parses_optional_finals_fields_cleanly() {
     assert!(!prob.constraints.allow_flip);
     assert_eq!(prob.constraints.defect_zones.len(), 1);
     assert_eq!(prob.constraints.piece_rotations.len(), 2);
+    assert_eq!(prob.constraints.objective, ObjectiveMode::MaxCompleteSets);
     let out = solve_problem(&prob, &fast_cfg(1.5));
     let rep = verify_solution(&prob, &out.solution);
     assert!(rep.valid && rep.n >= 5, "n={} errs={:?}", rep.n, rep.errors);
     assert!(out.n >= out.n_stage1);
+
+    let min_len_prob = read_problem_str(
+        r#"{"L": 800, "W": 350, "objective": {"type": "min_strip_length", "fixed_n": 3},
+            "pieces": [{"id": "R", "quantity": 1, "vertices": [[0,0],[80,0],[80,50],[0,50]]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        min_len_prob.constraints.objective,
+        ObjectiveMode::MinStripLength { fixed_n: 3 }
+    );
+
+    let weighted_prob = read_problem_str(
+        r#"{"L": 800, "W": 350, "objective": {"type": "max_weighted_bundles", "set_weights": [1.0, 2.5]},
+            "pieces": [{"id": "R", "quantity": 1, "vertices": [[0,0],[80,0],[80,50],[0,50]]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        weighted_prob.constraints.objective,
+        ObjectiveMode::MaxWeightedBundles {
+            set_weights: vec![1.0, 2.5]
+        }
+    );
+
+    // Unknown objective type or missing required parameters must return clear errors
+    assert!(read_problem_str(
+        r#"{"L": 800, "W": 350, "objective": {"type": "bogus_mode"},
+            "pieces": [{"id": "R", "quantity": 1, "vertices": [[0,0],[80,0],[80,50],[0,50]]}]}"#,
+    )
+    .is_err());
+    assert!(read_problem_str(
+        r#"{"L": 800, "W": 350, "objective": {"type": "min_strip_length"},
+            "pieces": [{"id": "R", "quantity": 1, "vertices": [[0,0],[80,0],[80,50],[0,50]]}]}"#,
+    )
+    .is_err());
+    assert!(read_problem_str(
+        r#"{"L": 800, "W": 350, "objective": {"type": "max_weighted_bundles", "set_weights": []},
+            "pieces": [{"id": "R", "quantity": 1, "vertices": [[0,0],[80,0],[80,50],[0,50]]}]}"#,
+    )
+    .is_err());
 }
 
 #[test]

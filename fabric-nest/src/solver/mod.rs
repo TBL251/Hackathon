@@ -1178,6 +1178,7 @@ pub fn select_final(
     if let Some((sol, rep, _)) = best {
         (sol, rep)
     } else {
+        eprintln!("warning: no valid candidate; writing empty solution");
         (
             Solution::empty(),
             crate::verifier::VerifyReport {

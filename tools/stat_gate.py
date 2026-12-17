@@ -101,6 +101,7 @@ def evaluate_gate(
     groups_map: dict[str, str] | None = None,
     noise_bound_override: float | None = None,
     scale_from_n: int = 120,
+    allow_zero_noise: bool = False,
 ) -> dict:
     strata_map = strata_map or {}
     groups_map = groups_map or {}
@@ -153,6 +154,10 @@ def evaluate_gate(
         b = noise_bound_override * math.sqrt(len(common_files) / max(scale_from_n, 1))
         b_pair = b_var = b_boot = b
     else:
+        if len(before_runs) < 2 and not allow_zero_noise:
+            raise ValueError(
+                "single-run baseline yields B=0; provide >=2 --before-glob runs, --noise-bound <B>, or --allow-zero-noise"
+            )
         b, b_pair, b_var, b_boot = compute_noise_bound(before_matrix)
 
     total_d = sum(x["delta"] for x in per_file)
@@ -197,10 +202,19 @@ def _self_test() -> None:
         return out
 
     r1, r2, r3 = make_run(), make_run(), make_run()
-    # 1) WP0 vs itself (r2,r3 as before vs r1 as after, or r1,r2,r3 vs r2,r3) must PASS
-    aa = evaluate_gate([r1, r2, r3], [r2, r3])
+    # 1) Disjoint A/A check: [r2, r3] as before vs [r1] as after (no shared data) must PASS
+    aa = evaluate_gate([r2, r3], [r1])
     assert not aa["failed"], f"A/A self-check unexpectedly failed: {aa}"
     assert aa["B"] > 0.0, aa
+
+    # 1b) Single-run baseline without --noise-bound must raise unless allow_zero_noise=True
+    try:
+        evaluate_gate([r1], [r2])
+        raise AssertionError("expected ValueError for single-run baseline without --noise-bound")
+    except ValueError:
+        pass
+    aa_zero = evaluate_gate([r1], [r1], allow_zero_noise=True)
+    assert not aa_zero["failed"] and aa_zero["B"] == 0.0
 
     # 2) Simulated regression: -1 set on 10% (12) of files across 3 runs must FAIL
     reg_runs = []
@@ -273,6 +287,7 @@ def main() -> int:
     ap.add_argument("--groups", type=Path, default=root / "analysis_v13_2" / "groups.csv")
     ap.add_argument("--noise-bound", type=float, default=None, help="override strat120 B for single-run holdout/stress")
     ap.add_argument("--scale-from-n", type=int, default=120, help="reference file count for --noise-bound scaling")
+    ap.add_argument("--allow-zero-noise", action="store_true", help="allow B=0 when --before-glob matches only 1 run")
     ap.add_argument("--markdown", type=Path, default=None)
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
@@ -292,14 +307,19 @@ def main() -> int:
         print(f"ERROR: no CSVs matched --after-glob '{args.after_glob}'", file=sys.stderr)
         return 1
 
-    res = evaluate_gate(
-        before_runs,
-        after_runs,
-        strata_map=load_strata(args.baseline),
-        groups_map=load_groups(args.groups),
-        noise_bound_override=args.noise_bound,
-        scale_from_n=args.scale_from_n,
-    )
+    try:
+        res = evaluate_gate(
+            before_runs,
+            after_runs,
+            strata_map=load_strata(args.baseline),
+            groups_map=load_groups(args.groups),
+            noise_bound_override=args.noise_bound,
+            scale_from_n=args.scale_from_n,
+            allow_zero_noise=args.allow_zero_noise,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     text = format_report(res)
     print(text)
     if args.markdown:

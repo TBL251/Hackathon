@@ -245,19 +245,25 @@ def run_report(args) -> int:
     ge90 = sum(1 for u in utils_pct if u >= 90.0 - 1e-7)
 
     root = Path(__file__).resolve().parent.parent
-    branch, commit = detect_git_info(root)
+    branch, git_commit = detect_git_info(root)
     label = args.label or branch
+    commit = args.commit or git_commit
     host = args.host or platform.node() or "unknown-host"
     threads = args.threads if args.threads is not None else (os.cpu_count() or 0)
+    auto_note = (
+        " (auto-detected on report machine)"
+        if (args.host is None or args.threads is None or args.commit is None)
+        else ""
+    )
     tl_str = f"{args.time_limit:g}s" if args.time_limit is not None else f"<={args.hard_time_cap:g}s"
 
     lines = []
     lines.append(
-        f"# Fabric-Nest Benchmark & Floor-80% Audit — `{label}` @ `{commit}` ({valid_cnt}/{cnt} VALID)\n"
+        f"# Fabric-Nest Benchmark & Floor-80% Audit — `{label}` @ `{commit}` ({valid_cnt}/{cnt} VALID){auto_note}\n"
     )
     lines.append(
         f"- Provenance: version=`{label}` | commit=`{commit}` | host=`{host}` | threads=`{threads}` "
-        f"| runs=`{args.runs}` | time_limit=`{tl_str}` | csv_shards=`{len(csv_files)}`"
+        f"| runs=`{args.runs}` | time_limit=`{tl_str}` | csv_shards=`{len(csv_files)}`{auto_note}"
     )
     peaks = [float(r["peak_mb"]) for r in raw_rows.values() if r.get("peak_mb")]
     mem = f" | Peak memory: max `{max(peaks):.0f} MB` (mean `{statistics.mean(peaks):.0f} MB`)" if peaks else ""
@@ -410,6 +416,7 @@ def main():
     ap.add_argument("--hard-time-cap", type=float, default=120.0)
     ap.add_argument("--max-regressions", type=int, default=None)
     ap.add_argument("--label", type=str, default=None, help="version/branch label for report header")
+    ap.add_argument("--commit", type=str, default=None, help="git commit hash of benchmarked binary")
     ap.add_argument("--host", type=str, default=None, help="machine identifier for report header")
     ap.add_argument("--threads", type=int, default=None, help="thread count used during benchmark")
     ap.add_argument("--runs", type=int, default=1, help="number of benchmark repetitions summarized")

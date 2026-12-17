@@ -2016,7 +2016,9 @@ pub fn solve_extended_jostle_seeds(
                     Err(act) => prev = act,
                 }
             }
-            let mut guard = collected.lock().unwrap();
+            let mut guard = collected
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !guard.iter().any(|(emx, _)| (emx - mx).abs() < 0.35) {
                 guard.push((mx, layout));
                 guard.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2152,7 +2154,9 @@ pub fn solve_extended_jostle_seeds(
         let _ = orient_biases;
     });
 
-    let mut out = collected.into_inner().unwrap();
+    let mut out = collected
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out
 }

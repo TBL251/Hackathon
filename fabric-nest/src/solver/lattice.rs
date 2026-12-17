@@ -5568,10 +5568,8 @@ pub fn pack_lattice_for_n(
         {
             return None;
         }
-        if tuck_protos[spec_idx].is_none() {
-            tuck_protos[spec_idx] = Some(build_tuck_protos_for_spec(prep, spec_idx, max_sheet_len));
-        }
-        let protos = tuck_protos[spec_idx].as_ref().unwrap();
+        let protos = tuck_protos[spec_idx]
+            .get_or_insert_with(|| build_tuck_protos_for_spec(prep, spec_idx, max_sheet_len));
         // Always scan from `x = 0.0` (eliminating the monotonic `start_x0_by_spec` lockout that skipped left ovals!)
         let inst = if use_nfp_tucker {
             tuck_piece_leftmost_nfp(

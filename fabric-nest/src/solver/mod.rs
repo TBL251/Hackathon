@@ -48,7 +48,9 @@ use crate::solver::pair::{
 };
 use crate::verifier::verify_solution;
 
+#[cfg(test)]
 pub const STAGE1_SAFE_GAP: f64 = 1.001;
+#[cfg(test)]
 pub const STAGE2_SAFE_GAP: f64 = 1.0005;
 pub const STAGE2_SHEET_MARGIN: f64 = 1e-4;
 
@@ -1687,14 +1689,19 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     &stop_lvl,
                     cfg.cancel.as_deref(),
                 ) {
-                    let mut g = win_slot.lock().unwrap();
+                    let mut g = win_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if g.is_none() {
                         *g = Some((insts, sol));
                     }
                     stop_lvl.store(true, Ordering::Release);
                 }
             });
-            let Some((new_insts, new_sol)) = win_slot.into_inner().unwrap() else {
+            let Some((new_insts, new_sol)) = win_slot
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            else {
                 break;
             };
             publish_best(n_target, &new_sol);

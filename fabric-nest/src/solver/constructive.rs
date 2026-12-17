@@ -1899,10 +1899,9 @@ fn pack_n_single_strategy_len(
                             }
                         }
                     }
-                    if let Some((b_mx, _, _, _)) = &best {
+                    if let Some((chosen_mx, _, best_r_idx, chosen)) = best.take() {
                         let max_pair_reach = tpl.combined_aabb.width() * 0.65 + 48.0;
-                        if *b_mx <= anchor_mx + max_pair_reach {
-                            let (chosen_mx, _, best_r_idx, chosen) = best.take().unwrap();
+                        if chosen_mx <= anchor_mx + max_pair_reach {
                             // Chain 0-deg spoon-stacking arcs continuously (`(((`, e.g. curved waistbands)!
                             open_pair_anchor[spec_idx] = if is_parallel_0 {
                                 Some((chosen.world_center, chosen_mx, false))
@@ -1927,7 +1926,6 @@ fn pack_n_single_strategy_len(
                             );
                             continue;
                         }
-                        best = None;
                     }
                 }
                 // Clear blocked anchor so this piece becomes a fresh valid anchor for the next copy!

@@ -136,7 +136,10 @@ impl LevelShared {
 
     fn publish_shortest_prev(&self, candidate: Vec<PlacedInstance>) -> Option<f64> {
         let cand_len = used_length(&candidate);
-        let mut guard = self.shortest_prev.lock().unwrap();
+        let mut guard = self
+            .shortest_prev
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let accept = match guard.as_ref() {
             None => true,
             Some(cur) => {
@@ -292,7 +295,10 @@ impl LevelShared {
         let sol = instances_to_solution(prep, instances);
         let rep = verify_solution(&prep.problem, &sol);
         if rep.valid && rep.n == n_target {
-            let mut guard = self.winner.lock().unwrap();
+            let mut guard = self
+                .winner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.is_none() {
                 *guard = Some((instances.to_vec(), sol));
                 self.found_valid.store(true, Ordering::Release);
@@ -1440,7 +1446,13 @@ pub fn run_stage2_portfolio(
                 has_close_crystal,
                 !compiled.defects.is_empty(),
             );
-            let fetch_prev_fn = || shared.shortest_prev.lock().unwrap().clone();
+            let fetch_prev_fn = || {
+                shared
+                    .shortest_prev
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
             let publish_prev_fn = |cand: Vec<PlacedInstance>| {
                 let _ = shared.publish_shortest_prev(cand);
             };
@@ -1487,7 +1499,10 @@ pub fn run_stage2_portfolio(
                             shared.cancel.as_deref(),
                         )
                     {
-                        let mut guard = shared.winner.lock().unwrap();
+                        let mut guard = shared
+                            .winner
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if guard.is_none() {
                             *guard = Some((win_insts, win_sol));
                         }
@@ -1523,7 +1538,11 @@ pub fn run_stage2_portfolio(
                     &shared,
                 );
             });
-            shared.winner.lock().unwrap().take()
+            shared
+                .winner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
         };
         if trace {
             let secs = shared.level_start.elapsed().as_secs_f64().max(1e-3);
@@ -1531,7 +1550,7 @@ pub fn run_stage2_portfolio(
             let compressed = shared
                 .shortest_prev
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
                 .map_or(-1.0, |l| used_length(l));
             eprintln!(
@@ -1743,7 +1762,11 @@ fn run_single_worker(
             compress_until,
         );
         if compress_until.is_some() && !shared.should_stop() {
-            let shortest = shared.shortest_prev.lock().unwrap().clone();
+            let shortest = shared
+                .shortest_prev
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             let base: &[PlacedInstance] = shortest.as_deref().unwrap_or(prev_layout);
             let next_kind = if !shared.lattice_seeds.is_empty() {
                 WorkerKind::LatticeSeed
@@ -1962,7 +1985,12 @@ pub fn separate_single_thread_for_test(
     let insts = init_from_scratch(prep, n_target, &mut rng);
     let mut state = LayoutState::new(prep, insts, prep.problem.length);
     separate_loop(prep, &crate::solver::lattice::LatticeCellSets::default(), &[], &mut state, n_target, 0, &mut rng, &shared, None);
-    let res = shared.winner.lock().unwrap().take().map(|(_, s)| s);
+    let res = shared
+        .winner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .map(|(_, s)| s);
     res
 }
 
@@ -2214,7 +2242,11 @@ fn separate_loop(
                     _ => WorkerKind::SmartInSheet,
                 };
                 // Restart from the shortest compressed `n` layout when a Compress worker found one.
-                let shortest = shared.shortest_prev.lock().unwrap().clone();
+                let shortest = shared
+                    .shortest_prev
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 if let Some(ref sh) = shortest {
                     cur_base_len = used_length(sh);
                 }
@@ -2403,7 +2435,12 @@ fn run_compress_worker_until(
         round += 1;
         // Pull any shorter layout discovered by a sibling Compress worker
         if shared.shortest_prev_len() + 1.0 < best_len {
-            if let Some(sh) = shared.shortest_prev.lock().unwrap().clone() {
+            if let Some(sh) = shared
+                .shortest_prev
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+            {
                 let sl = used_length(&sh);
                 if sl < best_len {
                     best_len = sl;
@@ -4403,7 +4440,11 @@ fn run_tail_frontier_worker(
     let mut restart_idx = 0usize;
 
     while !shared.should_stop() {
-        let shortest = shared.shortest_prev.lock().unwrap().clone();
+        let shortest = shared
+            .shortest_prev
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let base: &[PlacedInstance] = shortest.as_deref().unwrap_or(prev_layout);
         let base_count = base.len();
         let base_max_x = used_length(base);

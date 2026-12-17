@@ -107,13 +107,13 @@ jobs:
           workspaces: "fabric-nest -> target"
           shared-key: "x86-64-v3"
 
-      - name: Ratchet clippy::unwrap_used warnings in src/solver (must not exceed 20)
+      - name: Enforce zero clippy::unwrap_used warnings in src/solver (cap: 0)
         working-directory: fabric-nest
         run: |
           cnt=$(cargo clippy --lib --locked --message-format=json 2>/dev/null | grep -c '"code":"clippy::unwrap_used"' || true)
-          echo "clippy::unwrap_used count in src/solver: $cnt (cap: 20)"
-          if [ "$cnt" -gt 20 ]; then
-            echo "GATE FAIL: clippy::unwrap_used count ($cnt) exceeded cap 20" >&2
+          echo "clippy::unwrap_used count in src/solver: $cnt (cap: 0)"
+          if [ "$cnt" -gt 0 ]; then
+            echo "GATE FAIL: clippy::unwrap_used count ($cnt) exceeded cap 0" >&2
             exit 1
           fi
 

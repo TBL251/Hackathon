@@ -551,7 +551,10 @@ fn build_verified_soft_clusters(
             let entry = &cp.rot_bank[ri];
             let ew = entry.raw_aabb.max_x - entry.raw_aabb.min_x;
             let eh = entry.raw_aabb.max_y - entry.raw_aabb.min_y;
-            for &(ux, uy) in &[(1.0f32, 0.0f32), (0.0, 1.0), (0.7071, 0.7071), (0.7071, -0.7071)] {
+            // Keep exact 0.7071f32 diagonal probe direction so cluster discovery stays bit-identical.
+            #[allow(clippy::approx_constant)]
+            let diag_dirs = [(1.0f32, 0.0f32), (0.0, 1.0), (0.7071, 0.7071), (0.7071, -0.7071)];
+            for &(ux, uy) in &diag_dirs {
                 // Binary search minimum non-colliding translation step along `(ux, uy)`
                 let max_d = ew.hypot(eh) + 2.0;
                 if compiled.piece_rot_collide(s, ri, s, ri, ux * max_d, uy * max_d) {

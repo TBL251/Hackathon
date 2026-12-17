@@ -457,14 +457,11 @@ pub fn optimize_cde_strip(
                 gls.clear();
                 sweeps_since_drop = 0;
                 min_sweep_loss = f32::INFINITY;
-            } else {
+            } else if let Some(&pivot_id) = colliding_ids
+                .iter()
+                .max_by(|&&a, &&b| item_loss[a as usize].total_cmp(&item_loss[b as usize]))
+            {
                 // Ruin & Recreate 10..22 movable pieces around worst colliding hotspot
-                let pivot_id = *colliding_ids
-                    .iter()
-                    .max_by(|&&a, &&b| {
-                        item_loss[a as usize].total_cmp(&item_loss[b as usize])
-                    })
-                    .unwrap();
                 let hx = cde.hot[pivot_id as usize].tx;
                 let hy = cde.hot[pivot_id as usize].ty;
 

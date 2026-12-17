@@ -161,17 +161,27 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut pool_builder = rayon::ThreadPoolBuilder::new().stack_size(16 << 20);
-    if let Some(n) = cli.threads {
-        pool_builder = pool_builder.num_threads(n);
-    }
-    if let Err(err) = pool_builder.build_global() {
-        eprintln!("error: failed to configure thread pool: {err}");
-        return ExitCode::FAILURE;
+    if cli.verify_only {
+        let mut pool_builder = rayon::ThreadPoolBuilder::new().stack_size(16 << 20);
+        if let Some(n) = cli.threads {
+            pool_builder = pool_builder.num_threads(n);
+        }
+        if let Err(err) = pool_builder.build_global() {
+            eprintln!("error: failed to configure thread pool: {err}");
+            return ExitCode::FAILURE;
+        }
+        return run_verify_mode(&cli.mode);
     }
 
-    if cli.verify_only {
-        return run_verify_mode(&cli.mode);
+    if matches!(cli.mode, Mode::SingleFile { .. }) {
+        let mut pool_builder = rayon::ThreadPoolBuilder::new().stack_size(16 << 20);
+        if let Some(n) = cli.threads {
+            pool_builder = pool_builder.num_threads(n);
+        }
+        if let Err(err) = pool_builder.build_global() {
+            eprintln!("error: failed to configure thread pool: {err}");
+            return ExitCode::FAILURE;
+        }
     }
 
     let cfg = SolveConfig {
@@ -181,7 +191,7 @@ fn main() -> ExitCode {
         cancel: None,
         run_epoch: 0,
     };
-    run_solve_mode(&cli.mode, &cfg)
+    run_solve_mode(&cli, &cfg)
 }
 
 fn reconcile_with_snapshot(prob: &Problem, epoch: u64, o: SolveOutcome) -> (Solution, String) {
@@ -291,9 +301,99 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
     true
 }
 
-/// Processes single file or directory (sequentially per file so each test gets all `--threads` and `--time-limit`).
-fn run_solve_mode(mode: &Mode, cfg: &SolveConfig) -> ExitCode {
-    match mode {
+fn build_child_solve_args(cli: &CliArgs, input: &Path, output: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::with_capacity(10);
+    args.push("--time-limit".into());
+    args.push(cli.time_limit.to_string().into());
+    if let Some(n) = cli.threads {
+        args.push("--threads".into());
+        args.push(n.to_string().into());
+    }
+    if let Some(s) = cli.seed {
+        args.push("--seed".into());
+        args.push(s.to_string().into());
+    }
+    if cli.early_stop {
+        args.push("--early-stop".into());
+    }
+    args.push(input.as_os_str().to_os_string());
+    args.push(output.as_os_str().to_os_string());
+    args
+}
+
+fn spawn_child_solve(cli: &CliArgs, input: &Path, output: &Path) -> bool {
+    let exe = match env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: cannot locate current executable: {e}");
+            return false;
+        }
+    };
+    let child_args = build_child_solve_args(cli, input, output);
+    match std::process::Command::new(&exe).args(&child_args).status() {
+        Ok(st) if st.success() => true,
+        Ok(st) => {
+            eprintln!(
+                "error: child solver failed for {} (status: {st})",
+                input.display()
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!(
+                "error: failed to spawn child solver for {}: {e}",
+                input.display()
+            );
+            false
+        }
+    }
+}
+
+fn run_dir_solve_with<F>(in_dir: &Path, out_dir: &Path, mut runner: F) -> ExitCode
+where
+    F: FnMut(&Path, &Path) -> bool,
+{
+    let files = match collect_json_files(in_dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = fs::create_dir_all(out_dir) {
+        eprintln!("error creating {}: {e}", out_dir.display());
+        return ExitCode::FAILURE;
+    }
+    let mut ok_all = true;
+    for in_path in files {
+        let Some(fname) = in_path.file_name() else {
+            eprintln!("error: invalid input file path {}", in_path.display());
+            ok_all = false;
+            continue;
+        };
+        let out_path = out_dir.join(fname);
+        if !runner(&in_path, &out_path) {
+            ok_all = false;
+            if read_solution(&out_path).is_err() {
+                if let Err(e) = write_solution(&out_path, &Solution::empty()) {
+                    eprintln!(
+                        "error: failed to write empty fallback for {}: {e}",
+                        out_path.display()
+                    );
+                }
+            }
+        }
+    }
+    if ok_all {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Processes single file directly, or directory sequentially via isolated child processes.
+fn run_solve_mode(cli: &CliArgs, cfg: &SolveConfig) -> ExitCode {
+    match &cli.mode {
         Mode::SingleFile { input, output } => {
             if solve_one(input, output, cfg) {
                 ExitCode::SUCCESS
@@ -302,29 +402,9 @@ fn run_solve_mode(mode: &Mode, cfg: &SolveConfig) -> ExitCode {
             }
         }
         Mode::Directory { in_dir, out_dir } => {
-            let files = match collect_json_files(in_dir) {
-                Ok(f) => f,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            if let Err(e) = fs::create_dir_all(out_dir) {
-                eprintln!("error creating {}: {e}", out_dir.display());
-                return ExitCode::FAILURE;
-            }
-            let mut ok_all = true;
-            for in_path in files {
-                let out_path = out_dir.join(in_path.file_name().unwrap());
-                if !solve_one(&in_path, &out_path, cfg) {
-                    ok_all = false;
-                }
-            }
-            if ok_all {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            run_dir_solve_with(in_dir, out_dir, |in_path, out_path| {
+                spawn_child_solve(cli, in_path, out_path)
+            })
         }
     }
 }
@@ -395,7 +475,12 @@ fn run_verify_mode(mode: &Mode) -> ExitCode {
             };
             let mut ok_all = true;
             for in_path in files {
-                let out_path = out_dir.join(in_path.file_name().unwrap());
+                let Some(fname) = in_path.file_name() else {
+                    eprintln!("error: invalid input file path {}", in_path.display());
+                    ok_all = false;
+                    continue;
+                };
+                let out_path = out_dir.join(fname);
                 if !verify_one(&in_path, &out_path) {
                     ok_all = false;
                 }
@@ -507,5 +592,102 @@ mod tests {
         let (chosen, stats) = reconcile_with_snapshot(&prob, ep, weaker);
         assert_eq!(chosen.placements.len(), 2);
         assert!(stats.starts_with("n=2 "));
+    }
+
+    #[test]
+    fn child_solve_args_forward_every_solve_flag() {
+        // Guard against adding a new CLI option in HELP_TEXT without forwarding it in build_child_solve_args.
+        let non_child_flags = [
+            "--dir",
+            "--verify-only",
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+        ];
+        let forwarded_flags = ["--time-limit", "--threads", "--seed", "--early-stop"];
+        for token in HELP_TEXT.split_whitespace() {
+            let clean = token.trim_end_matches(',');
+            if clean.starts_with('-') {
+                assert!(
+                    non_child_flags.contains(&clean) || forwarded_flags.contains(&clean),
+                    "CLI option {clean} in HELP_TEXT is missing from build_child_solve_args forwarding list"
+                );
+            }
+        }
+
+        let parent = CliArgs {
+            mode: Mode::Directory {
+                in_dir: PathBuf::from("in_d"),
+                out_dir: PathBuf::from("out_d"),
+            },
+            time_limit: 42.5,
+            threads: Some(8),
+            verify_only: false,
+            seed: Some(777),
+            early_stop: true,
+        };
+        let os_args = build_child_solve_args(&parent, Path::new("a.json"), Path::new("b.json"));
+        let mut full = vec!["fabric-nest".to_string()];
+        full.extend(os_args.into_iter().map(|s| s.to_string_lossy().into_owned()));
+        let parsed = parse_args(full).unwrap().unwrap();
+        assert_eq!(
+            parsed,
+            CliArgs {
+                mode: Mode::SingleFile {
+                    input: PathBuf::from("a.json"),
+                    output: PathBuf::from("b.json"),
+                },
+                time_limit: 42.5,
+                threads: Some(8),
+                verify_only: false,
+                seed: Some(777),
+                early_stop: true,
+            }
+        );
+    }
+
+    #[test]
+    fn dir_mode_isolates_failed_child_and_writes_empty_fallback() {
+        let tmp = env::temp_dir().join(format!(
+            "fabric_nest_dir_iso_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let in_dir = tmp.join("in");
+        let out_dir = tmp.join("out");
+        fs::create_dir_all(&in_dir).unwrap();
+
+        let prob_json =
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#;
+        let ok_sol_json =
+            r#"{"placements":[{"set_id":1,"piece_id":"C","center":[40,50]}]}"#;
+        for name in ["f1.json", "f2.json", "f3.json"] {
+            fs::write(in_dir.join(name), prob_json).unwrap();
+        }
+
+        let rc = run_dir_solve_with(&in_dir, &out_dir, |in_path, out_path| {
+            if in_path.file_name().and_then(|s| s.to_str()) == Some("f2.json") {
+                // Simulate aborted child process that produced no output file.
+                return false;
+            }
+            fs::write(out_path, ok_sol_json).unwrap();
+            true
+        });
+        assert_eq!(rc, ExitCode::FAILURE);
+
+        let prob = fabric_nest::io::read_problem_str(prob_json).unwrap();
+        let s1 = read_solution(&out_dir.join("f1.json")).unwrap();
+        let s2 = read_solution(&out_dir.join("f2.json")).unwrap();
+        let s3 = read_solution(&out_dir.join("f3.json")).unwrap();
+        assert_eq!(verify_solution(&prob, &s1).n, 1);
+        let r2 = verify_solution(&prob, &s2);
+        assert!(r2.valid && r2.n == 0);
+        assert_eq!(verify_solution(&prob, &s3).n, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -107,7 +107,7 @@ jobs:
           workspaces: "fabric-nest -> target"
           shared-key: "x86-64-v3"
 
-      - name: Enforce zero clippy::unwrap_used warnings in src/solver (cap: 0)
+      - name: "Enforce zero clippy::unwrap_used warnings in src/solver (cap: 0)"
         working-directory: fabric-nest
         run: |
           cnt=$(cargo clippy --lib --locked --message-format=json 2>/dev/null | grep -c '"code":"clippy::unwrap_used"' || true)

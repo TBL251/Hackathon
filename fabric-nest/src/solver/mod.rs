@@ -1150,6 +1150,8 @@ pub fn select_final(
     problem: &Problem,
     cands: Vec<Solution>,
 ) -> (Solution, crate::verifier::VerifyReport) {
+    let t_sf = Instant::now();
+    let mut verified_cands = 0usize;
     let mut best: Option<(Solution, crate::verifier::VerifyReport, f64)> = None;
     for cand in cands {
         if best
@@ -1158,6 +1160,7 @@ pub fn select_final(
         {
             continue;
         }
+        verified_cands += 1;
         let rep = verify_solution(problem, &cand);
         if !rep.valid {
             continue;
@@ -1177,7 +1180,7 @@ pub fn select_final(
             best = Some((cand, rep, max_x));
         }
     }
-    if let Some((sol, rep, _)) = best {
+    let out = if let Some((sol, rep, _)) = best {
         (sol, rep)
     } else {
         eprintln!("warning: no valid candidate; writing empty solution");
@@ -1191,7 +1194,17 @@ pub fn select_final(
                 errors: Vec::new(),
             },
         )
+    };
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!(
+            "[trace] post_solve select_final verified_cands={} n={} pieces={} t_select_final={:.3}s",
+            verified_cands,
+            out.1.n,
+            out.0.placements.len(),
+            t_sf.elapsed().as_secs_f64()
+        );
     }
+    out
 }
 
 /// Exact zero-margin (`margin = 0`), exact-gap (`gap`, without `+0.001 mm` padding) cardinal packing pass.
@@ -2188,7 +2201,16 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
 
     // Final independent safety audit: fall back to verified Stage 1 or snapshot rather than returning empty
     let (safe_sol, final_rep) = if is_huge {
+        let t_sf = Instant::now();
         let rep = verify_solution(problem, &best_sol);
+        if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+            eprintln!(
+                "[trace] post_solve select_final verified_cands=1 (is_huge) n={} pieces={} t_select_final={:.3}s",
+                rep.n,
+                best_sol.placements.len(),
+                t_sf.elapsed().as_secs_f64()
+            );
+        }
         if rep.valid {
             (best_sol, rep)
         } else {

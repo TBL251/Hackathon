@@ -267,19 +267,25 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
             return false;
         }
     };
-    let (solution, stats) = match rx.recv_timeout(hard) {
+    let (solution, stats, t_reconcile_secs) = match rx.recv_timeout(hard) {
         Ok(o) => {
             let _ = handle.join();
-            reconcile_with_snapshot(&prob, epoch, o)
+            let tr = std::time::Instant::now();
+            let (sol, st) = reconcile_with_snapshot(&prob, epoch, o);
+            (sol, st, tr.elapsed().as_secs_f64())
         }
         Err(e) => {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             // Give cooperative cancellation up to 300 ms to exit cleanly before moving on in --dir mode
             if let Ok(o) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
                 let _ = handle.join();
-                reconcile_with_snapshot(&prob, epoch, o)
+                let tr = std::time::Instant::now();
+                let (sol, st) = reconcile_with_snapshot(&prob, epoch, o);
+                (sol, st, tr.elapsed().as_secs_f64())
             } else {
+                let tr = std::time::Instant::now();
                 let (n, sol) = take_best_snapshot_for(epoch).unwrap_or((0, Solution::empty()));
+                let dt_r = tr.elapsed().as_secs_f64();
                 let why = if matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout) {
                     "overrun"
                 } else {
@@ -289,13 +295,25 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
                 (
                     sol,
                     format!("n={n} | watchdog ({why}) | time={:.2}s", t0.elapsed().as_secs_f64()),
+                    dt_r,
                 )
             }
         }
     };
+    let tw = std::time::Instant::now();
     if let Err(e) = write_solution(output, &solution) {
         eprintln!("error writing {}: {e}", output.display());
         return false;
+    }
+    let t_write_secs = tw.elapsed().as_secs_f64();
+    if env::var_os("FABRIC_NEST_TRACE").is_some() {
+        eprintln!(
+            "[trace] post_solve cli pieces={} t_reconcile={:.3}s t_write={:.3}s total_elapsed={:.3}s",
+            solution.placements.len(),
+            t_reconcile_secs,
+            t_write_secs,
+            t0.elapsed().as_secs_f64()
+        );
     }
     println!("SOLVED {} -> {} | {stats}", input.display(), output.display());
     true

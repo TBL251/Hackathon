@@ -1504,15 +1504,33 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     let mut best_sol = Solution::empty();
+    let mut best_s1_rep: Option<crate::verifier::VerifyReport> = None;
     let mut best_insts: Vec<PlacedInstance> = Vec::new();
     let mut best_n = 0usize;
     let mut best_published_n = 0usize;
     let mut best_used_max_x = f64::INFINITY;
 
+    // Measured WP-A2 post-solve upper bound: ~4.24 us/piece verify + ~0.85 us/piece JSON write (~5.1 us/piece).
+    // Reserve post-solve time dynamically from `best_n` once > 10k pieces are placed (0 on all standard sheets).
+    let post_solve_deadline = |cur_best_n: usize| -> Instant {
+        let actual_pcs = cur_best_n.saturating_mul(prep.pieces_per_set).min(1_000_000);
+        if actual_pcs <= 10_000 {
+            deadline
+        } else {
+            let reserve = ((actual_pcs as f64) * 5.1e-6)
+                .min(0.4 * safe_secs)
+                .min(5.0);
+            deadline
+                .checked_sub(Duration::from_secs_f64(reserve))
+                .unwrap_or(start)
+        }
+    };
+
     let mut consider_stage1_cand = |cand: Vec<PlacedInstance>,
                                     best_n: &mut usize,
                                     best_used_max_x: &mut f64,
                                     best_sol: &mut Solution,
+                                    best_s1_rep: &mut Option<crate::verifier::VerifyReport>,
                                     best_insts: &mut Vec<PlacedInstance>| {
         if cand.is_empty() || cfg.is_cancelled() {
             return;
@@ -1540,6 +1558,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                         publish_best(rep.n, &sol);
                     }
                     *best_sol = sol;
+                    *best_s1_rep = Some(rep);
                 }
                 return;
             }
@@ -1561,6 +1580,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     publish_best(rep.n, &sol);
                 }
                 *best_sol = sol;
+                *best_s1_rep = Some(rep);
                 *best_insts = cand;
             } else if !rep.valid {
                 // Repair instead of Reject: try short local Sparrow repair (350 ms) on near-valid Stage 1 layouts
@@ -1588,6 +1608,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                             publish_best(n_cand, &rep_sol);
                         }
                         *best_sol = rep_sol;
+                        *best_s1_rep = None;
                         *best_insts = rep_insts;
                     }
                 }
@@ -1662,6 +1683,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -1744,6 +1766,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             &mut best_n,
             &mut best_used_max_x,
             &mut best_sol,
+            &mut best_s1_rep,
             &mut best_insts,
         );
     }
@@ -1754,6 +1777,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -1768,6 +1792,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     &mut best_n,
                     &mut best_used_max_x,
                     &mut best_sol,
+                    &mut best_s1_rep,
                     &mut best_insts,
                 );
             } else if hex_n > best_n || (hex_n == best_n && hex_max_x + 1e-3 < best_used_max_x) {
@@ -1783,12 +1808,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     best_n = rep.n;
                     best_used_max_x = hex_max_x;
                     best_sol = hex_sol;
+                    best_s1_rep = Some(rep);
                 }
             }
         }
     }
     if best_n < prep.n_max_strict && !cfg.is_cancelled() {
-        let diag_dl = (Instant::now() + Duration::from_millis(650)).min(deadline);
+        let diag_dl = (Instant::now() + Duration::from_millis(650)).min(post_solve_deadline(best_n));
         if let Some(diag_cand) = router::try_diagonal_needle_fastpath(
             &compiled,
             &set_profile,
@@ -1801,12 +1827,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
     }
     if best_n < prep.n_max_strict && !cfg.is_cancelled() {
-        let blf_dl = (Instant::now() + Duration::from_millis(450)).min(deadline);
+        let blf_dl = (Instant::now() + Duration::from_millis(450)).min(post_solve_deadline(best_n));
         if let Some(blf_cand) = router::try_fast_cde_blf_probe(
             &compiled,
             &set_profile,
@@ -1820,6 +1847,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -1883,6 +1911,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             &mut best_n,
             &mut best_used_max_x,
             &mut best_sol,
+            &mut best_s1_rep,
             &mut best_insts,
         );
     }
@@ -1890,23 +1919,25 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // --- STAGE 1C-ORTH (W5): Dedicated Pure-Orthogonal Flat-Seam Safety Floor ---
     // Guarantees zero-shear 0/90-deg MBR variants are always evaluated head-to-head against tilted bands.
     let now_orth = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && prep.scale.norm_pieces(best_n * prep.pieces_per_set) <= 650.0
-        && now_orth + Duration::from_millis(120) < deadline
+        && now_orth + Duration::from_millis(120) < eff_dl
     {
         let orth_cap = Duration::from_secs_f64((safe_secs * 0.035 * thread_scale).clamp(0.15, 2.20));
         if let Some(orth_cand) = lattice::solve_pure_orthogonal_floor(
             &prep,
             &lattice_cells,
             best_n,
-            (now_orth + orth_cap).min(deadline),
+            (now_orth + orth_cap).min(eff_dl),
         ) {
             consider_stage1_cand(
                 orth_cand,
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -1920,12 +1951,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
     let cur_util_after_1c = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_s1e = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && prep.scale.norm_pieces(best_n * prep.pieces_per_set) <= 490.0
         && prep.regime != ProblemRegime::HighPieceCrystal
         && (prep.scale.norm_sets(best_n) <= 18.0 || cur_util_after_1c < 0.80)
-        && now_s1e + Duration::from_millis(160) < deadline
+        && now_s1e + Duration::from_millis(160) < eff_dl
     {
         let jostle_frac = if prep.scale.norm_sets(best_n) <= 10.0 && problem.pieces.len() >= 10 {
             0.22
@@ -1939,7 +1971,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             lattice_cells.for_aux(best_n * prep.pieces_per_set),
             best_n,
             cfg.seed,
-            (now_s1e + jostle_cap).min(deadline),
+            (now_s1e + jostle_cap).min(eff_dl),
         ) {
             if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
                 eprintln!(
@@ -1953,6 +1985,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -1975,6 +2008,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
     };
     let now_s1a = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     let skip_s1a = best_n >= 10 && cur_util >= 0.815;
     // Huge layouts (micro pieces, > `LATTICE_SEQ_PIECES` instances): stages 1A/1B/1D and Stage 2 scale with the
     // instance count, overrun their caps and multiply peak memory while adding ~0 sets; the lattice result stands.
@@ -1984,14 +2018,14 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         && !skip_s1a
         && !huge(best_n)
         && (best_n < 3 || cur_util < 0.855)
-        && now_s1a + Duration::from_millis(100) < deadline
+        && now_s1a + Duration::from_millis(100) < eff_dl
     {
         let s1a_cap = cap_aux_s1(
             Duration::from_secs_f64((safe_secs * 0.08 * thread_scale).clamp(0.20, 2.40)),
             best_n,
             now_s1a,
         );
-        let tiling_deadline = (now_s1a + s1a_cap).min(deadline);
+        let tiling_deadline = (now_s1a + s1a_cap).min(eff_dl);
         let tiling_candidates: Vec<Vec<PlacedInstance>> = [0usize, 1, 2, 3]
             .par_iter()
             .map(|&stride| tiling::solve_periodic_tiling(&prep, stride, tiling_deadline))
@@ -2002,6 +2036,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -2011,6 +2046,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // Dynamically routed to `ConcaveFragmented` & low-`n` sub-79.5% sets while preserving full Stage 2 on `HighPieceCrystal`.
     let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_pro = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     let pro_n_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
         15.0
     } else {
@@ -2026,7 +2062,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         && !huge(best_n)
         && prep.scale.norm_sets(best_n) <= pro_n_cap
         && cur_util_pro < pro_util_cap
-        && now_pro + Duration::from_millis(240) < deadline
+        && now_pro + Duration::from_millis(240) < eff_dl
     {
         let pro_frac = if prep.regime == ProblemRegime::ConcaveFragmented {
             0.12
@@ -2038,7 +2074,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             best_n,
             now_pro,
         );
-        let pro_dl = (now_pro + pro_cap).min(deadline);
+        let pro_dl = (now_pro + pro_cap).min(eff_dl);
         let mut sc_budget = WorkBudget::new(28_000, pro_dl, cfg.cancel.clone());
         if let Some(sc_cand) = super_tile::solve_super_column_cover(
             &prep,
@@ -2051,6 +2087,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -2074,6 +2111,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                     &mut best_n,
                     &mut best_used_max_x,
                     &mut best_sol,
+                    &mut best_s1_rep,
                     &mut best_insts,
                 );
             }
@@ -2085,12 +2123,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on ConcaveFragmented sets!) ---
     let now_after_tiling = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     let low_n_high_types = (prep.scale.norm_sets(best_n) <= 9.0 && problem.pieces.len() >= 10)
         || (prep.regime == ProblemRegime::ConcaveFragmented && prep.scale.norm_sets(best_n) <= 13.0);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && (best_n == 0 || !huge(best_n))
-        && now_after_tiling + Duration::from_millis(120) < deadline
+        && now_after_tiling + Duration::from_millis(120) < eff_dl
     {
         let raw_s1b_cap = if low_n_high_types {
             Duration::from_secs_f64((safe_secs * 0.24 * thread_scale).clamp(0.95, 4.4))
@@ -2100,7 +2139,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             Duration::from_secs_f64((safe_secs * 0.30).clamp(0.65, 3.8))
         };
         let s1b_cap = cap_aux_s1(raw_s1b_cap, best_n, now_after_tiling);
-        let s1_deadline = (now_after_tiling + s1b_cap).min(deadline);
+        let s1_deadline = (now_after_tiling + s1b_cap).min(eff_dl);
         let s1b_floor = best_n.saturating_sub(1);
         let probe_floor = if best_n > 0
             && (low_n_high_types
@@ -2120,6 +2159,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -2130,11 +2170,12 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
     // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
+    let eff_dl = post_solve_deadline(best_n);
     if !cfg.is_cancelled()
         && best_n > 0
         && best_n < prep.n_max_strict
         && !huge(best_n)
-        && now_tail + Duration::from_millis(120) < deadline
+        && now_tail + Duration::from_millis(120) < eff_dl
     {
         let free_ratio = (problem.sheet_area() - (best_n as f64) * problem.set_area())
             / problem.set_area().max(1.0);
@@ -2148,13 +2189,14 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             &prep,
             lattice_cells.for_aux(best_n * prep.pieces_per_set),
             &best_insts,
-            (now_tail + tail_cap).min(deadline),
+            (now_tail + tail_cap).min(eff_dl),
         ) {
             consider_stage1_cand(
                 appended,
                 &mut best_n,
                 &mut best_used_max_x,
                 &mut best_sol,
+                &mut best_s1_rep,
                 &mut best_insts,
             );
         }
@@ -2178,10 +2220,11 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     } else {
         None
     };
+    let s2_dl = post_solve_deadline(best_n);
     if !cfg.is_cancelled()
         && best_n < prep.n_max_strict
         && !is_huge
-        && Instant::now() + Duration::from_millis(80) < deadline
+        && Instant::now() + Duration::from_millis(80) < s2_dl
     {
         let (s2_sol, _s2_n) = sparrow::run_stage2_portfolio(
             &prep,
@@ -2194,18 +2237,24 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
             cfg.seed,
             cfg.early_stop,
             cfg.cancel.as_ref(),
-            deadline,
+            s2_dl,
         );
         best_sol = s2_sol;
     }
 
-    // Final independent safety audit: fall back to verified Stage 1 or snapshot rather than returning empty
+    // Final independent safety audit: fall back to verified Stage 1 or snapshot rather than returning empty.
+    // On `is_huge` runs, Stage 2 is skipped so `best_sol` is unmodified since Stage 1 verified it (`best_s1_rep`);
+    // reusing that report avoids a redundant ~4.1s re-verification of 1M pieces that triggered the CLI watchdog.
     let (safe_sol, final_rep) = if is_huge {
         let t_sf = Instant::now();
-        let rep = verify_solution(problem, &best_sol);
+        let (rep, reused) = match best_s1_rep {
+            Some(cached) if cached.valid && cached.n == best_n => (cached, true),
+            _ => (verify_solution(problem, &best_sol), false),
+        };
         if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
             eprintln!(
-                "[trace] post_solve select_final verified_cands=1 (is_huge) n={} pieces={} t_select_final={:.3}s",
+                "[trace] post_solve select_final verified_cands={} (is_huge) n={} pieces={} t_select_final={:.3}s",
+                if reused { 0 } else { 1 },
                 rep.n,
                 best_sol.placements.len(),
                 t_sf.elapsed().as_secs_f64()

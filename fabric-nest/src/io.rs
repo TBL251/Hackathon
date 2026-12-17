@@ -380,9 +380,8 @@ fn write_coord<W: Write>(w: &mut W, val: f64) -> std::io::Result<()> {
 }
 
 fn write_json_escaped_str<W: Write>(w: &mut W, s: &str) -> std::io::Result<()> {
-    let encoded = serde_json::to_string(s)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    w.write_all(encoded.as_bytes())
+    serde_json::to_writer(&mut *w, s)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Writes solution JSON with fixed 10-decimal-place coordinates (never scientific notation)
@@ -437,7 +436,12 @@ fn temp_path_for(path: &Path) -> std::path::PathBuf {
 fn write_solution_direct(path: &Path, sol: &Solution) -> Result<(), String> {
     let file =
         File::create(path).map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-    let mut buf = BufWriter::with_capacity(256 * 1024, file);
+    let cap = if sol.placements.len() > 50_000 {
+        1024 * 1024
+    } else {
+        256 * 1024
+    };
+    let mut buf = BufWriter::with_capacity(cap, file);
     write_solution_to_writer(&mut buf, sol)
         .and_then(|()| buf.flush())
         .map_err(|e| format!("failed to write {}: {e}", path.display()))

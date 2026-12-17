@@ -306,13 +306,21 @@ fn solve_one(input: &Path, output: &Path, cfg: &SolveConfig) -> bool {
         return false;
     }
     let t_write_secs = tw.elapsed().as_secs_f64();
+    let total_elapsed = t0.elapsed();
+    if total_elapsed > hard {
+        eprintln!(
+            "warning: post-solve overrun (elapsed={:.2}s > hard={:.2}s)",
+            total_elapsed.as_secs_f64(),
+            hard.as_secs_f64()
+        );
+    }
     if env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!(
             "[trace] post_solve cli pieces={} t_reconcile={:.3}s t_write={:.3}s total_elapsed={:.3}s",
             solution.placements.len(),
             t_reconcile_secs,
             t_write_secs,
-            t0.elapsed().as_secs_f64()
+            total_elapsed.as_secs_f64()
         );
     }
     println!("SOLVED {} -> {} | {stats}", input.display(), output.display());

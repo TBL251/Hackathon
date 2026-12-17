@@ -1,7 +1,8 @@
 # Kết quả thực thi plan v13.5: P0 (đo nền) và P1 (phần làm được trên máy cục bộ)
 
 - Ngày: 2026-12-18.
-- Cơ sở: `feat/v13.4` @ `f0a5e76`. Các thay đổi đang nằm trong working tree, **chưa commit**.
+- Cơ sở: `feat/v13.4` @ `f0a5e76`. Code và công cụ ở commit `155e160`, tài liệu ở `c5aa7f7`, cả hai trên `feat/v13.5`. Các phần §7, §8 và đính chính (sửa lần 1) được thêm sau hai commit đó.
+- *Sửa lần 1 (2026-12-18), theo bản đánh giá độc lập:* sửa nhãn `0f5c308` thành V6; chạy lại M-A bằng `stat_gate.py`; hạ trạng thái các mục chưa đủ tiêu chí đóng của plan.
 - Máy đo: máy cục bộ Windows, 12 luồng. Khác CI (4 vCPU) và máy thi (20 luồng).
 - Plan: [plan_v13_5.md](plan_v13_5.md) rev 4.
 
@@ -9,28 +10,30 @@
 
 | Việc | Trạng thái | Kết quả chính |
 |---|---|---|
-| **P1-C1** `--dir` | **Xong** (code + test) | Từ chối khi thư mục ra trùng thư mục vào; xóa file ra cũ trước khi chạy; tiến trình cha có timeout. 8/8 test bin qua. Chạy thử end-to-end 3 file đều VALID. `--dir A A/.` báo lỗi, file đề nguyên vẹn. |
-| **M-E** bộ đo | **Xong** (`tools/layout_metrics.py`) | Tự kiểm trên `v13.4` khớp report §6 và báo cáo độc lập (§3). |
-| **M-C** bisect D1 | **Xong** | Lỗi có từ `dc43f80` (V13). **Không phải hồi quy của v13.4** (§4). |
-| **M-F** đo C2 | **Xong**: C2 đóng | Bài 67.690 mảnh: tổng 104,9–105,7 s ≤ TL + 1 s. **Không làm P1-C2.** (§5) |
-| **M-D** trace | **Xong** trên 18 file | Stage 2 có hạt giống `n+1` rất gần `L` nhưng nén không xong (§6). |
-| **P1-V** `render_svg.py` | **Xong** | Khung đúng tỷ lệ; tiêu đề 48 (khoảng 12,6 px); ghi `util`, `used_max_x`, `tail`; có vạch `used_max_x`; nét viền 1,8. **Chưa sửa** trùng màu giữa các bộ kề nhau. |
-| **P1-E** đính chính | **Xong** | Thêm khối đính chính vào `report_v13_4_full_1000.md` và `report_v13_4a_ci.md`; sửa `WA`, câu "vượt rõ" và câu RAM. |
-| CI | **Đã sửa workflow**, chưa chạy | Thêm bước `--dir` (10 file, TL 3); input `solver_ref` (build commit cũ để A/B); tập `pcs650_arc` (46 file). |
-| **M-A** (CI + máy 20 luồng) | **Chờ** | Cần push nhánh và dispatch workflow. Cần máy 20 luồng. |
+| **P1-C1** `--dir` | **Code chính xong**; thiếu 2 test, bước CI lệch plan | Từ chối khi thư mục ra trùng thư mục vào; xóa file ra cũ trước khi chạy; tiến trình cha có timeout. 8/8 test bin qua. Chạy thử end-to-end 3 file đều VALID. `--dir A A/.` báo lỗi, file đề nguyên vẹn. **Lệch plan:** bước CI chạy 10 file đầu `train` ở TL 3 s, plan yêu cầu 20 file `strat120` ở TL 10 s. **Thiếu test:** `--dir` khi thư mục ra chưa tồn tại; đường timeout đi qua `run_dir_solve_with` tới `ExitCode::FAILURE`. |
+| **M-E** bộ đo | **Xong một phần** | `tools/layout_metrics.py` tự kiểm khớp (§3). **Chưa đạt tiêu chí đóng:** plan yêu cầu `floor_report.py` in đủ 6 chỉ số. Hiện script đứng rời, chưa nối CI. |
+| **M-C** bisect D1 | **Xong**, còn 2 việc nhỏ | Lỗi có từ `dc43f80` (V13). **Không phải hồi quy của v13.4** (§4). Chưa xác nhận SHA của V11.3_CI qua lịch sử workflow; `00b9e83` mới đo 1 lượt. |
+| **M-F** đo C2 | **Đóng theo luật TL + 1 s**, có giới hạn | Bài 67.690 mảnh: tổng 104,9–105,7 s. **Không làm P1-C2.** Chưa đo ở 100k mảnh, chưa đo trên CI 4 vCPU (§5). |
+| **M-D** trace | **Xong một phần** (18/138 file) | Stage 2 có hạt giống `n+1` rất gần `L` nhưng nén không xong (§6). **Thiếu:** `strat120`; số epoch Stage 2; worker thắng; `run_tail_frontier_worker` / `smart_insert_set_into_layout` có chạy không (tiên quyết của P2-D2/BT1). Chỉ 1 lượt, 12 luồng. |
+| **P1-V** `render_svg.py` | **Xong một phần** | Khung đúng tỷ lệ; tiêu đề 48 (khoảng 12,6 px); ghi `util`, `used_max_x`, `tail`; có vạch `used_max_x`; nét viền 1,8. **Chưa sửa** trùng màu giữa các bộ kề nhau. |
+| **P1-E** đính chính | **Xong một phần** (2/3 file) | Thêm khối đính chính vào `report_v13_4_full_1000.md` và `report_v13_4a_ci.md`; sửa `WA`, câu "vượt rõ" và câu RAM. **Chưa sửa** `remediation_plan_v13_4.md` (3 chỗ ở §10, ví dụ `cli.time_limit_secs` dòng 64). Câu RAM ở `report_v13_4a_ci.md:66` còn diễn đạt lủng củng. |
+| CI | **Xong**, đã chạy | Thêm bước `--dir` (10 file, TL 3); input `solver_ref` (build commit cũ để A/B); tập `pcs650_arc` (46 file). Run push `50138447924` xanh, gồm cả bước `--dir`. |
+| **M-A** (CI + máy 20 luồng) | **CI đã chạy, thiết kế sai mốc**; máy 20 luồng **chờ** | `0f5c308` là **V6**, không phải V9. V9 thật (`57dca4e`) cũng đã mất nhánh xoay vòng. Vì vậy M-A trên CI không trả lời được câu hỏi về S0 (§7). |
 | **M-B** (cổng v13.4a) | **Chờ** | Cần máy 20 luồng (46 h máy). |
 
 ## 2. File đã đổi
 
-| File | Thay đổi |
-|---|---|
-| `fabric-nest/src/main.rs` | P1-C1: `wait_with_timeout`; kiểm `canonicalize` sau `create_dir_all`; xóa file ra cũ; thêm 2 test, mở rộng 1 test |
-| `tools/layout_metrics.py` (mới) | 7 chỉ số đo trên đa giác: S0, S1, S2, S3, S4, S6 |
-| `tools/subset_pcs650_arc.txt` (mới) | 46 file `pcs650` có mảnh vòng cung |
-| `tools/floor_report.py` | Thêm `--select pcs650_arc` |
-| `tools/render_svg.py` | P1-V |
-| `.github/workflows/ci_and_benchmark.yml` | Bước `--dir`; input `solver_ref`; lựa chọn `pcs650_arc` |
-| `docs/report_v13_4_full_1000.md`, `docs/report_v13_4a_ci.md` | P1-E |
+| Commit | File | Thay đổi |
+|---|---|---|
+| `155e160` | `fabric-nest/src/main.rs` | P1-C1: `wait_with_timeout`; kiểm `canonicalize` sau `create_dir_all`; xóa file ra cũ; thêm 2 test, mở rộng 1 test |
+| `155e160` | `tools/layout_metrics.py` (mới) | 7 chỉ số đo trên đa giác: S0, S1, S2, S3, S4, S6 |
+| `155e160` | `tools/subset_pcs650_arc.txt` (mới) | 46 file `pcs650` có mảnh vòng cung |
+| `155e160` | `tools/floor_report.py` | Thêm `--select pcs650_arc` |
+| `155e160` | `tools/render_svg.py` | P1-V |
+| `155e160` | `.github/workflows/ci_and_benchmark.yml` | Bước `--dir`; input `solver_ref`; lựa chọn `pcs650_arc` |
+| `c5aa7f7` | `docs/report_v13_4_full_1000.md`, `docs/report_v13_4a_ci.md` | P1-E |
+| `c5aa7f7` | `docs/plan_v13_5.md`, `docs/report_v13_5_p0.md`, `docs/report_v13_4_full_test_defects.md` | Plan rev 4, báo cáo này, báo cáo khuyết điểm (sửa lần 4) |
+| `c5aa7f7` | `docs/plan_v13_4.md`, `docs/remediation_plan_v13_4.md`, `docs/report_v13_4_svg_visual.md` | Tài liệu của người khác, commit nguyên trạng |
 
 `layout_metrics.py` chưa nối vào CI vì cần `shapely`. Muốn nối thì thêm `pip install shapely` vào job `aggregate-report`.
 
@@ -52,9 +55,9 @@ Thời gian: khoảng 2 phút cho 1.000 file trên 11 tiến trình.
 
 | Commit | Bản | `n` (105 s) |
 |---|---|---|
-| `f648d8d` | V11.3 (ứng viên) | 8 / 8 / 7 |
+| `f648d8d` | V11.3 (ứng viên; **chưa** đối chiếu SHA với lịch sử workflow của V11.3_CI) | 8 / 8 / 7 |
 | `d62f1bb`, `7446997`, `0a9ec05` | V12 | 8, 8, 8 |
-| `00b9e83` | V12 (commit cuối trước V13) | 7 |
+| `00b9e83` | V12 (commit cuối trước V13) | 7 (1 lượt) |
 | **`dc43f80`** | **V13** | **4 / 4 / 4** |
 | `2054139` | v13.2 | 4 / 4 / 4 |
 | `f0a5e76` | v13.4a-rc | 4 / 4 / 4 |
@@ -85,7 +88,12 @@ Thời gian: khoảng 2 phút cho 1.000 file trên 11 tiến trình.
 
 - `select_final` verify 2 ứng viên mất khoảng 0,15 s, tức khoảng **1,1 µs/mảnh mỗi lần verify**. Con số này nhỏ hơn khoảng 4 lần hằng số 4,24 µs/mảnh mà WP-A2 đã giả định. Rủi ro C2 trên lý thuyết đã bị đánh giá quá cao.
 - Theo quy tắc của plan, **C2 đóng, không sửa P1-C2**.
-- Lượt 2 vượt TL 0,69 s, vẫn dưới mốc +1 s. Nguyên nhân không nằm ở hậu kỳ (hậu kỳ tổng khoảng 0,21 s).
+- Lượt 2 vượt TL 0,69 s, vẫn dưới mốc +1 s. Nguyên nhân không nằm ở hậu kỳ (hậu kỳ tổng khoảng 0,21 s), nên Stage 2 đã trả quyền muộn hơn `post_solve_deadline` khoảng 0,5–0,8 s.
+- **Giới hạn của phép đo (sửa lần 1):**
+  - `mf_70k.json` nằm ở scratchpad, không có trong repo, nên không tái lập được.
+  - Đo ở 67.690 mảnh, chưa tới trần 100.000. Mảnh là đa giác nhỏ, ít đỉnh.
+  - Đo trên máy cục bộ 12 luồng với 2 ứng viên verify. Chưa đo trên CI 4 vCPU.
+  - Vì vậy C2 đóng **theo luật của plan**, không phải đóng hoàn toàn. Nếu Chung kết có đề trên 70k mảnh thì cần đo lại.
 
 ## 6. M-D: trace 18 file trọng điểm (`f0a5e76`, 12 luồng, 1 lượt)
 
@@ -114,12 +122,72 @@ Thời gian: khoảng 2 phút cho 1.000 file trên 11 tiến trình.
    - Phần chồng lấn khi ép mấy mm cuối nằm ở biên phải. Đây đúng là bài toán cục bộ mà **BT1 nhắm tới**: khóa lõi, chỉ giải lại vùng phải. Ưu tiên BT1 nâng lên ngang P2-S0.
 4. **Stage 1 chiếm 9–24 s** (9–23% ngân sách). Đây là dư địa cho BT3.
 
-## 7. Việc còn lại cần người dùng quyết định
+## 7. M-A bước 1: 46 file `pcs650_arc` trên CI (3 build × 3 lượt, TL 105 s)
 
-1. **Commit P1-C1 và các công cụ P0** lên một nhánh, ví dụ `feat/v13.5`. Chưa commit.
-2. **M-A bước 1 trên CI:**
-   - Cần push nhánh.
-   - Sau đó dispatch workflow 3 lần với `subset = pcs650_arc`, `solver_ref` lần lượt là SHA đầy đủ của `0f5c308`, `5fc68b0`, `f0a5e76`.
-   - Mỗi build cần chạy 3 lượt, tức 9 lần dispatch, mỗi lần khoảng 40 phút.
-   - Đây là hành động ra bên ngoài (push, chạy CI), nên cần bạn đồng ý.
-3. **M-A trên máy 20 luồng và M-B:** cần truy cập máy thi.
+Mỗi build có 3 run:
+
+| Build | Run |
+|---|---|
+| `0f5c308` | `50138472988`, `50138485270`, `50138499241` |
+| `5fc68b0` | `50138514361`, `50138527401`, `50138538398` |
+| `f0a5e76` | `50138554362`, `50138567482`, `50138580544` |
+
+Số `n` lấy từ log, vì shard lỗi thì không upload artifact. Mỗi file lấy trung vị 3 lượt. Kiểm định là sign test hai phía.
+
+| Build | Σ trung vị `n` | Σ từng lượt | Dòng FAIL | Thời gian p50 / max | File dao động giữa 3 lượt |
+|---|---|---|---|---|---|
+| `0f5c308` (**V6**) | 1.282 | 1.286 / 1.281 / 1.281 | 0 | 98,2 / 105,0 s | 17 |
+| `5fc68b0` | 1.075 | 1.140 / 1.055 / 1.078 | **20** | 83,0 / 105,6 s | 11 |
+| `f0a5e76` (v13.4) | **1.294** | 1.297 / 1.294 / 1.294 | 0 | 105,1 / 105,2 s | **4** |
+
+| So sánh | Tập file | Bên trái hơn / kém | Σ chênh | p |
+|---|---|---|---|---|
+| `0f5c308` vs `f0a5e76` | 46 | 6 / **16** | **−12** | 0,052 |
+| `0f5c308` vs `5fc68b0` | 38 (bỏ 8 file `5fc68b0` FAIL) | 18 / 2 | +23 | < 0,001 |
+| `5fc68b0` vs `f0a5e76` | 38 | 0 / 26 | −31 | < 0,001 |
+
+Metric hình học từ `tools/layout_metrics.py`, lượt 1 của mỗi build, 46 file:
+
+| Metric | `0f5c308` (trung vị / TB) | `f0a5e76` (trung vị / TB) |
+|---|---|---|
+| `arc_hstack_rate` | 0,000 / 0,055 | 0,041 / 0,073 |
+| `drop_last25` | 0,116 / 0,130 | 0,124 / 0,129 |
+| `bounded_void_r_max` (mm) | 44,2 / 49,0 | 40,8 / 44,0 |
+
+Kiểm định lại bằng `tools/stat_gate.py` (sửa lần 1). Trước đây mình dùng sign test hai phía tự viết, cho p = 0,052. `stat_gate` cho kết quả sau:
+
+| Before → After | `D` | `B` (`B_pair` / `B_var` / `B_boot`) | `k+` / `k-` | p một phía | Kết quả |
+|---|---|---|---|---|---|
+| `f0a5e76` → `0f5c308` | −12 | 4 (3 / 3,06 / 4) | 6 / 16 | 0,026 | **FAIL**: V6 kém v13.4 có ý nghĩa |
+
+Đọc kết quả (sửa lần 1; bản trước gọi nhầm `0f5c308` là V9):
+1. **`0f5c308` là V6, không phải V9.**
+   - Thứ tự trong `git log`: `0f5c308` (12/12) < `027aff2` (V7) < `5fc68b0` (V9 chiral) < … < `57dca4e`.
+   - Solver cuối của V9 là `57dca4e`. Commit `64be715` chỉ đổi tài liệu. Giữa `57dca4e` và V10 (`214e1c3`) không có commit solver nào khác.
+   - Run `49094183560` build `57dca4e` (`headSha`), nhưng đây là run kiểm chứng 45 bộ (22 bộ khó cộng 25 bộ phân tầng, theo `64be715:tasks/todo.md`). **Không phải** run 1.000 file cho ra con số `V9_CI = 18.701`. Run ID của run 1.000 file đó chưa đối chiếu.
+   - Nhãn sai này có từ `plan_v13_5.md` §3 M-A. Plan đã yêu cầu tra lịch sử workflow để chốt SHA của V9_CI, nhưng mình chưa làm bước đó.
+2. **Kết quả mới, lấy từ code: V9 thật cũng không có nhánh xoay vòng.**
+   - `git log -S'ci + variant + band_pos'` chỉ trả về `a4fc5b1` (thêm) và `5fc68b0` (bỏ).
+   - Đếm trên từng commit: `0f5c308`, `027aff2`, `ec7c92c` có nhánh này; `5fc68b0` và `57dca4e` không có.
+   - Hệ quả: **S0, theo nghĩa "mất nhánh xoay vòng", nhiều khả năng không giải thích được D3** (v13.4 thua kho `v7v9`). **Điều kiện:** chỉ đúng **nếu** kho `v7v9` sinh từ `57dca4e`. Tên kho có cả `v7`, mà V7 (`ec7c92c`) vẫn còn nhánh xoay vòng. Nguồn của kho chưa xác nhận (§8 mục 3).
+   - Ngoài ra, `k = 8` có từ V7: `ec7c92c:lattice.rs:1210` và `57dca4e:lattice.rs:1800` đều gọi `best_cells_for_spec(prep, spec_idx, 8, …)`. V6 (`0f5c308:lattice.rs:1086`) dùng `6`. Báo cáo khuyết điểm ghi "`k = 8/10` có từ `dd90e29`" chỉ đúng với `k = 10` của extended.
+   - Nếu V9 xếp được nhiều `H_stack` hơn thì phải do đường khác. `build_arc_stack_brick` vẫn còn trong `f0a5e76` (`strip_pack.rs` và `strip_pack_v9.rs`), nên lý do không phải hàm bị xóa. Lý do có thể là tần suất thắng hoặc ngân sách của nhánh đó, hoặc số luồng. Đây mới là **giả thuyết**, chưa đo.
+3. **M-A trên CI chỉ cho thấy:** V6 (còn nhánh xoay vòng, `k = 6`) kém v13.4 với `D = −12`, p = 0,026. Phép so này lẫn mọi thay đổi từ V6 tới v13.4, nên **không tách được S0**.
+4. **Nhánh `5fc68b0` không dùng được.**
+   - Panic ở `spatial.rs:148` ("index out of bounds: the len is 548 but the index is 548"). Lỗi tái hiện trên máy cục bộ với `set_000195`; 8/46 file ra `n = 0`.
+   - Diff `0f5c308..5fc68b0` dài 6.453 dòng, qua 6 file solver.
+5. **`arc_hstack_rate` chỉ đo 1 lượt mỗi build** (V6 0,055 so với v13.4 0,073). Chỉ dùng làm tham khảo.
+6. **Quyết định:**
+   - Chưa đủ căn cứ để hạ hay nâng P2-S0.
+   - Muốn đo S0 thì làm A/B trực tiếp: bản vá `try_indices` / `H_stack` đặt trên nền `f0a5e76`, so với `f0a5e76`, trên 312 bài mảnh cong, 3 lượt, dùng `stat_gate`. Không dùng commit lịch sử.
+   - Muốn đo D3 (phần cứng) thì chạy `57dca4e` và `f0a5e76` trên máy 20 luồng, **không chạy `0f5c308`**.
+   - BT1 vẫn ưu tiên cao theo §6. Tuy vậy, M-D còn thiếu trace `run_tail_frontier_worker` / `smart_insert_set_into_layout`.
+
+## 8. Việc còn lại cần người dùng quyết định
+
+1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).
+2. ~~M-A bước 1 trên CI~~: xong (§7).
+3. **M-A trên máy 20 luồng:** chạy `57dca4e` (V9) và `f0a5e76`, **không chạy `0f5c308`**. `57dca4e` là solver cuối của V9. Chưa xác nhận: run ID của run 1.000 file `V9_CI`, và commit sinh ra kho V9_audit (`output_web/results_1000_Hackathon-v7v9`). **M-B** cũng cần máy thi.
+4. **A/B S0 trên nền `f0a5e76`:** cần sửa code solver (vá `try_indices`). Chờ bạn đồng ý.
+5. **Bổ sung M-D:** trace `strat120`, cùng 7 file D2 và 4 file S1. Cần thêm trace theo worker để biết `run_tail_frontier_worker` và `smart_insert_set_into_layout` có chạy không. Việc này cũng phải sửa code (thêm dòng trace).
+6. **Hoàn tất P1:** nối 6 chỉ số vào `floor_report.py`; sửa `remediation_plan_v13_4.md`; sửa trùng màu trong `render_svg.py`; thêm 2 test cho `--dir`; đưa bước CI `--dir` về 20 file `strat120`, TL 10 s.

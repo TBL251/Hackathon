@@ -356,21 +356,55 @@ fn spawn_child_solve(cli: &CliArgs, input: &Path, output: &Path) -> bool {
         }
     };
     let child_args = build_child_solve_args(cli, input, output);
-    match std::process::Command::new(&exe).args(&child_args).status() {
-        Ok(st) if st.success() => true,
-        Ok(st) => {
+    let mut child = match std::process::Command::new(&exe).args(&child_args).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "error: failed to spawn child solver for {}: {e}",
+                input.display()
+            );
+            return false;
+        }
+    };
+    // The child has its own watchdog (soft + 5 s); this only guards against a child stuck past it.
+    let limit = std::time::Duration::from_secs_f64((cli.time_limit + 15.0).max(20.0));
+    match wait_with_timeout(&mut child, limit) {
+        Some(st) if st.success() => true,
+        Some(st) => {
             eprintln!(
                 "error: child solver failed for {} (status: {st})",
                 input.display()
             );
             false
         }
-        Err(e) => {
+        None => {
             eprintln!(
-                "error: failed to spawn child solver for {}: {e}",
-                input.display()
+                "error: child solver for {} exceeded {:.0}s; killed",
+                input.display(),
+                limit.as_secs_f64()
             );
             false
+        }
+    }
+}
+
+/// Waits for `child` up to `limit`; on timeout (or wait error) kills and reaps it and returns `None`.
+fn wait_with_timeout(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st),
+            Ok(None) if t0.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
     }
 }
@@ -390,6 +424,14 @@ where
         eprintln!("error creating {}: {e}", out_dir.display());
         return ExitCode::FAILURE;
     }
+    // Checked after create_dir_all so a not-yet-existing out_dir canonicalizes; same dir would overwrite inputs.
+    if fs::canonicalize(in_dir).ok() == fs::canonicalize(out_dir).ok() {
+        eprintln!(
+            "error: output directory {} is the input directory; refusing to overwrite inputs",
+            out_dir.display()
+        );
+        return ExitCode::FAILURE;
+    }
     let mut ok_all = true;
     for in_path in files {
         let Some(fname) = in_path.file_name() else {
@@ -398,6 +440,15 @@ where
             continue;
         };
         let out_path = out_dir.join(fname);
+        // Drop any stale output first so a child that dies without writing falls back to an empty solution.
+        // (remove_file on a symlink removes only the link, never the input it points to.)
+        if let Err(e) = fs::remove_file(&out_path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("error: cannot remove stale output {}: {e}", out_path.display());
+                ok_all = false;
+                continue;
+            }
+        }
         if !runner(&in_path, &out_path) {
             ok_all = false;
             if read_solution(&out_path).is_err() {
@@ -694,6 +745,9 @@ mod tests {
         for name in ["f1.json", "f2.json", "f3.json"] {
             fs::write(in_dir.join(name), prob_json).unwrap();
         }
+        // Stale valid output from an earlier run must not survive a child that dies without writing.
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("f2.json"), ok_sol_json).unwrap();
 
         let rc = run_dir_solve_with(&in_dir, &out_dir, |in_path, out_path| {
             if in_path.file_name().and_then(|s| s.to_str()) == Some("f2.json") {
@@ -715,5 +769,45 @@ mod tests {
         assert_eq!(verify_solution(&prob, &s3).n, 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dir_mode_refuses_output_dir_equal_to_input_dir() {
+        let tmp = env::temp_dir().join(format!("fabric_nest_dir_same_{}", std::process::id()));
+        let in_dir = tmp.join("in");
+        fs::create_dir_all(&in_dir).unwrap();
+        let prob_json =
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#;
+        fs::write(in_dir.join("f1.json"), prob_json).unwrap();
+
+        // Same dir spelled differently (`in/.`) must still be caught.
+        let rc = run_dir_solve_with(&in_dir, &in_dir.join("."), |_, _| {
+            panic!("runner must not run when out_dir == in_dir")
+        });
+        assert_eq!(rc, ExitCode::FAILURE);
+        assert_eq!(fs::read_to_string(in_dir.join("f1.json")).unwrap(), prob_json);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wait_with_timeout_kills_overrunning_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        let mut child = cmd.spawn().unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(wait_with_timeout(&mut child, std::time::Duration::from_millis(300)).is_none());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(3));
+        assert!(child.try_wait().unwrap().is_some(), "child must be reaped after kill");
     }
 }

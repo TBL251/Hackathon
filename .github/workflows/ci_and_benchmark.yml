@@ -29,12 +29,18 @@ on:
           - full
           - stress
           - adversarial
+          - pcs650_arc
         default: "strat120"
       time_limit:
         description: "Per-test time limit in seconds (105 for contest benchmark)"
         required: false
         type: string
         default: "105"
+      solver_ref:
+        description: "Optional commit to build the solver from (A/B of old commits, plan_v13_5 M-A); empty = this ref"
+        required: false
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -147,6 +153,14 @@ jobs:
             ./fabric-nest/target/release/fabric-nest --verify-only "$f" "/tmp/netless_out/$bn"
           done
 
+      - name: "--dir mode (isolated child processes) on 10 train files"
+        run: |
+          mkdir -p /tmp/dir_in
+          ls train/*.json | head -10 | xargs -I{} cp {} /tmp/dir_in/
+          ./fabric-nest/target/release/fabric-nest --time-limit 3 --seed 42 --dir /tmp/dir_in /tmp/dir_out
+          ./fabric-nest/target/release/fabric-nest --verify-only --dir /tmp/dir_in /tmp/dir_out
+          test "$(ls /tmp/dir_out/*.json | wc -l)" -eq 10
+
       - name: Verify 52 stress_tests
         run: |
           python3 tools/benchmark.py \
@@ -191,7 +205,14 @@ jobs:
 
       - name: Compile release binary
         working-directory: fabric-nest
-        run: cargo build --release --locked
+        run: |
+          REF="${{ inputs.solver_ref }}"
+          if [ -n "$REF" ]; then
+            git fetch --no-tags --quiet origin "$REF" || git fetch --unshallow --quiet origin
+            git checkout "$REF" -- .
+            echo "Solver sources taken from $REF"
+          fi
+          cargo build --release --locked
 
       - name: Select subset & run shard ${{ matrix.shard }}/20
         run: |

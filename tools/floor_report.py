@@ -142,6 +142,10 @@ def select_subset(mode: str, baseline_path: Path, train_dir: Path, holdout_dir: 
         chosen = [train_dir / fn for fn in sorted(selected_names) if (train_dir / fn).exists()]
     elif mode == "strat120":
         chosen = [train_dir / fn for fn in select_strat120(ORACLE_BASELINE) if (train_dir / fn).exists()]
+    elif mode == "pcs650_arc":
+        # plan_v13_5 M-A step 1: the 46 pcs650 files with long curved arcs (tools/layout_metrics.py arc rule).
+        names = (Path(__file__).parent / "subset_pcs650_arc.txt").read_text(encoding="utf-8").split()
+        chosen = [train_dir / fn for fn in names if (train_dir / fn).exists()]
     else:
         raise ValueError(f"unknown --select mode '{mode}'")
 
@@ -403,7 +407,7 @@ def run_report(args) -> int:
 def main():
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Floor-80% classifier, subset selector & CI benchmark reporter")
-    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120", "stress", "adversarial"], default=None)
+    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120", "stress", "adversarial", "pcs650_arc"], default=None)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--baseline", type=Path, default=root / "tools" / "baseline.csv")
     ap.add_argument("--train-dir", type=Path, default=root / "train")

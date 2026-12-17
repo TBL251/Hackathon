@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 
@@ -10,6 +11,10 @@ PALETTE = [
     "#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea", "#0891b2",
     "#e11d48", "#4f46e5", "#0d9488", "#ca8a04", "#7c3aed", "#ea580c",
 ]
+
+
+def _poly_area(verts) -> float:
+    return 0.5 * abs(sum(verts[i][0] * verts[i - 1][1] - verts[i - 1][0] * verts[i][1] for i in range(len(verts))))
 
 
 def render_svg(prob: dict, sol: dict) -> str:
@@ -21,16 +26,30 @@ def render_svg(prob: dict, sol: dict) -> str:
     set_ids = sorted({pl["set_id"] for pl in placements})
     n_sets = len(set_ids)
 
+    set_area = sum(
+        int(p["quantity"]) * (math.pi * float(p["radius"]) ** 2 if "radius" in p else _poly_area(p["vertices"]))
+        for p in prob["pieces"]
+    )
+    util = n_sets * set_area / (length * width) if length * width > 0 else 0.0
+    used_max_x = max(
+        (max(x for x, _ in pl["vertices"]) if pl.get("vertices") else pl["center"][0] + radii.get(pl["piece_id"], 0.0)
+         for pl in placements),
+        default=0.0,
+    )
+
     pad = 40.0
+    top = 80.0  # room for a title readable at 1600 px wide
     vw = length + 2 * pad
-    vh = width + 2 * pad
+    vh = width + pad + top
 
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vw:.1f} {vh:.1f}" width="1600" height="440">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vw:.1f} {vh:.1f}" '
+        f'width="1600" height="{round(1600 * vh / vw)}">',
         f'  <rect x="0" y="0" width="{vw:.1f}" height="{vh:.1f}" fill="#f8fafc"/>',
-        f'  <text x="{pad:.1f}" y="25" font-family="monospace" font-size="18" fill="#0f172a">'
-        f'Fabric {int(length)}x{int(width)} mm | sets n={n_sets} | placements={len(placements)} | origin (0,0) = bottom-left</text>',
-        f'  <g transform="translate({pad:.1f},{pad:.1f})">',
+        f'  <text x="{pad:.1f}" y="56" font-family="monospace" font-size="48" fill="#0f172a">'
+        f'{int(length)}x{int(width)} mm | n={n_sets} | util={util * 100:.2f}% | used_max_x={used_max_x:.1f} '
+        f'| tail={length - used_max_x:.1f} mm | placements={len(placements)}</text>',
+        f'  <g transform="translate({pad:.1f},{top:.1f})">',
         f'    <rect x="0" y="0" width="{length:.1f}" height="{width:.1f}" fill="#ffffff" stroke="#0f172a" stroke-width="3"/>',
     ]
 
@@ -42,17 +61,21 @@ def render_svg(prob: dict, sol: dict) -> str:
             pts_str = " ".join(f"{x:.4f},{(width - y):.4f}" for x, y in pl["vertices"])
             lines.append(
                 f'    <polygon points="{pts_str}" fill="{color}" fill-opacity="0.35" '
-                f'stroke="{color}" stroke-width="1.2"><title>set {sid}: {pid}</title></polygon>'
+                f'stroke="{color}" stroke-width="1.8"><title>set {sid}: {pid}</title></polygon>'
             )
         elif "center" in pl and pl["center"] is not None:
             cx, cy = pl["center"]
             r = radii.get(pid, 1.0)
             lines.append(
                 f'    <circle cx="{cx:.4f}" cy="{(width - cy):.4f}" r="{r:.4f}" '
-                f'fill="{color}" fill-opacity="0.35" stroke="{color}" stroke-width="1.2">'
+                f'fill="{color}" fill-opacity="0.35" stroke="{color}" stroke-width="1.8">'
                 f'<title>set {sid}: {pid} (r={r:.0f})</title></circle>'
             )
 
+    lines.append(
+        f'    <line x1="{used_max_x:.1f}" y1="0" x2="{used_max_x:.1f}" y2="{width:.1f}" '
+        f'stroke="#ef4444" stroke-width="6" stroke-dasharray="30,20"/>'
+    )
     # Mark (0,0) at bottom-left
     lines.append(f'    <circle cx="0" cy="{width:.1f}" r="8" fill="#ef4444"/>')
     lines.append("  </g>")

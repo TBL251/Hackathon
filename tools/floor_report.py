@@ -383,6 +383,16 @@ def run_report(args) -> int:
                     f"| **{x['util']*100:.2f}%** | {x['req_80']*100:.2f}% | `{x['status']}` | {x['elapsed']:.2f}s |"
                 )
 
+    if args.sol_dir and args.input_dir:
+        lines.append("\n## Layout geometry (S0-S4, polygon-exact)\n")
+        try:
+            from layout_metrics import compute, summary_lines  # needs shapely
+
+            geo = compute(args.input_dir, args.sol_dir, max(1, (os.cpu_count() or 2) - 1))
+            lines += [f"- {ln}" for ln in summary_lines(geo)] if geo else ["- no matching solution/input pairs"]
+        except ImportError as e:
+            lines.append(f"- skipped: {e}")
+
     report_md = "\n".join(lines) + "\n"
     print(report_md)
     if args.summary_out:
@@ -415,6 +425,7 @@ def main():
     ap.add_argument("--input-dir", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--csv-glob", type=str, default=None)
+    ap.add_argument("--sol-dir", type=Path, default=None, help="solution JSON dir; with --input-dir adds layout geometry metrics")
     ap.add_argument("--summary-out", type=Path, default=None)
     ap.add_argument("--feas-cap", type=float, default=0.885)
     ap.add_argument("--hard-time-cap", type=float, default=120.0)

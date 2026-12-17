@@ -128,32 +128,48 @@ def main():
     ap.add_argument("--csv", type=Path, required=True)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
-    jobs = [(str(s), str(a.input_dir / s.name)) for s in sorted(a.sol_dir.glob("*.json")) if (a.input_dir / s.name).exists()]
-    if not jobs:
+    rows = compute(a.input_dir, a.sol_dir, a.jobs)
+    if not rows:
         sys.exit("no matching solution/input pairs")
-    with Pool(a.jobs) as pool:
-        rows = pool.map(metrics, jobs, chunksize=4)
     keys = list(dict.fromkeys(k for r in rows for k in r))
     with a.csv.open("w", newline="") as fp:
         w = csv.DictWriter(fp, fieldnames=keys)
         w.writeheader()
         w.writerows(rows)
+    for line in summary_lines(rows):
+        print(line)
+
+
+def compute(input_dir: Path, sol_dir: Path, jobs: int) -> list[dict]:
+    pairs = [(str(s), str(input_dir / s.name)) for s in sorted(sol_dir.glob("*.json")) if (input_dir / s.name).exists()]
+    if not pairs:
+        return []
+    with Pool(jobs) as pool:
+        return pool.map(metrics, pairs, chunksize=4)
+
+
+def summary_lines(rows: list[dict]) -> list[str]:
     rows = [r for r in rows if "drop_last25" in r]
+    if not rows:
+        return ["no measurable layouts"]
 
     def med(k):
         return statistics.median(float(r[k]) for r in rows)
 
     arc_rows = [r for r in rows if r.get("arc_hstack_rate") != ""]
-    print(f"files={len(rows)} | drop_last25 mean={statistics.mean(r['drop_last25'] for r in rows):.4f} "
-          f"(>=0.10: {sum(r['drop_last25'] >= 0.10 for r in rows)}) | min_window in last 25%: "
-          f"{sum(r['min_window_k'] >= 15 for r in rows)} | min_window<0.60: {sum(r['min_window'] < 0.60 for r in rows)}")
-    print(f"edge_band_drop median={med('edge_band_drop'):.4f} | max_edge_gap>=30mm: "
-          f"{sum(r['max_edge_gap'] >= 30 for r in rows)} | void R median={med('bounded_void_r_max'):.1f} mm "
-          f"(>=50: {sum(r['bounded_void_r_max'] >= 50 for r in rows)}) | frontier_void_sets>=1: "
-          f"{sum(r['frontier_void_sets'] >= 1 for r in rows)}")
+    out = [
+        f"files={len(rows)} | drop_last25 mean={statistics.mean(r['drop_last25'] for r in rows):.4f} "
+        f"(>=0.10: {sum(r['drop_last25'] >= 0.10 for r in rows)}) | min_window in last 25%: "
+        f"{sum(r['min_window_k'] >= 15 for r in rows)} | min_window<0.60: {sum(r['min_window'] < 0.60 for r in rows)}",
+        f"edge_band_drop median={med('edge_band_drop'):.4f} | max_edge_gap>=30mm: "
+        f"{sum(r['max_edge_gap'] >= 30 for r in rows)} | void R median={med('bounded_void_r_max'):.1f} mm "
+        f"(>=50: {sum(r['bounded_void_r_max'] >= 50 for r in rows)}) | frontier_void_sets>=1: "
+        f"{sum(r['frontier_void_sets'] >= 1 for r in rows)}",
+    ]
     if arc_rows:
-        print(f"arc files={len(arc_rows)} | arc_hstack_rate mean={statistics.mean(r['arc_hstack_rate'] for r in arc_rows):.3f} "
-              f"| H_stack-majority files={sum(r['arc_hstack_rate'] > 0.5 for r in arc_rows)}")
+        out.append(f"arc files={len(arc_rows)} | arc_hstack_rate mean={statistics.mean(r['arc_hstack_rate'] for r in arc_rows):.3f} "
+                   f"| H_stack-majority files={sum(r['arc_hstack_rate'] > 0.5 for r in arc_rows)}")
+    return out
 
 
 if __name__ == "__main__":

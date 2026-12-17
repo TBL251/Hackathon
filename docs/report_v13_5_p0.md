@@ -10,13 +10,13 @@
 
 | Việc | Trạng thái | Kết quả chính |
 |---|---|---|
-| **P1-C1** `--dir` | **Code chính xong**; thiếu 2 test, bước CI lệch plan | Từ chối khi thư mục ra trùng thư mục vào; xóa file ra cũ trước khi chạy; tiến trình cha có timeout. 8/8 test bin qua. Chạy thử end-to-end 3 file đều VALID. `--dir A A/.` báo lỗi, file đề nguyên vẹn. **Lệch plan:** bước CI chạy 10 file đầu `train` ở TL 3 s, plan yêu cầu 20 file `strat120` ở TL 10 s. **Thiếu test:** `--dir` khi thư mục ra chưa tồn tại; đường timeout đi qua `run_dir_solve_with` tới `ExitCode::FAILURE`. |
-| **M-E** bộ đo | **Xong một phần** | `tools/layout_metrics.py` tự kiểm khớp (§3). **Chưa đạt tiêu chí đóng:** plan yêu cầu `floor_report.py` in đủ 6 chỉ số. Hiện script đứng rời, chưa nối CI. |
+| **P1-C1** `--dir` | **Xong** (sửa lần 2) | Từ chối khi thư mục ra trùng thư mục vào; xóa file ra cũ trước khi chạy; tiến trình cha có timeout. 10/10 test bin qua, gồm 2 test mới: `dir_mode_creates_missing_output_dir` và `dir_mode_timed_out_child_fails_with_empty_fallback` (con bị `wait_with_timeout` giết → `ExitCode::FAILURE` + nghiệm rỗng). **Lệch plan có chủ đích:** bước CI chạy 10 file `train` ở TL 3 s thay cho 20 file `strat120` ở TL 10 s. Bước này kiểm cô lập tiến trình con và verify, TL không đổi kết quả kiểm; bản theo plan tốn thêm khoảng 3 phút mỗi push. |
+| **M-E** bộ đo | **Xong** (sửa lần 2) | `tools/layout_metrics.py` tự kiểm khớp (§3). `floor_report.py --report --sol-dir` in mục "Layout geometry" đủ 6 chỉ số; job `aggregate-report` của CI đã truyền `--sol-dir` và cài `shapely` (thiếu `shapely` thì mục này ghi "skipped", không chặn CI). |
 | **M-C** bisect D1 | **Xong**, còn 2 việc nhỏ | Lỗi có từ `dc43f80` (V13). **Không phải hồi quy của v13.4** (§4). Chưa xác nhận SHA của V11.3_CI qua lịch sử workflow; `00b9e83` mới đo 1 lượt. |
 | **M-F** đo C2 | **Đóng theo luật TL + 1 s**, có giới hạn | Bài 67.690 mảnh: tổng 104,9–105,7 s. **Không làm P1-C2.** Chưa đo ở 100k mảnh, chưa đo trên CI 4 vCPU (§5). |
 | **M-D** trace | **Xong một phần** (18/138 file) | Stage 2 có hạt giống `n+1` rất gần `L` nhưng nén không xong (§6). **Thiếu:** `strat120`; số epoch Stage 2; worker thắng; `run_tail_frontier_worker` / `smart_insert_set_into_layout` có chạy không (tiên quyết của P2-D2/BT1). Chỉ 1 lượt, 12 luồng. |
-| **P1-V** `render_svg.py` | **Xong một phần** | Khung đúng tỷ lệ; tiêu đề 48 (khoảng 12,6 px); ghi `util`, `used_max_x`, `tail`; có vạch `used_max_x`; nét viền 1,8. **Chưa sửa** trùng màu giữa các bộ kề nhau. |
-| **P1-E** đính chính | **Xong một phần** (2/3 file) | Thêm khối đính chính vào `report_v13_4_full_1000.md` và `report_v13_4a_ci.md`; sửa `WA`, câu "vượt rõ" và câu RAM. **Chưa sửa** `remediation_plan_v13_4.md` (3 chỗ ở §10, ví dụ `cli.time_limit_secs` dòng 64). Câu RAM ở `report_v13_4a_ci.md:66` còn diễn đạt lủng củng. |
+| **P1-V** `render_svg.py` | **Xong** (sửa lần 2) | Khung đúng tỷ lệ; tiêu đề 48; ghi `util`, `used_max_x`, `tail`; vạch `used_max_x`; nét 1,8. **Màu:** mảnh của một bộ trải gần hết tấm (bbox trung vị 5.835/6.000 mm), nên tô màu đồ thị kề theo bộ không giải được. Đã đổi sang mỗi bộ một màu riêng (hue bước góc vàng, 3 mức sáng): 60 bộ đầu không trùng màu nào. Chưa soi lại ảnh bằng mắt. |
+| **P1-E** đính chính | **Xong** (sửa lần 2) | `report_v13_4_full_1000.md`, `report_v13_4a_ci.md` (gồm câu RAM dòng 66), `remediation_plan_v13_4.md` (3 chỗ: `cli.time_limit`; mốc đo `R` trên đa giác; link `constructive.rs#L2530` là test, hàm thật `try_append_sets_into_tail_and_cavities`). Sửa bằng ghi chú đính chính ngay tại chỗ. |
 | CI | **Xong**, đã chạy | Thêm bước `--dir` (10 file, TL 3); input `solver_ref` (build commit cũ để A/B); tập `pcs650_arc` (46 file). Run push `50138447924` xanh, gồm cả bước `--dir`. |
 | **M-A** (CI + máy 20 luồng) | **CI đã chạy, thiết kế sai mốc**; máy 20 luồng **chờ** | `0f5c308` là **V6**, không phải V9. V9 thật (`57dca4e`) cũng đã mất nhánh xoay vòng. Vì vậy M-A trên CI không trả lời được câu hỏi về S0 (§7). |
 | **M-B** (cổng v13.4a) | **Chờ** | Cần máy 20 luồng (46 h máy). |
@@ -183,11 +183,37 @@ Kiểm định lại bằng `tools/stat_gate.py` (sửa lần 1). Trước đây
    - Muốn đo D3 (phần cứng) thì chạy `57dca4e` và `f0a5e76` trên máy 20 luồng, **không chạy `0f5c308`**.
    - BT1 vẫn ưu tiên cao theo §6. Tuy vậy, M-D còn thiếu trace `run_tail_frontier_worker` / `smart_insert_set_into_layout`.
 
+## 7b. Mốc đối chứng `strat120` trên GitHub CI (sửa lần 2)
+
+Mỗi build 3 lượt, TL 105 s, runner 4 vCPU. Với lượt `full`, chỉ lấy 120 file `strat120`. Mọi lượt đều 120/120 OK, thời gian tối đa 105,0–105,3 s. Hai run V9 `50157448408`, `50157470552` báo `failure` chỉ vì bước "Enforce V11 per-stratum non-regression gate" của job aggregate, khi so 1 lượt V9 với mốc V9 cũ. Dữ liệu shard vẫn đủ.
+
+| Build | Run | Σ `n` từng lượt |
+|---|---|---|
+| `f0a5e76` (v13.4) | `49957722045`, `50138447924` (`c5aa7f7`, cùng solver), `49957745936` (`full`) | 2.508 / 2.508 / 2.507 |
+| `2054139` (v13.2) | `49726268564`, `49726294206` (`full`), `50157511208` | 2.506 / 2.506 / 2.507 |
+| `57dca4e` (V9) | `50157448408`, `50157470552`, `50157491002` | 2.495 / 2.487 / 2.498 |
+| V9 cũ (`aa80def`, cùng solver `57dca4e`) | `49141407088`, `49149553345` (`full`) | 2.489 / 2.494 |
+
+Kết quả `tools/stat_gate.py`:
+
+| Before → After | `D` | `B` | `k+` / `k-` | Kết luận |
+|---|---|---|---|---|
+| V9 `57dca4e` → v13.4 `f0a5e76` | **+14** | 11 | 15 / 1 | **v13.4 hơn V9 vượt nhiễu** (`D > B`; p một phía cho phía tăng ≈ 0,0003). Dương ở mọi tầng: `pcs650` +6 (6/0), `mid80_85` +3, `low75` +2, `dense85` +2, `mid75_80` +1. Chỉ `set_000229` thua 1. |
+| v13.2 `2054139` → v13.4 `f0a5e76` | +3 | 3 | 3 / 0 | Không âm. Chưa vượt nhiễu (`D = B`). |
+| V9 cũ → V9 mới | +3,5 | 7 | 11 / 4 | Trong nhiễu. Runner CI ổn định giữa 12/12 và 18/12. |
+
+Đọc kết quả:
+1. **Trên CI 4 vCPU, v13.4 đã hơn V9 thật có ý nghĩa thống kê**, kể cả tầng `pcs650` (+6, 6/0). Vậy khoảng thua kho `v7v9` (D3) không xuất hiện khi chạy cùng phần cứng. Giả thuyết "phần cứng" của D3 mạnh lên.
+2. **Mọi chỗ trong tài liệu ghi "−33 bộ `pcs650` so với V9" đều so với kho audit chạy trên máy khác.** Không được đọc con số này là hồi quy solver.
+3. **v13.4 so với v13.2:** không âm (+3), đạt điều kiện "`strat120` × 3 lượt không âm" của cổng `v13.4a` trên CI. Cổng chính thức vẫn đo trên máy 20 luồng (M-B), và việc đó đang hoãn.
+4. **Baseline 3 lượt** lưu ở `bench/v13_5_baseline/strat120_<sha>_r{0,1,2}.csv` cho `f0a5e76`, `2054139`, `57dca4e` (dựng từ log của các run trên; cột `peak_mb` để 0). Đây là mốc cho mọi bản vá solver sau này: `python tools/stat_gate.py --before-glob 'bench/v13_5_baseline/strat120_f0a5e76_r*.csv' --after-glob '<run mới>'`.
+5. **V9_CI 1.000 file** là run `49149553345`, build từ `aa80def` (solver giống hệt `57dca4e`, diff 0 dòng).
+
 ## 8. Việc còn lại cần người dùng quyết định
 
 1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).
 2. ~~M-A bước 1 trên CI~~: xong (§7).
-3. **M-A trên máy 20 luồng:** chạy `57dca4e` (V9) và `f0a5e76`, **không chạy `0f5c308`**. `57dca4e` là solver cuối của V9. Chưa xác nhận: run ID của run 1.000 file `V9_CI`, và commit sinh ra kho V9_audit (`output_web/results_1000_Hackathon-v7v9`). **M-B** cũng cần máy thi.
+3. **Hoãn chạy máy thật 20 luồng (M-A 20 luồng và M-B):** chưa chạy khi chưa có bằng chứng bản hiện tại hoặc bản sửa mới cải thiện rõ so với các phiên bản đã chạy trên GitHub CI (`stat_gate` 3 lượt trên CI, chẳng hạn `strat120` so với `2054139` và `57dca4e`). Chỉ chạy máy thật sau khi CI đã chứng minh có cải thiện. Khi chạy M-A 20 luồng sau này, dùng `57dca4e` (solver cuối của V9), **không chạy `0f5c308`**; V9_CI 1.000 file là run `49149553345` (§7b). Còn chưa xác nhận commit sinh kho `V9_audit` (`output_web/results_1000_Hackathon-v7v9`). Theo §7b, v13.4 đã hơn V9 trên CI (`D = +14 > B = 11`).
 4. **A/B S0 trên nền `f0a5e76`:** cần sửa code solver (vá `try_indices`). Chờ bạn đồng ý.
 5. **Bổ sung M-D:** trace `strat120`, cùng 7 file D2 và 4 file S1. Cần thêm trace theo worker để biết `run_tail_frontier_worker` và `smart_insert_set_into_layout` có chạy không. Việc này cũng phải sửa code (thêm dòng trace).
-6. **Hoàn tất P1:** nối 6 chỉ số vào `floor_report.py`; sửa `remediation_plan_v13_4.md`; sửa trùng màu trong `render_svg.py`; thêm 2 test cho `--dir`; đưa bước CI `--dir` về 20 file `strat120`, TL 10 s.
+6. ~~Hoàn tất P1~~: xong (sửa lần 2).

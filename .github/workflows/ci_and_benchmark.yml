@@ -286,11 +286,14 @@ jobs:
           cp /tmp/all_shards/bench-shard-*/json/*.json "$MERGED/json/"
           cp /tmp/all_shards/bench-shard-*/images/*.svg "$MERGED/images/"
 
+          # Geometry metrics are diagnostic only: without shapely the report says "skipped".
+          python3 -m pip install --quiet --break-system-packages shapely || true
           python3 tools/floor_report.py \
             --report \
             --csv-glob "/tmp/all_shards/bench-shard-*/shard_*.csv" \
             --baseline tools/baseline.csv \
             --input-dir "$IN_DIR" \
+            --sol-dir "$MERGED/json" \
             --summary-out "$MERGED/summary.md" \
             --hard-time-cap 120.0
           cat "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"

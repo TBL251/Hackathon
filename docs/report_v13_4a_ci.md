@@ -63,7 +63,7 @@ Bước `quick-verify` trên CI cũng xác nhận thêm 52/52 `stress_tests` ở
 
 Ghi nhận chính:
 - Đây là lần đầu tiên trên cùng hạ tầng CI 4-vCPU, bản mới có tín hiệu vượt V13_CI (1 lượt, kiểm định dấu p ≈ 0,017; chưa qua `stat_gate`) (`+14`, `26W / 12L`, mọi thắng/thua đều đúng `±1` bộ; dương trên cả ba nhóm G1 `+1`, G2 `+8`, G3 `+5`) và giảm số file `< 80%` xuống còn **403** (trong đó 14 file ở trần lượng tử hóa bất khả thi `below_infeasible`, 389 file `below_reachable`).
-- Thời gian tối đa trên 1.000 file giảm từ `109,09 s` (V13_CI) xuống `105,31 s` (trung bình `105,04 s`). Đỉnh RAM trên `train` là `304 MB` (trung bình `186 MB`, giảm so với `198 MB` của V13_CI nhưng thấp hơn nhiều ngưỡng cảnh báo `2 GB`).
+- Thời gian tối đa trên 1.000 file giảm từ `109,09 s` (V13_CI) xuống `105,31 s` (trung bình `105,04 s`). Đỉnh RAM trên `train` là `304 MB` (trung bình `186 MB`, giảm so với `198 MB` của V13_CI và thấp hơn nhiều ngưỡng cảnh báo `2 GB`).
 
 ### 3.2 Cổng hồi quy theo tầng (`strat120` và `full`)
 

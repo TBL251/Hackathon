@@ -2,15 +2,17 @@
 """Render fabric-nest input + output JSON to an SVG (flips y-axis so (0,0) is bottom-left)."""
 
 import argparse
+import colorsys
 import json
 import math
 from pathlib import Path
 
 
-PALETTE = [
-    "#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea", "#0891b2",
-    "#e11d48", "#4f46e5", "#0d9488", "#ca8a04", "#7c3aed", "#ea580c",
-]
+def _set_color(sid: int) -> str:
+    # Pieces of one set span the whole sheet, so every set borders every other: give each set its own hue.
+    # Golden-angle steps keep consecutive ids far apart; lightness cycles to separate hues that come close.
+    r, g, b = colorsys.hls_to_rgb(sid * 137.508 % 360 / 360, (0.38, 0.50, 0.30)[sid % 3], 0.70)
+    return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
 
 
 def _poly_area(verts) -> float:
@@ -55,7 +57,7 @@ def render_svg(prob: dict, sol: dict) -> str:
 
     for pl in placements:
         sid = int(pl["set_id"])
-        color = PALETTE[(sid - 1) % len(PALETTE)]
+        color = _set_color(sid)
         pid = pl["piece_id"]
         if "vertices" in pl and pl["vertices"] is not None:
             pts_str = " ".join(f"{x:.4f},{(width - y):.4f}" for x, y in pl["vertices"])

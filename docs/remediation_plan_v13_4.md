@@ -61,7 +61,7 @@ Hai lỗi hiện hữu:
 
 Thiết kế sửa trong [main.rs](file:///e:/Hackathon/fabric-nest/src/main.rs#L350-L418):
 1. Trong `run_dir_solve_with`: trước khi gọi `runner(&in_path, &out_path)`, xóa file đích cũ nếu tồn tại (`let _ = fs::remove_file(&out_path);`) hoặc truyền file tạm cùng thư mục rồi đổi tên nguyên tử chỉ khi tiến trình con trả `success`. Cách xóa trước đơn giản nhất, đảm bảo tiến trình con chết đột ngột luôn rơi vào nhánh `read_solution(&out_path).is_err()` và ghi `Solution::empty()`.
-2. Trong `spawn_child_solve`: thay `Command::status()` bằng `Command::spawn()`, vòng lặp `try_wait()` mỗi `50 ms` với hạn chót cha `parent_timeout = Duration::from_secs_f64(cli.time_limit_secs + 15.0)` (tối thiểu `20 s`). Nếu vượt hạn chót, gọi `let _ = child.kill(); let _ = child.wait();`, in lỗi rõ vào `stderr` và trả `false`.
+2. Trong `spawn_child_solve`: thay `Command::status()` bằng `Command::spawn()`, vòng lặp `try_wait()` mỗi `50 ms` với hạn chót cha `parent_timeout = Duration::from_secs_f64(cli.time_limit + 15.0)` (tối thiểu `20 s`). *Đính chính (v13.5): trường đúng là `cli.time_limit` (`main.rs:24`), không có `time_limit_secs`.* Nếu vượt hạn chót, gọi `let _ = child.kill(); let _ = child.wait();`, in lỗi rõ vào `stderr` và trả `false`.
 3. Kiểm thử:
    - Bổ sung 2 unit test trong `main.rs`: (a) `out_dir` chứa sẵn file hợp lệ `n = 5`, runner giả lập trả `false` mà không ghi đè -> xác nhận file ra bị ghi đè thành nghiệm rỗng `n = 0`; (b) tiến trình con ngủ vượt timeout -> xác nhận cha ngắt tiến trình con và trả `ExitCode::FAILURE` đúng hạn.
    - Bổ sung 1 bước CI chạy `fabric-nest --dir` trên tập `strat120` (hoặc tập con 20 file) vào `.github/workflows/ci_and_benchmark.yml`.
@@ -92,7 +92,7 @@ Thiết kế sửa (chọn cách ít code nhất, mở rộng trực tiếp cơ 
    - Đối chứng D3/S0: chạy thêm `0f5c308` trên 84 file `pcs650` × 3 lượt trên cùng máy 20 luồng (tách hoàn toàn tác động phần cứng khỏi lỗi S0).
 2. Sửa các sai sót ghi chép đã phát hiện:
    - Trong [report_v13_4_full_1000.md](report_v13_4_full_1000.md) và [report_v13_4a_ci.md](report_v13_4a_ci.md): sửa tổng `WA` thành `1.736.947.779,89 mm²` (E5), sửa câu mâu thuẫn RAM `186 MB` vs `198 MB` và provenance `TL = 105 s` (E6), đổi mốc so sánh của `holdout`/`stress`/`adversarial` sang `V13_CI` và tách riêng từng file (E4), hạ giọng khẳng định vượt trội 1 lượt (E1, E2, E3).
-   - Trong [report_v13_4_full_test_defects.md](report_v13_4_full_test_defects.md): (a) sửa dòng 243 vì `-70` là tổng 312 bài mảnh cong còn `-55/-57` là tập con 134 bài lật `H_stack -> V_row`, hai số khớp nhau; (b) ghi chú rõ ở dòng 254 và dòng 257 rằng các số từ báo cáo độc lập (`87,2% -> 81,6%`, `R p50 = 49,8 mm`, `497` file `>= 100 mm`, `85` file `>= 150 mm`) đo ở lưới `3 mm/px` bị lấp khe `1 mm` gây phồng giả, cần dùng số `1 mm/px` làm mốc cứng.
+   - Trong [report_v13_4_full_test_defects.md](report_v13_4_full_test_defects.md): (a) sửa dòng 243 vì `-70` là tổng 312 bài mảnh cong còn `-55/-57` là tập con 134 bài lật `H_stack -> V_row`, hai số khớp nhau; (b) ghi chú rõ ở dòng 254 và dòng 257 rằng các số từ báo cáo độc lập (`87,2% -> 81,6%`, `R p50 = 49,8 mm`, `497` file `>= 100 mm`, `85` file `>= 150 mm`) đo ở lưới `3 mm/px` bị lấp khe `1 mm` gây phồng giả, cần dùng số `1 mm/px` làm mốc cứng. *Đính chính (v13.5): đo trên lưới chỉ sai đáng kể ở **từng file** (`760`: lưới 74,4 mm, đa giác 27,9 mm). Phân bố toàn tập chỉ lệch 7–15% (`R` trung vị: đa giác 48,6 mm, lưới 49,8 mm). Mốc cứng là số đo chính xác trên đa giác (`tools/layout_metrics.py`, shapely), không phải lưới `1 mm/px`.*
 
 ---
 
@@ -145,7 +145,7 @@ Cần thực hiện bước chẩn đoán trước khi sửa:
 - Đọc log `FABRIC_NEST_TRACE=1` từ bước F4 trên 7 file D2 (`set_000481`, `119`, `741`, `487`, `837`, `315`, `439`) và 5 file biên răng cưa nặng nhất (`set_000792`, `087`, `760`, `482`, `674`) để xác định chính xác Stage 1D không thử được tổ hợp xoay `90°` hay Stage 2 (SparrowNG) kẹt ở bước co giãn `n + 1`.
 
 Hướng sửa theo hai mũi nhọn:
-1. Bổ sung pha ghép bộ cuối xoay trực giao vào `tail_box_appender` ([constructive.rs](file:///e:/Hackathon/fabric-nest/src/solver/constructive.rs#L2530)): khi `L - used_max_x >= 0,70 * (used_max_x / n)` (111 bài) hoặc biên phải răng cưa `frontier_void_sets >= 0,50` (26 bài), trích hộp tự do bên phải `[used_max_x - lookback, L] × [0, W]` (gồm cả phần răng cưa đang lõm) và thử xếp 1 bộ hoàn chỉnh với góc xoay trực giao `90°` so với hướng lưới chính (tái hiện đúng cách `v7v9` thắng `set_000481`).
+1. Bổ sung pha ghép bộ cuối xoay trực giao vào `tail_box_appender` ([constructive.rs](file:///e:/Hackathon/fabric-nest/src/solver/constructive.rs#L2530)) *(đính chính v13.5: dòng 2530 là test `tail_box_appender_packs_mixed_rotated_set_into_right_slack`; hàm thật là `try_append_sets_into_tail_and_cavities`, `constructive.rs:452`)*: khi `L - used_max_x >= 0,70 * (used_max_x / n)` (111 bài) hoặc biên phải răng cưa `frontier_void_sets >= 0,50` (26 bài), trích hộp tự do bên phải `[used_max_x - lookback, L] × [0, W]` (gồm cả phần răng cưa đang lõm) và thử xếp 1 bộ hoàn chỉnh với góc xoay trực giao `90°` so với hướng lưới chính (tái hiện đúng cách `v7v9` thắng `set_000481`).
 2. Giảm khe chuyển vùng S2 (`150` file có khe sụt `>= 10` điểm % giữa lõi, nặng nhất `set_000056` sụt `29,7` điểm %): trong Stage 1C (`pack_lattice_for_n`), cộng chi phí khe nối ước lượng giữa hai dải kế tiếp (dựa trên hình học biên phải thực tế của dải trước thay vì một đường thẳng `prev_max_x`) và cho phép dải sau dịch trái ăn vào biên răng cưa của dải trước bằng `SpatialIndex` đã có.
 
 Tiêu chí nghiệm thu: giải thêm được `>= 3/7` bài trong nhóm D2 và giảm tỷ lệ `frontier_void_sets >= 0,50` mà không làm tăng tổng thời gian Stage 1 quá `15%`.
@@ -192,7 +192,7 @@ Thiết kế sửa (không làm chậm đường chạy thi đấu):
    - Xử lý `15.179` cặp va chạm màu khác bộ liền kề (`742` file): thêm tham số `--color-by {set,piece,graph}` (mặc định tô màu đồ thị kề theo `set_id` hoặc tô theo `piece_id` khi soi cấu trúc lưới).
    - Nếu xuất ảnh chẩn đoán đưa vào tài liệu trong repo, lưu vào `docs/images/` hoặc `analysis_v13_4_svg/` (không trỏ đường dẫn tuyệt đối ngoài repo).
 
-2. Bổ sung 6 chỉ số hình học tự động vào [floor_report.py](file:///e:/Hackathon/tools/floor_report.py) (chạy trên JSON nghiệm ở độ phân giải `1 mm/px`, tránh sai số bịt khe `1 mm` của lưới `3 mm/px`):
+2. Bổ sung 6 chỉ số hình học tự động vào [floor_report.py](file:///e:/Hackathon/tools/floor_report.py) (chạy trên JSON nghiệm ở độ phân giải `1 mm/px`, tránh sai số bịt khe `1 mm` của lưới `3 mm/px`; *đính chính v13.5: đã làm bằng phép đo chính xác trên đa giác, không dùng lưới, xem `tools/layout_metrics.py`*):
    - `arc_hstack_rate`: tỷ lệ bài mảnh cong dùng chế độ cột chồng ngang `H_stack` (theo dõi trực tiếp S0).
    - `drop_last25`: hiệu mật độ phủ giữa `75%` đầu và `25%` cuối của `[0, used_max_x]` (theo dõi S1).
    - `min_window`: mật độ nhỏ nhất trong 20 cửa sổ dọc trục X và `max_seam_dip` trong lõi (theo dõi S2).

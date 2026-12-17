@@ -792,22 +792,72 @@ mod tests {
 
     #[test]
     fn wait_with_timeout_kills_overrunning_child() {
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = std::process::Command::new("sleep");
-            c.arg("5");
-            c
-        };
-        let mut child = cmd.spawn().unwrap();
+        let mut child = sleeper_cmd().spawn().unwrap();
         let t0 = std::time::Instant::now();
         assert!(wait_with_timeout(&mut child, std::time::Duration::from_millis(300)).is_none());
         assert!(t0.elapsed() < std::time::Duration::from_secs(3));
         assert!(child.try_wait().unwrap().is_some(), "child must be reaped after kill");
+    }
+
+    fn sleeper_cmd() -> std::process::Command {
+        #[cfg(windows)]
+        {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("5");
+            c
+        }
+    }
+
+    #[test]
+    fn dir_mode_creates_missing_output_dir() {
+        let tmp = env::temp_dir().join(format!("fabric_nest_dir_new_{}", std::process::id()));
+        let in_dir = tmp.join("in");
+        // Missing parent too: `--dir in new/out` must create both levels and still solve.
+        let out_dir = tmp.join("new").join("out");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&in_dir).unwrap();
+        let prob_json =
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#;
+        fs::write(in_dir.join("f1.json"), prob_json).unwrap();
+
+        let rc = run_dir_solve_with(&in_dir, &out_dir, |_, out_path| {
+            fs::write(out_path, r#"{"placements":[]}"#).unwrap();
+            true
+        });
+        assert_eq!(rc, ExitCode::SUCCESS);
+        assert!(out_dir.join("f1.json").is_file());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dir_mode_timed_out_child_fails_with_empty_fallback() {
+        let tmp = env::temp_dir().join(format!("fabric_nest_dir_to_{}", std::process::id()));
+        let in_dir = tmp.join("in");
+        let out_dir = tmp.join("out");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&in_dir).unwrap();
+        let prob_json =
+            r#"{"L": 500, "W": 300, "pieces": [{"id": "C", "quantity": 1, "radius": 20}]}"#;
+        fs::write(in_dir.join("f1.json"), prob_json).unwrap();
+
+        // Same wiring as spawn_child_solve: a child killed by wait_with_timeout counts as a failure.
+        let rc = run_dir_solve_with(&in_dir, &out_dir, |_, _| {
+            let mut child = sleeper_cmd().spawn().unwrap();
+            wait_with_timeout(&mut child, std::time::Duration::from_millis(300))
+                .is_some_and(|st| st.success())
+        });
+        assert_eq!(rc, ExitCode::FAILURE);
+        let prob = fabric_nest::io::read_problem_str(prob_json).unwrap();
+        let r = verify_solution(&prob, &read_solution(&out_dir.join("f1.json")).unwrap());
+        assert!(r.valid && r.n == 0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

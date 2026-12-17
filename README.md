@@ -153,7 +153,8 @@ cargo --version
 cd fabric-nest
 
 # Chạy toàn bộ 110+ bài kiểm thử (unit test, CLI test, finals_constraints, degenerate_fuzz) ở chế độ release
-cargo test --release --offline -- --test-threads=2
+# Chuẩn cổng nghiệm thu dùng --test-threads=2 để tránh tranh CPU trên các bài kiểm thử giới hạn thời gian ngắn
+cargo test --release --locked -- --test-threads=2
 
 # Chạy bài kiểm thử golden đối chiếu trùng bit với dải tinh thể V9
 cargo test --release --offline --lib -- --ignored classic_variants_match_v9_golden
@@ -173,10 +174,7 @@ cargo build --release --offline
 # 1. Chạy giải 1 file đơn lẻ (mặc định --time-limit 105 giây, dùng toàn bộ luồng CPU)
 .\fabric-nest\target\release\fabric-nest.exe train\set_000000.json out\set_000000.json --time-limit 105 --threads 20 --seed 42
 
-# 2. Chạy giải tuần tự toàn bộ 1 thư mục (mỗi file nhận trọn số luồng và time-limit riêng)
-# Lưu ý: Cargo.toml đặt panic = "abort"; nếu một file gặp panic bất ngờ thì hook vẫn ghi được
-# snapshot hợp lệ của file đang chạy nhưng toàn bộ lượt --dir sẽ dừng lại. Khi thi chính thức,
-# khuyến nghị gọi binary riêng cho từng file (như mục 4 bên dưới hoặc qua tools\benchmark.py).
+# 2. Chạy giải tuần tự toàn bộ 1 thư mục (mỗi file chạy trong tiến trình con riêng, nhận trọn số luồng và time-limit, cô lập panic và giải phóng RAM giữa các file)
 .\fabric-nest\target\release\fabric-nest.exe --dir train out_all --time-limit 105 --threads 20
 
 # 3. Chế độ chỉ kiểm tra tính hợp lệ và tính WA (--verify-only) cho 1 file hoặc cả thư mục
@@ -228,7 +226,7 @@ python tools\floor_report.py --report --csv-glob "bench\strat120_r1.csv" --label
 
 # 3. Trích xuất n_stage1, stage thắng, time-to-best và phân tích đường cong dừng sớm
 python tools\trace_digest.py --trace-glob "bench\run1\*.trace.log" --out-csv bench\trace_digest.csv
-python tools\time_policy_report.py --digest-csv bench\trace_digest.csv --markdown bench\time_policy.md
+python tools\time_policy_report.py --digest-csv bench\trace_digest.csv --time-limit 105 --markdown bench\time_policy.md
 
 # 4. So sánh thống kê trước/sau bằng trung vị, biên nhiễu B = max(B_pair, B_var, B_boot) và kiểm định dấu
 python tools\stat_gate.py --before-glob "bench\v13_2_baseline\strat120_r*.csv" --after-glob "bench\strat120_r*.csv" --markdown bench\stat_gate.md
@@ -243,7 +241,7 @@ Workflow [.github/workflows/ci_and_benchmark.yml](.github/workflows/ci_and_bench
 ### 3.1 Tự động kiểm thử nhanh khi `push`
 
 Mỗi khi push thay đổi trong `fabric-nest/`, `tools/` hoặc file workflow lên nhánh `develop` hoặc `feat/**`, job `quick-verify` tự động chạy:
-- Toàn bộ 41 unit test (`cargo test --release --locked`) và biên dịch bản release.
+- Toàn bộ 110+ bài kiểm thử (`cargo test --release --locked -- --test-threads=2`) và biên dịch bản release.
 - Kiểm chứng 52 bộ `stress_tests/` (`--time-limit 3`).
 - Chạy 25 bộ đối chứng `train/` ở mốc 30 giây và in bảng so sánh ngay trong trang **Summary** của lần chạy.
 

@@ -1,6 +1,6 @@
 # Kiến trúc mở rộng Vòng Chung kết: `fabric-nest`
 
-Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` (bản v13.3) và trạng thái thực tế của các điểm mở rộng dành cho đề thi Vòng Chung kết IT Hackathon 2026.
+Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` (bản v13.4) và trạng thái thực tế của các điểm mở rộng dành cho đề thi Vòng Chung kết IT Hackathon 2026.
 
 ## 1. Sơ đồ phân tầng
 
@@ -33,7 +33,7 @@ src/
     ├── tiling.rs               # Tầng 1A: Periodic Interlocking Strip Tiling
     ├── super_tile.rs           # Tầng 1A-PRO: Toroidal Periodic Tiling & Super-Column Set-Cover
     ├── constructive.rs         # Tầng 1B: Global Multi-Set Constructive + chèn thêm bộ ở đuôi phải và hốc lớn
-    ├── lattice.rs              # Tầng 1C: Lattice Band Nesting + dải thuần trực giao an toàn (1C-ORTH) + golden V9
+    ├── lattice.rs              # Tầng 1C: Lattice Band Nesting + dải thuần trực giao an toàn (1C-ORTH) + golden V9 (chỉ phủ pack_lattice_for_n)
     ├── strip_pack.rs           # Tầng 1E: Continuous Skyline Bottom-Left-Fill & Bidirectional Jostle
     ├── strip_pack_v9.rs        # Bản đối chiếu V9 phục vụ sinh hạt giống jostle ở Tầng 2
     ├── nfp_blf.rs              # IFP + NFP Bottom-Left-Fill đa thứ tự trên lõi Fast-CDE
@@ -61,5 +61,5 @@ src/
 ## 3. Quy tắc an toàn bắt buộc khi sửa đổi
 
 1. **Mọi đường thoát đều đi qua `select_final` và đối chiếu snapshot:** Không trả nghiệm chưa qua `verify_solution`. Ở cuối lượt giải, `select_final` đối chiếu nghiệm Tầng 2, nghiệm Tầng 1 và snapshot cùng epoch để không bao giờ trả nghiệm rỗng khi đã có nghiệm hợp lệ `n > 0`.
-2. **Ghi file nguyên tử và cô lập tiến trình khi thi:** `io::write_solution` ghi qua `<out>.tmp` rồi `fs::rename` (kèm nhánh ghi trực tiếp dự phòng). Do bản release dùng `panic = "abort"`, khi chấm điểm nhiều file nên gọi binary riêng cho từng file thay vì gộp chung một lệnh `--dir`.
-3. **Biên dịch trực tiếp trên máy thi i7-13650HX và chạy hoàn toàn ngoại tuyến:** `.cargo/config.toml` bật `-C target-cpu=native`, nên luôn chạy `cargo build --release --offline` trực tiếp trên máy thi; không thêm crate mạng và không phân nhánh theo tên file test.
+2. **Ghi file nguyên tử, ngân sách hậu xử lý và cô lập tiến trình `--dir`:** `io::write_solution` ghi qua `<out>.tmp` rồi `fs::rename` (kèm nhánh ghi trực tiếp dự phòng); ngân sách thời gian nội bộ tính cả dự phòng cho bước kiểm chứng cuối và ghi JSON trên bài toán vi mảnh lớn. Bản release giữ `panic = "abort"`, còn chế độ giải `--dir` chạy mỗi file trong một tiến trình con riêng để cô lập hoàn toàn panic và giải phóng 100% RAM sau từng file (`--verify-only --dir` vẫn chạy trong cùng tiến trình).
+3. **Phạm vi kiểm thử hồi quy và biên dịch ngoại tuyến trên máy thi i7-13650HX:** Golden `classic_variants_match_v9_golden` chỉ phủ `pack_lattice_for_n` (Tầng 1C), nên mọi thay đổi ở Tầng 2, `select_final` hoặc CLI bắt buộc phải kiểm chứng qua A/B và `stat_gate` (chuẩn unit test dùng `cargo test --release --locked -- --test-threads=2`). `.cargo/config.toml` bật `-C target-cpu=native`, nên luôn chạy `cargo build --release --offline` trực tiếp trên máy thi; không thêm crate mạng và không phân nhánh theo tên file test.

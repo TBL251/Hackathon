@@ -691,8 +691,9 @@ pub fn run_v13_bandit_worker(
     None
 }
 
-/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) should run V13.2's specialized `Exact-CDE` engine
+/// Decides whether Stage 2 worker `w_id` (out of `num_workers`) would like to run V13.2's specialized `Exact-CDE` engine
 /// while strictly preserving 4/4 V12 workers in `epoch == 0` when a tight crystal seed (`<= 1.065 * L`) exists on 4-vCPU CI.
+/// This is only a wish: `sparrow::plan_stage2_roster` keeps protected V12 slots (`Compress`, ...) out of the bandit.
 #[allow(clippy::too_many_arguments)]
 pub fn should_route_worker_to_v13_bandit(
     group: SetGroup,
@@ -716,7 +717,8 @@ pub fn should_route_worker_to_v13_bandit(
         };
     }
     if num_workers == 1 {
-        return epoch > 0 || !has_very_close_crystal;
+        // Epoch 0 stays V12 so a single worker never runs the bandit only (layer 1b invariant).
+        return epoch > 0;
     }
     if num_workers <= 5 {
         if w_id != 1 {
@@ -732,11 +734,7 @@ pub fn should_route_worker_to_v13_bandit(
         return true;
     }
 
-    // Contest / desktop multi-core (`num_workers >= 6`): never steal the top `Compress` worker slot(s)!
-    let reserved_compress = if num_workers >= 12 { 2 } else { 1 };
-    if w_id + reserved_compress >= num_workers {
-        return false;
-    }
+    // Contest / desktop multi-core (`num_workers >= 6`): `Compress` slots are protected by the roster, not here.
     let _ = RotationPolicy::Continuous;
     let _ = Vec2::ZERO;
     let _ = instances_to_solution;

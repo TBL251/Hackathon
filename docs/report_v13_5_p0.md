@@ -297,6 +297,40 @@ Kết quả `tools/stat_gate.py`:
   - Bandit ghi `winner` theo kiểu "ai khóa trước thì thắng" (`sparrow.rs`, khối `shared.winner.lock()`).
 - Chưa A/B trên CI, vì 1a không đổi hành vi. A/B `strat120` × 3 sẽ chạy sau Lớp 1b.
 
+## 7f. Lớp 1b: bandit không được lấy slot lõi của V12
+
+**Sửa** (`plan_stage2_roster`, `should_route_worker_to_v13_bandit`):
+- Roster tính `WorkerKind` của mọi slot trước. Sau đó bandit chỉ lấy những slot router xin mà **không được bảo vệ**.
+- Slot được bảo vệ:
+  - mọi slot `Compress` (chỉ còn một công thức: `n_compress` trong `assign_worker_kind`);
+  - `LatticeSeed` đầu tiên;
+  - `StripShrink` đầu tiên khi không có hạt giống lattice.
+- Router bỏ `reserved_compress` (công thức `Compress` thứ hai).
+- 1 worker: epoch 0 luôn chạy V12 (`TailFrontier`); bandit từ epoch 1. Trước đây bandit chạy ngay từ epoch 0 khi không có tinh thể rất gần.
+- Bài có vùng lỗi (`defect_area_ratio > 0`): giữ nguyên cách chia của router. Worker V12 trong `sparrow.rs` không đọc vùng lỗi.
+- Router vẫn chọn slot bằng phép chia dư. 1b chỉ thêm lớp bảo vệ, chưa thay bằng danh sách ưu tiên đầy đủ.
+
+**Test bất biến** `stage2_roster_keeps_core_v12_slots`:
+- Quét `num_workers` ∈ {1, 4, 8, 12, 20} × 6 nhóm × lattice × epoch × `base_n` ∈ {2, 6, 20} × `prev_len` ∈ {0,83; 0,9; 0,98} L, bỏ các ca có vùng lỗi.
+- Các bất biến được kiểm:
+  - không roster nào toàn bandit (1 worker: epoch 0);
+  - số slot `Compress` đúng bằng số `assign_worker_kind` lập;
+  - có ít nhất 1 `Compress` khi `base_n ≥ 4` và ≥ 6 worker;
+  - có `LatticeSeed` khi có lattice, có `StripShrink` khi không có lattice;
+  - trên 4 và 20 luồng luôn có slot bandit, trừ guard `CrystalBand` epoch 0 trên 4 luồng.
+
+**Thay đổi roster** (snapshot `base_n = 20`, `prev_len = 0,9 L`):
+
+| Luồng | Thay đổi |
+|---|---|
+| 1 | 5 nhóm thường, không lattice, epoch 0: `B` → `T` |
+| 4 (CI) | Chỉ `FinalsOrSpecial`: `SBBB` → `SBBC`, `LBBB` → `LBBC` |
+| 8 | `FinalsOrSpecial` có lattice `TBBBBSBB` → `TBBBBSLC`. Một số nhóm không lattice trả slot `w4` từ `B` về `S`. |
+| 12 / 20 | `FinalsOrSpecial` lấy lại `Compress`. Một số slot `L`/`S` đầu tiên trả về V12. Mỗi bên 1 slot đổi sang bandit, vì router không còn giữ 2 slot cuối: `CrystalBand` 12 luồng `w10`, `UltraDense650` 20 luồng `w18`. |
+
+- Trên CI 4 luồng, chỉ bài `FinalsOrSpecial` không có vùng lỗi đổi hành vi. `strat120` có ít bài loại này, nên A/B `strat120` chủ yếu kiểm không thụt lùi.
+- Các thay đổi ở 8/12/20 luồng chưa đo được trên CI.
+
 ## 8. Việc còn lại cần người dùng quyết định
 
 1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).

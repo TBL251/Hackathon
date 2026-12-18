@@ -61,34 +61,50 @@ struct RosterCtx {
     sheet_l: f64,
 }
 
-/// Single place that decides every Stage 2 slot: the V13 bandit router first, then the V12 worker kind.
+/// Single place that decides every Stage 2 slot: V12 kinds first, then the V13 bandit takes the slots the router
+/// asks for, except protected ones. Protected: every `Compress` slot (one formula, `assign_worker_kind`), the first
+/// `LatticeSeed`, and the first `StripShrink` when there is no lattice seed. With defect zones the router decides alone.
 fn plan_stage2_roster(c: &RosterCtx) -> Vec<Stage2Slot> {
-    (0..c.num_workers)
+    let kinds: Vec<WorkerKind> = (0..c.num_workers)
         .map(|w_id| {
-            if crate::solver::router::should_route_worker_to_v13_bandit(
-                c.group,
-                c.has_defects,
+            assign_worker_kind(
                 w_id,
                 c.num_workers,
-                c.epoch,
+                c.base_n,
+                c.num_specs,
+                c.total_pieces,
+                c.regime,
                 c.has_lattice,
-                c.has_very_close_crystal,
-            ) {
-                Stage2Slot::V13Bandit
-            } else {
-                Stage2Slot::V12(assign_worker_kind(
+                c.has_close_crystal,
+                c.epoch,
+                c.prev_len,
+                c.sheet_l,
+            )
+        })
+        .collect();
+    let first = |k: WorkerKind| kinds.iter().position(|&x| x == k);
+    let first_lat = first(WorkerKind::LatticeSeed);
+    let first_strip = if c.has_lattice { None } else { first(WorkerKind::StripShrink) };
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(w_id, &kind)| {
+            let protected = !c.has_defects
+                && (kind == WorkerKind::Compress || Some(w_id) == first_lat || Some(w_id) == first_strip);
+            if !protected
+                && crate::solver::router::should_route_worker_to_v13_bandit(
+                    c.group,
+                    c.has_defects,
                     w_id,
                     c.num_workers,
-                    c.base_n,
-                    c.num_specs,
-                    c.total_pieces,
-                    c.regime,
-                    c.has_lattice,
-                    c.has_close_crystal,
                     c.epoch,
-                    c.prev_len,
-                    c.sheet_l,
-                ))
+                    c.has_lattice,
+                    c.has_very_close_crystal,
+                )
+            {
+                Stage2Slot::V13Bandit
+            } else {
+                Stage2Slot::V12(kind)
             }
         })
         .collect()
@@ -5276,46 +5292,35 @@ mod tests {
     use crate::io::read_problem_str;
     use crate::solver::loss::sheet_boundary_loss;
 
-    /// One line per (workers, group, lattice, defects, epoch): the roster as one letter per slot.
-    fn roster_matrix() -> String {
+    /// Every (workers, group, lattice, defects, epoch, base_n, prev_len) case of the Stage 2 roster matrix.
+    fn roster_cases(base_ns: &[usize], prev_lens: &[f64]) -> Vec<RosterCtx> {
         use crate::solver::profile::SetGroup::*;
-        let mut out = String::new();
+        let mut out = Vec::new();
         for nw in [1usize, 4, 8, 12, 20] {
             for group in [FinalsOrSpecial, GiantMacroLowN, CrystalBand, UltraDense650, DeepConcave, BalancedHetero] {
                 for lat in [false, true] {
                     // `classify_group` returns `FinalsOrSpecial` whenever defects exist.
                     for def in if group == FinalsOrSpecial { vec![false, true] } else { vec![false] } {
                         for epoch in [0u64, 1] {
-                            let roster = plan_stage2_roster(&RosterCtx {
-                                group,
-                                has_defects: def,
-                                num_workers: nw,
-                                base_n: 20,
-                                num_specs: 12,
-                                total_pieces: 400,
-                                regime: ProblemRegime::Balanced,
-                                has_lattice: lat,
-                                has_close_crystal: lat,
-                                has_very_close_crystal: lat,
-                                epoch,
-                                prev_len: 5_400.0,
-                                sheet_l: 6_000.0,
-                            });
-                            let s: String = roster
-                                .iter()
-                                .map(|slot| match slot {
-                                    Stage2Slot::V13Bandit => 'B',
-                                    Stage2Slot::V12(WorkerKind::StripShrink) => 'S',
-                                    Stage2Slot::V12(WorkerKind::PeriodicBlock) => 'P',
-                                    Stage2Slot::V12(WorkerKind::LatticeSeed) => 'L',
-                                    Stage2Slot::V12(WorkerKind::JostleLns) => 'J',
-                                    Stage2Slot::V12(WorkerKind::SmartInSheet) => 'I',
-                                    Stage2Slot::V12(WorkerKind::TailFrontier) => 'T',
-                                    Stage2Slot::V12(WorkerKind::FromScratch) => 'F',
-                                    Stage2Slot::V12(WorkerKind::Compress) => 'C',
-                                })
-                                .collect();
-                            out += &format!("{nw} {group:?} lat={} def={} e={epoch} {s}\n", lat as u8, def as u8);
+                            for &base_n in base_ns {
+                                for &prev_len in prev_lens {
+                                    out.push(RosterCtx {
+                                        group,
+                                        has_defects: def,
+                                        num_workers: nw,
+                                        base_n,
+                                        num_specs: 12,
+                                        total_pieces: base_n * 20,
+                                        regime: ProblemRegime::Balanced,
+                                        has_lattice: lat,
+                                        has_close_crystal: lat,
+                                        has_very_close_crystal: lat,
+                                        epoch,
+                                        prev_len,
+                                        sheet_l: 6_000.0,
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -5324,11 +5329,102 @@ mod tests {
         out
     }
 
-    /// Locks the current Stage 2 slot split (Layer 1a refactor must not change it; 1b edits this snapshot on purpose).
+    fn roster_letters(roster: &[Stage2Slot]) -> String {
+        roster
+            .iter()
+            .map(|slot| match slot {
+                Stage2Slot::V13Bandit => 'B',
+                Stage2Slot::V12(WorkerKind::StripShrink) => 'S',
+                Stage2Slot::V12(WorkerKind::PeriodicBlock) => 'P',
+                Stage2Slot::V12(WorkerKind::LatticeSeed) => 'L',
+                Stage2Slot::V12(WorkerKind::JostleLns) => 'J',
+                Stage2Slot::V12(WorkerKind::SmartInSheet) => 'I',
+                Stage2Slot::V12(WorkerKind::TailFrontier) => 'T',
+                Stage2Slot::V12(WorkerKind::FromScratch) => 'F',
+                Stage2Slot::V12(WorkerKind::Compress) => 'C',
+            })
+            .collect()
+    }
+
+    /// One line per (workers, group, lattice, defects, epoch): the roster as one letter per slot.
+    fn roster_matrix() -> String {
+        let mut out = String::new();
+        for c in roster_cases(&[20], &[5_400.0]) {
+            out += &format!(
+                "{} {:?} lat={} def={} e={} {}\n",
+                c.num_workers,
+                c.group,
+                c.has_lattice as u8,
+                c.has_defects as u8,
+                c.epoch,
+                roster_letters(&plan_stage2_roster(&c))
+            );
+        }
+        out
+    }
+
+    /// Locks the Stage 2 slot split; any routing change must update this snapshot on purpose.
     #[test]
     fn stage2_roster_matches_snapshot() {
         let got = roster_matrix();
         assert_eq!(got, ROSTER_SNAPSHOT, "roster changed:\n{got}");
+    }
+
+    /// Layer 1b invariants on every case without defect zones (defect sets keep the router's all-bandit split).
+    #[test]
+    fn stage2_roster_keeps_core_v12_slots() {
+        use crate::solver::profile::SetGroup;
+        for c in roster_cases(&[2, 6, 20], &[5_000.0, 5_400.0, 5_900.0]) {
+            if c.has_defects {
+                continue;
+            }
+            let roster = plan_stage2_roster(&c);
+            let s = roster_letters(&roster);
+            let ctx = format!("{c:?} -> {s}");
+            let count = |ch: char| s.chars().filter(|&x| x == ch).count();
+            // Never 100% bandit; a single worker runs V12 on epoch 0.
+            if c.num_workers >= 2 || c.epoch == 0 {
+                assert!(count('B') < s.len(), "all bandit: {ctx}");
+            }
+            // Every `Compress` slot `assign_worker_kind` plans survives (one formula, never stolen).
+            let planned_c = (0..c.num_workers)
+                .filter(|&w| {
+                    assign_worker_kind(
+                        w,
+                        c.num_workers,
+                        c.base_n,
+                        c.num_specs,
+                        c.total_pieces,
+                        c.regime,
+                        c.has_lattice,
+                        c.has_close_crystal,
+                        c.epoch,
+                        c.prev_len,
+                        c.sheet_l,
+                    ) == WorkerKind::Compress
+                })
+                .count();
+            assert_eq!(count('C'), planned_c, "Compress stolen: {ctx}");
+            if c.base_n >= 4 && c.num_workers >= 6 {
+                assert!(count('C') >= 1, "no Compress: {ctx}");
+            }
+            if c.num_workers >= 2 {
+                if c.has_lattice {
+                    assert!(count('L') >= 1, "no LatticeSeed: {ctx}");
+                } else {
+                    assert!(count('S') >= 1, "no StripShrink without lattice: {ctx}");
+                }
+            }
+            // Core strategies on CI (4) and contest (20) machines: the bandit always gets a slot, except the
+            // 4-vCPU `CrystalBand` guard that keeps 4/4 V12 workers on epoch 0 with a very close crystal.
+            if c.num_workers == 4 || c.num_workers == 20 {
+                let guard = c.num_workers == 4
+                    && c.epoch == 0
+                    && c.has_very_close_crystal
+                    && c.group == SetGroup::CrystalBand;
+                assert_eq!(count('B') >= 1, !guard, "bandit slot: {ctx}");
+            }
+        }
     }
 
     const ROSTER_SNAPSHOT: &str = concat!(
@@ -5340,32 +5436,32 @@ mod tests {
         "1 FinalsOrSpecial lat=1 def=0 e=1 T\n",
         "1 FinalsOrSpecial lat=1 def=1 e=0 T\n",
         "1 FinalsOrSpecial lat=1 def=1 e=1 T\n",
-        "1 GiantMacroLowN lat=0 def=0 e=0 B\n",
+        "1 GiantMacroLowN lat=0 def=0 e=0 T\n",
         "1 GiantMacroLowN lat=0 def=0 e=1 B\n",
         "1 GiantMacroLowN lat=1 def=0 e=0 T\n",
         "1 GiantMacroLowN lat=1 def=0 e=1 B\n",
-        "1 CrystalBand lat=0 def=0 e=0 B\n",
+        "1 CrystalBand lat=0 def=0 e=0 T\n",
         "1 CrystalBand lat=0 def=0 e=1 B\n",
         "1 CrystalBand lat=1 def=0 e=0 T\n",
         "1 CrystalBand lat=1 def=0 e=1 B\n",
-        "1 UltraDense650 lat=0 def=0 e=0 B\n",
+        "1 UltraDense650 lat=0 def=0 e=0 T\n",
         "1 UltraDense650 lat=0 def=0 e=1 B\n",
         "1 UltraDense650 lat=1 def=0 e=0 T\n",
         "1 UltraDense650 lat=1 def=0 e=1 B\n",
-        "1 DeepConcave lat=0 def=0 e=0 B\n",
+        "1 DeepConcave lat=0 def=0 e=0 T\n",
         "1 DeepConcave lat=0 def=0 e=1 B\n",
         "1 DeepConcave lat=1 def=0 e=0 T\n",
         "1 DeepConcave lat=1 def=0 e=1 B\n",
-        "1 BalancedHetero lat=0 def=0 e=0 B\n",
+        "1 BalancedHetero lat=0 def=0 e=0 T\n",
         "1 BalancedHetero lat=0 def=0 e=1 B\n",
         "1 BalancedHetero lat=1 def=0 e=0 T\n",
         "1 BalancedHetero lat=1 def=0 e=1 B\n",
-        "4 FinalsOrSpecial lat=0 def=0 e=0 SBBB\n",
-        "4 FinalsOrSpecial lat=0 def=0 e=1 SBBB\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=0 SBBC\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=1 SBBC\n",
         "4 FinalsOrSpecial lat=0 def=1 e=0 BBBB\n",
         "4 FinalsOrSpecial lat=0 def=1 e=1 BBBB\n",
-        "4 FinalsOrSpecial lat=1 def=0 e=0 LBBB\n",
-        "4 FinalsOrSpecial lat=1 def=0 e=1 LBBB\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=0 LBBC\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=1 LBBC\n",
         "4 FinalsOrSpecial lat=1 def=1 e=0 LBBB\n",
         "4 FinalsOrSpecial lat=1 def=1 e=1 LBBB\n",
         "4 GiantMacroLowN lat=0 def=0 e=0 SBJC\n",
@@ -5388,86 +5484,86 @@ mod tests {
         "4 BalancedHetero lat=0 def=0 e=1 SBJC\n",
         "4 BalancedHetero lat=1 def=0 e=0 LBJC\n",
         "4 BalancedHetero lat=1 def=0 e=1 LBJC\n",
-        "8 FinalsOrSpecial lat=0 def=0 e=0 TBJIBSBC\n",
-        "8 FinalsOrSpecial lat=0 def=0 e=1 TBJIBSBC\n",
+        "8 FinalsOrSpecial lat=0 def=0 e=0 TBJISSBC\n",
+        "8 FinalsOrSpecial lat=0 def=0 e=1 TBJISSBC\n",
         "8 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBB\n",
         "8 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBB\n",
-        "8 FinalsOrSpecial lat=1 def=0 e=0 TBBBBSBB\n",
-        "8 FinalsOrSpecial lat=1 def=0 e=1 TBBBBSBB\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=0 TBBBBSLC\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=1 TBBBBSLC\n",
         "8 FinalsOrSpecial lat=1 def=1 e=0 TBBBBSBB\n",
         "8 FinalsOrSpecial lat=1 def=1 e=1 TBBBBSBB\n",
         "8 GiantMacroLowN lat=0 def=0 e=0 TBJBSBPC\n",
         "8 GiantMacroLowN lat=0 def=0 e=1 TBJBSBPC\n",
         "8 GiantMacroLowN lat=1 def=0 e=0 TBJBSBLC\n",
         "8 GiantMacroLowN lat=1 def=0 e=1 TBJBSBLC\n",
-        "8 CrystalBand lat=0 def=0 e=0 TBJIBSPC\n",
-        "8 CrystalBand lat=0 def=0 e=1 TBJIBSPC\n",
+        "8 CrystalBand lat=0 def=0 e=0 TBJISSPC\n",
+        "8 CrystalBand lat=0 def=0 e=1 TBJISSPC\n",
         "8 CrystalBand lat=1 def=0 e=0 TBJIBSLC\n",
         "8 CrystalBand lat=1 def=0 e=1 TBJIBSLC\n",
         "8 UltraDense650 lat=0 def=0 e=0 TBJBSSBC\n",
         "8 UltraDense650 lat=0 def=0 e=1 TBJBSSBC\n",
-        "8 UltraDense650 lat=1 def=0 e=0 TBJBSSBC\n",
-        "8 UltraDense650 lat=1 def=0 e=1 TBJBSSBC\n",
+        "8 UltraDense650 lat=1 def=0 e=0 TBJBSSLC\n",
+        "8 UltraDense650 lat=1 def=0 e=1 TBJBSSLC\n",
         "8 DeepConcave lat=0 def=0 e=0 TBJBSBPC\n",
         "8 DeepConcave lat=0 def=0 e=1 TBJBSBPC\n",
         "8 DeepConcave lat=1 def=0 e=0 TBJBSBLC\n",
         "8 DeepConcave lat=1 def=0 e=1 TBJBSBLC\n",
-        "8 BalancedHetero lat=0 def=0 e=0 TBJIBSBC\n",
-        "8 BalancedHetero lat=0 def=0 e=1 TBJIBSBC\n",
-        "8 BalancedHetero lat=1 def=0 e=0 TBJIBSBC\n",
-        "8 BalancedHetero lat=1 def=0 e=1 TBJIBSBC\n",
-        "12 FinalsOrSpecial lat=0 def=0 e=0 TBTJBIBSSBPB\n",
-        "12 FinalsOrSpecial lat=0 def=0 e=1 TBTJBIBSSBPB\n",
+        "8 BalancedHetero lat=0 def=0 e=0 TBJISSBC\n",
+        "8 BalancedHetero lat=0 def=0 e=1 TBJISSBC\n",
+        "8 BalancedHetero lat=1 def=0 e=0 TBJIBSLC\n",
+        "8 BalancedHetero lat=1 def=0 e=1 TBJIBSLC\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=0 TBTJBISSSBPC\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=1 TBTJBISSSBPC\n",
         "12 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBB\n",
         "12 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBB\n",
-        "12 FinalsOrSpecial lat=1 def=0 e=0 TBBBBIBBBBLB\n",
-        "12 FinalsOrSpecial lat=1 def=0 e=1 TBBBBIBBBBLB\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=0 TBBBBIBBBLLC\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=1 TBBBBIBBBLLC\n",
         "12 FinalsOrSpecial lat=1 def=1 e=0 TBBBBIBBBBLB\n",
         "12 FinalsOrSpecial lat=1 def=1 e=1 TBBBBIBBBBLB\n",
         "12 GiantMacroLowN lat=0 def=0 e=0 TBTBJBSBSBPC\n",
         "12 GiantMacroLowN lat=0 def=0 e=1 TBTBJBSBSBPC\n",
-        "12 GiantMacroLowN lat=1 def=0 e=0 TBTBJBSBSBLC\n",
-        "12 GiantMacroLowN lat=1 def=0 e=1 TBTBJBSBSBLC\n",
-        "12 CrystalBand lat=0 def=0 e=0 TBTJBISBSPPC\n",
-        "12 CrystalBand lat=0 def=0 e=1 TBTJBISBSPPC\n",
-        "12 CrystalBand lat=1 def=0 e=0 TBTJBISBSLLC\n",
-        "12 CrystalBand lat=1 def=0 e=1 TBTJBISBSLLC\n",
-        "12 UltraDense650 lat=0 def=0 e=0 TBTBJIBSBPPC\n",
-        "12 UltraDense650 lat=0 def=0 e=1 TBTBJIBSBPPC\n",
+        "12 GiantMacroLowN lat=1 def=0 e=0 TBTBJBSBSLLC\n",
+        "12 GiantMacroLowN lat=1 def=0 e=1 TBTBJBSBSLLC\n",
+        "12 CrystalBand lat=0 def=0 e=0 TBTJBISBSPBC\n",
+        "12 CrystalBand lat=0 def=0 e=1 TBTJBISBSPBC\n",
+        "12 CrystalBand lat=1 def=0 e=0 TBTJBISBSLBC\n",
+        "12 CrystalBand lat=1 def=0 e=1 TBTJBISBSLBC\n",
+        "12 UltraDense650 lat=0 def=0 e=0 TBTBJISSBPPC\n",
+        "12 UltraDense650 lat=0 def=0 e=1 TBTBJISSBPPC\n",
         "12 UltraDense650 lat=1 def=0 e=0 TBTBJIBSBLLC\n",
         "12 UltraDense650 lat=1 def=0 e=1 TBTBJIBSBLLC\n",
         "12 DeepConcave lat=0 def=0 e=0 TBTBJBSBSBPC\n",
         "12 DeepConcave lat=0 def=0 e=1 TBTBJBSBSBPC\n",
-        "12 DeepConcave lat=1 def=0 e=0 TBTBJBSBSBLC\n",
-        "12 DeepConcave lat=1 def=0 e=1 TBTBJBSBSBLC\n",
-        "12 BalancedHetero lat=0 def=0 e=0 TBTJBIBSSBPC\n",
-        "12 BalancedHetero lat=0 def=0 e=1 TBTJBIBSSBPC\n",
-        "12 BalancedHetero lat=1 def=0 e=0 TBTJBIBSSBLC\n",
-        "12 BalancedHetero lat=1 def=0 e=1 TBTJBIBSSBLC\n",
-        "20 FinalsOrSpecial lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPB\n",
-        "20 FinalsOrSpecial lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPB\n",
+        "12 DeepConcave lat=1 def=0 e=0 TBTBJBSBSLLC\n",
+        "12 DeepConcave lat=1 def=0 e=1 TBTBJBSBSLLC\n",
+        "12 BalancedHetero lat=0 def=0 e=0 TBTJBISSSBPC\n",
+        "12 BalancedHetero lat=0 def=0 e=1 TBTJBISSSBPC\n",
+        "12 BalancedHetero lat=1 def=0 e=0 TBTJBIBSSLLC\n",
+        "12 BalancedHetero lat=1 def=0 e=1 TBTJBIBSSLLC\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPC\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPC\n",
         "20 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBBBBBBBBBB\n",
         "20 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBBBBBBBBBB\n",
-        "20 FinalsOrSpecial lat=1 def=0 e=0 TBBBBJBBBBSBBBBLBBBB\n",
-        "20 FinalsOrSpecial lat=1 def=0 e=1 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=0 TBBBBJBBBBSBBBBLBBBC\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=1 TBBBBJBBBBSBBBBLBBBC\n",
         "20 FinalsOrSpecial lat=1 def=1 e=0 TBBBBJBBBBSBBBBLBBBB\n",
         "20 FinalsOrSpecial lat=1 def=1 e=1 TBBBBJBBBBSBBBBLBBBB\n",
         "20 GiantMacroLowN lat=0 def=0 e=0 TBTBJBJBIBSBSBSBPBPC\n",
         "20 GiantMacroLowN lat=0 def=0 e=1 TBTBJBJBIBSBSBSBPBPC\n",
-        "20 GiantMacroLowN lat=1 def=0 e=0 TBTBJBJBIBSBSBSBLBPC\n",
-        "20 GiantMacroLowN lat=1 def=0 e=1 TBTBJBJBIBSBSBSBLBPC\n",
-        "20 CrystalBand lat=0 def=0 e=0 TBTTBJJBIIBSSBSPBPPC\n",
-        "20 CrystalBand lat=0 def=0 e=1 TBTTBJJBIIBSSBSPBPPC\n",
+        "20 GiantMacroLowN lat=1 def=0 e=0 TBTBJBJBIBSBSBSLLBPC\n",
+        "20 GiantMacroLowN lat=1 def=0 e=1 TBTBJBJBIBSBSBSLLBPC\n",
+        "20 CrystalBand lat=0 def=0 e=0 TBTTBJJBIISSSBSPBPPC\n",
+        "20 CrystalBand lat=0 def=0 e=1 TBTTBJJBIISSSBSPBPPC\n",
         "20 CrystalBand lat=1 def=0 e=0 TBTTBJJBIIBSSBSLBLPC\n",
         "20 CrystalBand lat=1 def=0 e=1 TBTTBJJBIIBSSBSLBLPC\n",
-        "20 UltraDense650 lat=0 def=0 e=0 TBTBJJBJBISBSBSPBPPC\n",
-        "20 UltraDense650 lat=0 def=0 e=1 TBTBJJBJBISBSBSPBPPC\n",
-        "20 UltraDense650 lat=1 def=0 e=0 TBTBJJBJBISBSBSLBLPC\n",
-        "20 UltraDense650 lat=1 def=0 e=1 TBTBJJBJBISBSBSLBLPC\n",
+        "20 UltraDense650 lat=0 def=0 e=0 TBTBJJBJBISBSBSPBPBC\n",
+        "20 UltraDense650 lat=0 def=0 e=1 TBTBJJBJBISBSBSPBPBC\n",
+        "20 UltraDense650 lat=1 def=0 e=0 TBTBJJBJBISBSBSLBLBC\n",
+        "20 UltraDense650 lat=1 def=0 e=1 TBTBJJBJBISBSBSLBLBC\n",
         "20 DeepConcave lat=0 def=0 e=0 TBTBJBJBIBSBSBSBPBPC\n",
         "20 DeepConcave lat=0 def=0 e=1 TBTBJBJBIBSBSBSBPBPC\n",
-        "20 DeepConcave lat=1 def=0 e=0 TBTBJBJBIBSBSBSBLBPC\n",
-        "20 DeepConcave lat=1 def=0 e=1 TBTBJBJBIBSBSBSBLBPC\n",
+        "20 DeepConcave lat=1 def=0 e=0 TBTBJBJBIBSBSBSLLBPC\n",
+        "20 DeepConcave lat=1 def=0 e=1 TBTBJBJBIBSBSBSLLBPC\n",
         "20 BalancedHetero lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPC\n",
         "20 BalancedHetero lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPC\n",
         "20 BalancedHetero lat=1 def=0 e=0 TBTTBJBJIBSBSSBLBLPC\n",

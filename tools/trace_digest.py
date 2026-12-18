@@ -17,6 +17,7 @@ RE_BANDIT = re.compile(r"\[trace\] v13_bandit WIN n=(\d+) arm=(\S+)")
 RE_TAIL = re.compile(r"\[trace\] stage2 tail-box instant append n=(\d+) -> (\d+)")
 RE_LEVEL = re.compile(r"\[trace\] level n=(\d+) epoch=(\d+) solved=(true|false) in ([\d.]+)s")
 RE_WINNER = re.compile(r"\| winner=(\S+)")
+RE_LGROUP = re.compile(r"\| group=(\w+)")
 RE_ROSTER = re.compile(r"\[trace\] roster n=(\d+) epoch=(\d+) group=(\w+):")
 RE_TIMING = re.compile(r"\[trace\] stage1_timing ((?:\S+=[\d.]+ ?)+)")
 
@@ -122,7 +123,8 @@ def parse_trace_text(text: str) -> dict:
                 w = RE_WINNER.search(line)
                 if w:
                     key = (lvl_n, int(m.group(2)))
-                    wins.append((roster_group.get(key, "?"), w.group(1)))
+                    lg = RE_LGROUP.search(line)
+                    wins.append((lg.group(1) if lg else roster_group.get(key, "?"), w.group(1)))
                 if lvl_n >= n_final:
                     n_final = lvl_n
                     time_to_best = cum_t
@@ -166,9 +168,10 @@ def _self_test() -> None:
     d2 = parse_trace_text("\n".join([
         "[trace] roster n=16 epoch=1 group=CrystalBand: [V12(Compress), V13Bandit]",
         "[trace] level n=16 epoch=1 solved=true in 8.50s | evals/s=1100 | evals_v13/s=10 | winner=V13Bandit:SparrowNg | prev_len=1.0 compressed_len=2.0",
+        "[trace] level n=17 epoch=0 solved=true in 0.50s | evals/s=0 | evals_v13/s=0 | winner=Seed:Direct | group=UltraDense650 | prev_len=1.0 compressed_len=-1.0",
         "[trace] stage1_timing pre=0.20 1C=8.04 1E=0.00 1A=0.80 1A-pro=0.00 1B=0.81 1D=0.83 S2=9.33 final=0.04 total=20.05",
     ]))
-    assert d2["wins"] == [("CrystalBand", "V13Bandit:SparrowNg")], d2
+    assert d2["wins"] == [("CrystalBand", "V13Bandit:SparrowNg"), ("UltraDense650", "Seed:Direct")], d2
     assert d2["timing"]["1C"] == 8.04 and d2["timing"]["total"] == 20.05, d2
 
 

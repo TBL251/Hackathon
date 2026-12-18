@@ -1212,6 +1212,7 @@ pub fn run_stage2_portfolio(
 
         // Precompute extended-strip V9 lattice seeds (16 regimes) + Bidirectional Jostle & MacroBrick seeds in parallel
         let mut instant_win: Option<(Vec<PlacedInstance>, Solution)> = None;
+        let mut instant_src = "Seed";
         let use_jostle_seeds = n_target <= 20
             && n_target * prep.pieces_per_set <= 760
             && (prep.pieces.len() >= 8 || n_target <= 11);
@@ -1429,6 +1430,7 @@ pub fn run_stage2_portfolio(
                     {
                         if let Some(win_sol) = opt_sol {
                             instant_win = Some((new_insts, win_sol));
+                            instant_src = "Seed:QP";
                             break;
                         }
                         if new_mx + 2.0 < *mx
@@ -1449,6 +1451,7 @@ pub fn run_stage2_portfolio(
                     let rep = verify_solution(&prep.problem, &sol);
                     if rep.valid && rep.n == n_target {
                         instant_win = Some((insts.clone(), sol));
+                        instant_src = "Seed:Direct";
                         break;
                     }
                     if !tried_repair {
@@ -1461,6 +1464,7 @@ pub fn run_stage2_portfolio(
                             deadline,
                         ) {
                             instant_win = Some(repaired);
+                            instant_src = "Seed:Repair";
                             break;
                         }
                     }
@@ -1475,6 +1479,7 @@ pub fn run_stage2_portfolio(
                         deadline,
                     ) {
                         instant_win = Some(repaired);
+                        instant_src = "Seed:RepairOverhang";
                         break;
                     }
                 }
@@ -1508,6 +1513,7 @@ pub fn run_stage2_portfolio(
         let prev_len = used_length(prev_layout);
         let sheet_l = prep.problem.length;
         let won = if let Some(win) = instant_win {
+            let _ = shared.winner_label.set(instant_src.to_string());
             Some(win)
         } else {
             let has_close_crystal = shared
@@ -1669,7 +1675,7 @@ pub fn run_stage2_portfolio(
                 .as_ref()
                 .map_or(-1.0, |l| used_length(l));
             eprintln!(
-                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | evals_v13/s={:.0} | winner={} | prev_len={:.1} compressed_len={:.1}",
+                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | evals_v13/s={:.0} | winner={} | group={:?} | prev_len={:.1} compressed_len={:.1}",
                 n_target,
                 epoch,
                 won.is_some(),
@@ -1677,6 +1683,7 @@ pub fn run_stage2_portfolio(
                 evals / secs,
                 shared.evals_v13.load(Ordering::Relaxed) as f64 / secs,
                 shared.winner_label.get().map_or("-", String::as_str),
+                profile.classify_group(n_target),
                 prev_len,
                 compressed
             );

@@ -209,11 +209,57 @@ Kết quả `tools/stat_gate.py`:
 4. **Baseline 3 lượt** lưu ở `bench/v13_5_baseline/strat120_<sha>_r{0,1,2}.csv` cho `f0a5e76`, `2054139`, `57dca4e` (dựng từ log của các run trên; cột `peak_mb` để 0). Đây là mốc cho mọi bản vá solver sau này: `python tools/stat_gate.py --before-glob 'bench/v13_5_baseline/strat120_f0a5e76_r*.csv' --after-glob '<run mới>'`.
 5. **V9_CI 1.000 file** là run `49149553345`, build từ `aa80def` (solver giống hệt `57dca4e`, diff 0 dòng).
 
+## 7c. P2-D1: sửa gốc D1 (`722c09f`) và trace theo worker
+
+**Gốc D1.** Từ `dc43f80` (V13), Stage 2 hỏi `should_route_worker_to_v13_bandit` (`router.rs`) trước khi gán `WorkerKind`.
+- `stress_36` thuộc nhóm `FinalsOrSpecial` (nhiều hình chữ nhật) và không có hạt giống lattice.
+- Với điều kiện cũ `w_id > 0 || !has_lattice_seed`, **cả 12/12 worker** bị đưa sang `V13Bandit`. Bandit chỉ chạy SparrowNG. SparrowNG kẹt với thanh dài bằng tấm và không đếm `evals`, nên trace báo `evals/s = 0`.
+- Worker V12 `StripShrink` (worker đã giải bài này ở V12) không còn chạy.
+
+**Sửa.**
+- Chỉ đưa toàn bộ worker sang bandit khi có vùng lỗi (`defect_area_ratio > 0`).
+- Nếu không có vùng lỗi và không có hạt giống lattice:
+  - ≤ 5 worker: giữ `w0` cho V12;
+  - ≥ 6 worker: chỉ `w % 5 ∈ {1, 4}` sang bandit, để giữ dải slot `StripShrink`.
+- Trường hợp có hạt giống lattice hoặc có vùng lỗi: không đổi.
+- Thêm trace theo worker (`kind`, thời gian chạy) dưới `FABRIC_NEST_TRACE`.
+
+**A/B cục bộ** so với `6ff63ee`: 72 file `stress` + `adversarial`, TL 10 s. Mọi file hợp lệ, không file nào giảm do bản sửa.
+
+| Luồng | `stress_36` | Khác |
+|---|---|---|
+| 4 | 4 → **8** | `stress_16` +1, `adv_09` +1 |
+| 12 | 4 → **8** (TL 105 s cũng 8) | `adv_09` +1 |
+
+- `adv_02` (11.565 ↔ 3.996) là nhiễu. Stage 1 của bài này không tất định trên **cả hai** binary và dừng ở Stage 1, chưa vào Stage 2. Đây là khuyết điểm riêng, chưa sửa.
+- `stress_44` (57 → 55) là nhiễu: bài này thuộc `CrystalBand`, không đi qua nhánh đã sửa.
+
+**`stat_gate` trên CI** (`strat120` × 3, run `50203592912`, `50203605055`, `50203617011`; tổng 2.506 / 2.505 / 2.509), so với `f0a5e76`:
+
+| `D` | `B` | `k+` / `k-` | p | Kết quả |
+|---|---|---|---|---|
+| −3 | 3 | 0 / 3 | 0,125 | **PASS**, trong nhiễu |
+
+- Ba file giảm 1 bộ ở trung vị: `147`, `175`, `564`.
+- Cả ba đều có hạt giống lattice (`w0 = LatticeSeed`), nên không đi qua nhánh đã sửa. Đây là nhiễu.
+- `strat120` không đo được lợi ích của D1, vì không chứa bài dầm dài hơn tấm. Phép đo này chỉ chứng minh bản sửa không thụt lùi.
+- CSV lưu ở `bench/v13_5_d1/strat120_722c09f_r{0,1,2}.csv`. **Đây là baseline mới cho bước BT1.**
+
+**Trace M-D** (4 luồng như CI, TL 30 s) trên 7 file D2 (`481`, `741`, `487`, `837`, `119`, `315`, `439`) và 4 file S1 (`926`, `709`, `797`, `547`):
+- Trên cả 11 file, Stage 2 chỉ chạy 4 loại worker: `LatticeSeed` (`w0`, đôi khi cả `w2`), `V13Bandit` (`w1`), `JostleLns` (`w2`) và `Compress` (`w3`).
+- **`TailFrontier` (`run_tail_frontier_worker`) và `SmartInSheet` (`smart_insert_set_into_layout`) không chạy lần nào.**
+  - Ở nhánh ≤ 5 worker của `assign_worker_kind`, `TailFrontier` chỉ nằm ở nhánh `_`.
+  - Nhánh đó không bao giờ tới được khi `w3` đã là `Compress` (`base_n ≥ 4`).
+- Hệ quả cho BT1:
+  - Trên CI, cơ chế "giải lại vùng phải" có sẵn duy nhất đang chạy là nhánh `SeamTailExcavate` trong `V13Bandit` (1 worker).
+  - Trước khi nới ngưỡng 650, nên thử cho `TailFrontier` một slot trên máy ≤ 5 worker, vì code đã có sẵn nhưng đang không chạy.
+
 ## 8. Việc còn lại cần người dùng quyết định
 
 1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).
 2. ~~M-A bước 1 trên CI~~: xong (§7).
 3. **Hoãn chạy máy thật 20 luồng (M-A 20 luồng và M-B):** chưa chạy khi chưa có bằng chứng bản hiện tại hoặc bản sửa mới cải thiện rõ so với các phiên bản đã chạy trên GitHub CI (`stat_gate` 3 lượt trên CI, chẳng hạn `strat120` so với `2054139` và `57dca4e`). Chỉ chạy máy thật sau khi CI đã chứng minh có cải thiện. Khi chạy M-A 20 luồng sau này, dùng `57dca4e` (solver cuối của V9), **không chạy `0f5c308`**; V9_CI 1.000 file là run `49149553345` (§7b). Còn chưa xác nhận commit sinh kho `V9_audit` (`output_web/results_1000_Hackathon-v7v9`). Theo §7b, v13.4 đã hơn V9 trên CI (`D = +14 > B = 11`).
 4. **A/B S0 trên nền `f0a5e76`:** cần sửa code solver (vá `try_indices`). Chờ bạn đồng ý.
-5. **Bổ sung M-D:** trace `strat120`, cùng 7 file D2 và 4 file S1. Cần thêm trace theo worker để biết `run_tail_frontier_worker` và `smart_insert_set_into_layout` có chạy không. Việc này cũng phải sửa code (thêm dòng trace).
+5. ~~Bổ sung M-D (trace theo worker)~~: xong cho 7 file D2 và 4 file S1 (§7c). Chưa trace toàn bộ `strat120`.
 6. ~~Hoàn tất P1~~: xong (sửa lần 2).
+7. ~~P2-D1~~: xong (`722c09f`, §7c). `stress_36` 4 → 8; `strat120` PASS (`D = −3`, `B = 3`).

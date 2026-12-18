@@ -1653,7 +1653,7 @@ fn assign_worker_kind(
             // Raised 480 -> 540 so 481..540-piece mid80_85 sets (set_000422, set_000657, set_000253, set_000996, set_000435) keep JostleLns!
             2 if can_jostle_lns && total_pieces <= 540 => WorkerKind::JostleLns,
             2 if low_n_fragmented => WorkerKind::PeriodicBlock,
-            2 if use_lat => WorkerKind::LatticeSeed,
+            // w2 used to duplicate w0's LatticeSeed here, so TailFrontier never ran on <= 5 workers (§7c, BT1 step 1).
             _ => WorkerKind::TailFrontier,
         };
     }

@@ -1,0 +1,517 @@
+# Báo cáo tình trạng project `fabric-nest` (v13.5, `feat/v13.5` @ `a33484d`)
+
+- Ngày: 2026-12-18. *Sửa lần 3 (cùng ngày), theo bản đánh giá thứ ba:* §12 bước 7 dùng `strat120` × 3 cộng 1 lượt full `≥ 18.809` (mốc full chỉ có 1 lượt); thêm bảng quyết định ở cuối §12 (người dùng đã chốt: hướng 1 cho 1b, ngưỡng `+50`).
+- *Sửa lần 2 (cùng ngày), theo bản đánh giá thứ hai:* sửa câu về `L × W` ở §1a / §1b theo đúng mục "Giới hạn" của đề; thêm cấu trúc 2 engine ở §7; thêm đề xuất ngưỡng số cho bước chạy máy 20 luồng ở §12.
+- *Sửa lần 1 (cùng ngày), theo bản đánh giá độc lập:* thêm luật thi theo đề gốc (§1a), lỗi tràn deadline của `TailFrontier` (§4.4), kiểm 9 file dao động (§4.5), `holdout` / D4 (§3.1), tie-break thời gian, phân biệt Vòng loại và Chung kết (§1b), vệ sinh project (§11). Mọi khẳng định của bản đánh giá đã được kiểm lại trên code, CSV và file đề; các chỗ lệch được ghi rõ.
+- Phạm vi: toàn bộ số liệu đo được tới thời điểm này, so sánh với các phiên bản trước (V6 → v13.4a-rc → các commit v13.5).
+- Báo cáo chi tiết từng bước đo: [report_v13_5_p0.md](report_v13_5_p0.md). Plan: [plan_v13_5.md](plan_v13_5.md) rev 4. Số liệu full 1.000 file của v13.4: [report_v13_4_full_1000.md](report_v13_4_full_1000.md), [report_v13_4a_ci.md](report_v13_4a_ci.md).
+
+---
+
+## 0. Tóm tắt
+
+| Câu hỏi | Trả lời ngắn |
+|---|---|
+| Bản tốt nhất đã đo đủ 1.000 file | **v13.4a-rc (`f0a5e76`)**: 18.759 bộ, util TB 80,70%, 403 file `< 80%`, 1.000/1.000 VALID, max 105,31 s, RAM max 304 MB. |
+| v13.5 đã chạy full 1.000 file chưa | **Chưa.** Mọi so sánh v13.5 hiện dựa trên `strat120` (120 file × 3 lượt), `pcs650_arc` (46 file × 3 lượt) và `stress` / `adversarial`. |
+| v13.5 có tốt hơn v13.4a-rc trên `strat120` không | **Ngang nhau.** `f0a5e76` → `7d5374c`: `D = 0` (`B = 3`); `f0a5e76` → `a33484d`: `D = −1` (`B = 3`). Không thụt lùi, cũng chưa tăng vượt nhiễu. |
+| v13.5 tốt hơn ở đâu | **D1 (`stress_36`)**: 4 → 8 bộ trên 4 luồng (cục bộ, TL 10–30 s) ở `722c09f` và `7d5374c`; trên CI (3 s/file) 4 → 6. Tổng 52 file `stress` ở 3 s: 1.662 → 1.674 (`7d5374c`). Độ bền: chế độ `--dir`, công cụ đo hình học, trace theo worker. |
+| v13.4 so với V9 trên cùng CI | **v13.4 hơn có ý nghĩa thống kê:** `strat120` `D = +14 > B = 11`, 15 file thắng / 1 thua. Full 1.000 file: +58 bộ (18.759 so với 18.701). |
+| Khoảng cách tới mục tiêu | Mục tiêu sau P4: ≥ 18.880 (bằng Oracle). Còn thiếu **121 bộ** so với 18.759. Chưa có số full mới. Lưu ý: Oracle gộp cả lợi thế phần cứng của kho V9 audit và nhiễu dương qua 3 bản, nên đây là mốc lạc quan cho CI 4 vCPU (§10). |
+| Lỗi mới phát hiện | **`TailFrontier` tràn deadline** (từ `7d5374c`): số lượt `> 105,2 s` trên `strat120` tăng từ 2/360 lên 61/360 (`7d5374c`) và 68/360 (`a33484d`); trên `pcs650_arc` từ 1/138 lên 60/138. Gốc: worker chỉ kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét góc (§4.4). Chưa sửa. |
+| Điểm yếu ngoài `train/` | `holdout` (150 file, L/W thay đổi, có mảnh tròn): util TB 77,77%, chỉ 47/150 file `≥ 80%`. Nhóm `low_n_many_types` (D4): 1/30 file `≥ 80%`, util TB 72,70% (§3.1). v13.5 chưa đo lại `holdout`. |
+| Hướng đi của v13.5 | 4 commit đổi solver (`722c09f`, `7d5374c`, `3d0b1a1`, `a33484d`) chưa tăng `strat120`. Các đầu mục sinh điểm (BT1 bước 2, P2-S0, P2-S3, P2-S5) chưa làm. |
+| Việc đang chờ quyết định | Lớp 1b (`a33484d`) làm `stress_36` giảm 8 → 7 ổn định (4 luồng). Đề xuất: bỏ bảo vệ `Compress` cho riêng nhóm `FinalsOrSpecial`, gộp chung commit với bản vá deadline `TailFrontier` (§8, §12). |
+
+---
+
+## 1. Cách đo
+
+| Thứ | Giá trị |
+|---|---|
+| Đề | `train/` 1.000 file (tấm 6.000 × 1.500 mm); `holdout/` 150 file (L/W thay đổi); `stress_tests/` 52 file; `adversarial_tests/` 20 file |
+| Tập con | `strat120`: 120 file phân tầng (`low75`, `mid75_80`, `mid80_85`, `pcs650`, `dense85`, mỗi tầng 24 file). `pcs650_arc`: 46 file `pcs650` có mảnh vòng cung. |
+| Máy | GitHub CI: 4 vCPU (`RAYON_NUM_THREADS=4`). Máy cục bộ: Windows 12 luồng. Máy thi: 20 luồng (chưa chạy theo §8 mục 3 của báo cáo P0). |
+| Thời gian | `--time-limit 105` trên `strat120`, `pcs650_arc`, `full`. Bước kiểm nhanh `stress` trong mỗi lần push: 3 s/file. |
+| Chỉ số | `n` = số bộ hoàn chỉnh (mục tiêu chính); `util` = hiệu suất vải; `WA` = diện tích thừa; thời gian; đỉnh RAM; hợp lệ theo `--verify-only`. |
+| Kiểm định | `tools/stat_gate.py`. `D` = trung vị chênh tổng `n` giữa các cặp lượt; `B = max(B_pair, B_var, B_boot)` = ngưỡng nhiễu; FAIL khi `D < −B` hoặc sign test âm có ý nghĩa. `k+` / `k-` = số file tăng / giảm theo trung vị 3 lượt. |
+| Nhiễu đã biết | Cùng seed, khoảng 25 / 1.000 file lệch ±1 giữa các lượt (đua song song ở Stage 2). Trên `strat120`, `B` từ 3 đến 11 tùy bản. |
+
+---
+
+## 1a. Luật thi theo đề gốc (`02 - Đề thi IT Hackathon 2026.docx`)
+
+| Mục | Đề gốc | Ảnh hưởng tới project |
+|---|---|---|
+| Tấm vải | Mục "Giới hạn" ghi **`L = 6000 mm, W = 1500 mm`**. JSON vẫn truyền `L`, `W` (số nguyên) trong từng file, và đề có câu "các file đầu vào khác dùng khác đường viền hoặc khác khoảng giá trị". *(Sửa lần 2: bản trước ghi sai rằng đề không cố định kích thước tấm.)* | Vòng loại theo giới hạn là 6.000 × 1.500. Hỗ trợ `L × W` khác (`holdout` có 29 cặp) là dự phòng cho Chung kết hoặc file ngoài giới hạn. Các ngưỡng 650 / 540 / 0,88 `L` đã chuẩn hóa một phần qua `ScaleProfile`. |
+| Khe cắt | `g = 1 mm` cố định, không ghi trong file; không áp dụng giữa mảnh và mép vải | Đúng với `s1_gap` / `s2_gap` hiện tại |
+| Mảnh | Đa giác đơn 3–256 đỉnh, CCW, có thể lõm, không lỗ; hoặc hình tròn bán kính nguyên `≥ 1`. Một bộ tối đa 30 loại và 40 mảnh. | Xem dải dữ liệu thật ở bảng dưới |
+| Xoay / lật | Xoay bất kỳ trong `[0, 2π)`; **không được lật**. Ảnh gương là một loại mảnh riêng. | Đúng với `RotationPolicy::Continuous`, `allow_flip = false` |
+| Kiểm hợp lệ | Checker khớp xoay + dời, sai số `ε = 10⁻⁶ mm`; khe `≥ g − ε`; mảnh nằm trong `[−ε, L + ε] × [−ε, W + ε]`. Khuyên in tọa độ ít nhất 9 chữ số thập phân. | `verifier.rs` đối chiếu cùng luật |
+| Thời gian | **Tối đa 2 phút mỗi bộ test.** Bộ không hợp lệ hoặc quá 2 phút: `WA = L × W` (tức `n = 0`), vẫn cộng vào tổng. | TL nội bộ 105 s chừa 15 s. Lỗi tràn deadline ở §4.4 làm giảm khoảng chừa này. |
+| Xếp hạng | Tổng `WA` nhỏ nhất thắng. Hai tổng `WA` chênh dưới 0,01 mm² coi như bằng nhau, khi đó **chạy nhanh hơn thắng**. Cách đo thời gian sẽ công bố sau. | Hiện mọi file chạy hết khoảng 105 s. `--early-stop` (dừng Stage 2 khi bế tắc) có trong `main.rs`, mặc định tắt, chưa đo trong v13.5. |
+| RAM | Đề không ghi giới hạn RAM bằng con số. | Không phải ràng buộc chấm. Đỉnh RAM v13.4a-rc: 304 MB (`train`), 1.529 MB (`adversarial`). |
+| Dữ liệu mẫu | File mẫu: 6–16 loại mảnh, 8–40 mảnh/bộ, 4–96 đỉnh. Đề ghi: "Các file đầu vào khác dùng khác đường viền hoặc khác khoảng giá trị." | Bộ chấm có thể ra ngoài dải `train/`, tới 30 loại, 256 đỉnh, hình tròn. |
+
+Dải dữ liệu thật trong repo (đếm lại từ JSON):
+
+| Tập | File | Loại mảnh / bộ | Mảnh / bộ | Đỉnh / đa giác | Loại mảnh tròn | Số cặp `L × W` |
+|---|---:|---|---|---|---:|---:|
+| `train` | 1.000 | 6–16 | 9–40 | 4–96 | 0 | 1 |
+| `holdout` | 150 | 6–22 | 10–37 | 4–96 | 112 | 29 |
+| `stress_tests` | 52 | 1–30 | 1–40 | 3–256 | 35 | 1 |
+| `adversarial_tests` | 20 | 1–30 | 1–40 | 3–256 | 4 | 1 |
+
+- Bản đánh giá ghi `holdout` có 17–30 loại mảnh và đa giác 256 đỉnh; số đếm thực tế là **tối đa 22 loại và 96 đỉnh**.
+- Ca 23–30 loại và ca 256 đỉnh chỉ có trong `stress` / `adversarial`, là các tập tổng hợp nhỏ. Chưa có tập lớn nào mô phỏng dải này.
+
+## 1b. Vòng loại và Vòng Chung kết
+
+- Đề gốc: sản phẩm Chung kết **bắt buộc kế thừa** sản phẩm Vòng loại. Phần "phát triển thêm" sẽ được công bố trước Chung kết. Đề cũng ghi checker và công cụ vẽ SVG được công bố trên trang web cuộc thi, và bộ test sẽ được dùng để chấm điểm sau khi vào Vòng Chung kết (câu này đọc được theo nhiều nghĩa; nên hỏi lại Ban tổ chức).
+- Các tính năng dưới đây là chuẩn bị trước cho Chung kết, **không chặn Vòng loại**. Trạng thái lấy từ `fabric-nest/ARCHITECTURE.md` §2 và đã đối chiếu có mặt trong `model.rs` / `io.rs`; v13.5 không đo lại.
+
+| Tính năng | Trạng thái | Cần cho |
+|---|---|---|
+| `defect_zones` (vùng lỗi) | Đọc JSON, né lỗi ở Stage 1, Stage 2, Fast-CDE và `verifier` | Chung kết (nếu đề có) |
+| `gap` tùy biến | Chạy toàn pipeline | Chung kết (nếu đề có) |
+| `L × W` bất kỳ | Ngưỡng chuẩn hóa theo `ScaleProfile` | Dự phòng. Giới hạn Vòng loại là 6.000 × 1.500, nhưng JSON vẫn truyền `L`, `W` theo file. |
+| `allowed_angles_deg` / `piece_rotations` | Toàn cục: toàn pipeline; theo từng mảnh: chỉ nhánh `Fast-CDE + Sparrow-NG` | Chung kết (nếu đề có) |
+| `objective` (`min_strip_length`, `max_weighted_bundles`) | Đọc JSON. `min_strip_length` chạy được. `max_weighted_bundles` chưa dùng trọng số. | Chung kết (nếu đề có) |
+| `allow_flip` | `verifier` kiểm được phản xạ; solver **chưa** sinh biến thể lật | Chung kết (nếu đề có); Vòng loại cấm lật |
+
+---
+
+## 2. Dòng phiên bản
+
+| Bản | Commit solver | Ghi chú |
+|---|---|---|
+| V6 | `0f5c308` | Còn nhánh xoay vòng `ci + variant + band_pos`, `k = 6` |
+| V7 | `ec7c92c` | `k = 8` |
+| V9 | `57dca4e` (run full CI dựng từ `aa80def`, solver giống hệt) | Đã mất nhánh xoay vòng |
+| V11.1 / V11.3 | `f648d8d` (V11.3, ứng viên) | |
+| V12 | `d62f1bb` … `00b9e83` | |
+| V13 | `dc43f80` | Thêm router V13 bandit → sinh lỗi D1 |
+| v13.2 | `2054139` | |
+| **v13.4a-rc** | **`f0a5e76`** | Mốc so sánh chính của v13.5 |
+| v13.5 P0/P1 | `155e160`, `6ff63ee` | Độ bền `--dir`, công cụ đo, CI; không đổi solver |
+| v13.5 P2-D1 | `722c09f` | Sửa gốc D1 |
+| v13.5 BT1 bước 1 | `7d5374c` | `TailFrontier` có slot trên ≤ 5 worker |
+| v13.5 Lớp 1a | `3d0b1a1` | Gom chia slot Stage 2 về `plan_stage2_roster`; không đổi hành vi |
+| v13.5 Lớp 1b | `a33484d` | Bandit không lấy slot lõi V12; **chờ quyết định** |
+
+---
+
+## 3. Full 1.000 file `train/` (mốc lịch sử, CI 4 vCPU)
+
+Chưa có số của v13.5. Bảng dưới là số đã chốt ở các báo cáo v13.4.
+
+| Phiên bản | Tổng `n` | Util TB | File `< 80%` | v13.4 thắng / hòa / thua | v13.4 − mốc | G1 (360) | G2 (460) | G3 (180) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| V6 | 17.927 | 77,19% | 779 | — | +832 | 7.605 | 6.042 | 4.280 |
+| V7 | 18.638 | 80,10% | 484 | 169 / 780 / 51 | +121 | 7.903 | 6.275 | 4.460 |
+| V9_CI | 18.701 | 80,49% | 426 | 71 / 915 / 14 | +58 | 7.932 | 6.302 | 4.467 |
+| V11.1_CI | 18.740 | 80,65% | 409 | 35 / 947 / 18 | +19 | 7.941 | 6.317 | 4.482 |
+| V11.3_CI | 18.736 | 80,61% | 415 | 41 / 941 / 18 | +23 | 7.944 | 6.313 | 4.479 |
+| V13_CI | 18.745 | 80,63% | 411 | 26 / 962 / 12 | +14 | 7.950 | 6.312 | 4.483 |
+| **v13.4a-rc (`f0a5e76`)** | **18.759** | **80,70%** | **403** | — | 0 | **7.951** | **6.320** | **4.488** |
+| V9 audit (máy khác, không cùng phần cứng) | 18.781 | 80,65% | 406 | 86 / 813 / 101 | −22 | 7.952 | 6.309 | 4.520 |
+| Oracle (`max(V7, V9, V10)` từng file) | 18.881 | 81,12% | 359 | 21 / 843 / 136 | −122 | 7.999 | 6.347 | 4.535 |
+| Cận diện tích có khe `n_gap` | 22.147 | 95,89% | 0 | — | −3.388 | 9.430 | 7.548 | 5.169 |
+
+Chi tiết v13.4a-rc trên full (run `49957745936`):
+
+| Chỉ số | Giá trị |
+|---|---|
+| Mảnh đã xếp | 442.475 |
+| `WA` | 1.736.947.779,89 mm² (TB 1.736.948 mm² / tấm, 19,30%) |
+| Util | TB 80,70%; trung vị 81,05%; min 65,49%; P90 84,83%; max 89,47% |
+| Mật độ lõi `[0, used_max_x]` | TB 82,44%; trung vị 82,39% |
+| File `≥ 80%` / `≥ 85%` | 597 / 87 |
+| File `< 80%` | 403 (389 còn với tới, 14 không thể); 383/389 chỉ cần +1 bộ |
+| Thời gian | TB 105,04 s; max 105,31 s; 0 file vượt 106 s |
+| RAM | TB 186 MB; max 304 MB |
+
+Các tập khác của v13.4a-rc trên CI:
+
+| Tập | Run | Hợp lệ | Tổng `n` | Util TB | `≥ 80%` | Thời gian TB / max | RAM max |
+|---|---|---:|---:|---:|---:|---|---:|
+| `strat120` | `49957722045` | 120/120 | 2.508 | 81,32% | 81/120 | 105,04 / 105,26 s | 284 MB |
+| `holdout` | `49957729938` | 150/150 | 2.125 | 77,77% | 47/150 | 105,02 / 105,26 s | 302 MB |
+| `stress` | `49957735641` | 52/52 | 1.707 | 77,25% | 37/52 | 86,85 / 105,10 s | 269 MB |
+| `adversarial` | `49957740677` | 20/20 | 1.051.472 | 56,91% | 4/20 | 44,26 / 105,26 s | 1.529 MB |
+
+### 3.1 `holdout` theo nhóm (v13.4a-rc, run `49957729938`, 1 lượt)
+
+| Nhóm | File | Tổng `n` | So với V11.3_CI | TB `n_gap − n` | Util TB (min) | `≥ 80%` |
+|---|---:|---:|---|---:|---|---:|
+| `concave_cotile` | 25 | 395 | +0 (0W / 0L) | 2,88 | 80,46% (78,26%) | 15/25 |
+| `garment_circles` | 30 | 384 | +4 (5W / 1L) | 2,60 | 78,98% (71,99%) | 12/30 |
+| **`low_n_many_types`** (D4) | 30 | 208 | +0 (1W / 1L) | 1,93 | **72,70% (62,69%)** | **1/30** |
+| `scaled_aniso` | 30 | 422 | +0 (1W / 1L) | 3,23 | 77,55% (72,26%) | 4/30 |
+| `varied_lw` | 35 | 716 | +3 (4W / 1L) | 3,97 | 79,35% (64,57%) | 15/35 |
+| **Tổng** | **150** | **2.125** | **+7 (11W / 4L)** | **3,00** | **77,77% (62,69%)** | **47/150** |
+
+- So với `train` (util TB 80,70%, 59,7% file `≥ 80%`), `holdout` thấp hơn 2,9 điểm util và chỉ 31,3% file `≥ 80%`.
+- `low_n_many_types`: `n` nhỏ nên mỗi bộ chiếm nhiều phần trăm util. Khoảng cách tới cận `n_gap` thấp nhất (1,93 bộ), nhưng util thấp nhất.
+- `holdout` chỉ có 1 lượt cho v13.4a-rc và **chưa có lượt nào cho v13.5**. Plan v13.5 §1 quy tắc 5 yêu cầu đo `holdout` cho mỗi việc P2 / P4.
+
+---
+
+## 4. `strat120` trên CI (TL 105 s, 3 lượt mỗi bản)
+
+### 4.1 Tổng quan
+
+| Bản | File | Σ `n` từng lượt | Σ trung vị 3 lượt | Util TB (trung vị) | File `≥ 80%` | File dao động giữa 3 lượt | Hợp lệ | Thời gian max (s) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| V9 `57dca4e` | 120 | 2.495 / 2.487 / 2.498 | 2.495 | 80,97% | 75 | 16 | 360/360 | 105,09 |
+| v13.2 `2054139` | 120 | 2.506 / 2.506 / 2.507 | 2.506 | 81,29% | 79 | 3 | 360/360 | 105,26 |
+| **v13.4a-rc `f0a5e76`** | 120 | 2.508 / 2.508 / 2.507 | **2.509** | 81,36% | 81 | 4 | 360/360 | 105,27 |
+| P2-D1 `722c09f` | 120 | 2.506 / 2.505 / 2.509 | 2.506 | 81,27% | 80 | 6 | 360/360 | 105,37 |
+| BT1-1 `7d5374c` | 120 | 2.510 / 2.507 / 2.510 | **2.509** | 81,37% | 81 | 4 | 360/360 | 105,45 |
+| L1b `a33484d` | 120 | 2.507 / 2.508 / 2.512 | 2.508 | 81,33% | 81 | 9 | 360/360 | 105,59 |
+
+### 4.2 Theo tầng (Σ trung vị 3 lượt)
+
+| Bản | `low75` | `mid75_80` | `mid80_85` | `pcs650` | `dense85` |
+|---|---:|---:|---:|---:|---:|
+| V9 `57dca4e` | 237 | 374 | 511 | 704 | 669 |
+| v13.2 `2054139` | 239 | 375 | 513 | 708 | 671 |
+| v13.4a-rc `f0a5e76` | 239 | 375 | 514 | **710** | 671 |
+| P2-D1 `722c09f` | 238 | 375 | 514 | 708 | 671 |
+| BT1-1 `7d5374c` | 239 | 375 | 514 | 709 | **672** |
+| L1b `a33484d` | 238 | 375 | 514 | 709 | **672** |
+
+Theo nhóm hình học (G1 / G2 / G3 trong `analysis_v13_2/groups.csv`):
+
+| Bản | G1 | G2 | G3 |
+|---|---:|---:|---:|
+| V9 `57dca4e` | 941 | 642 | 912 |
+| v13.2 `2054139` | 947 | 645 | 914 |
+| v13.4a-rc `f0a5e76` | 948 | 646 | 915 |
+| P2-D1 `722c09f` | 948 | 644 | 914 |
+| BT1-1 `7d5374c` | 948 | 646 | 915 |
+| L1b `a33484d` | 948 | 645 | 915 |
+
+### 4.3 Kiểm định `stat_gate`
+
+| Before → After | `D` | `B` (`B_pair` / `B_var` / `B_boot`) | `k+` / `k-` | Kết quả |
+|---|---:|---|---|---|
+| V9 `57dca4e` → v13.4a-rc `f0a5e76` | **+14** | 11 (11 / 5,03 / 7) | 15 / 1 | PASS, **tăng vượt nhiễu** |
+| v13.2 `2054139` → v13.4a-rc `f0a5e76` | +3 | 3 (1 / 2 / 3) | 3 / 0 | PASS, bằng ngưỡng nhiễu |
+| v13.4a-rc `f0a5e76` → P2-D1 `722c09f` | −3 | 3 (1 / 2,31 / 3) | 0 / 3 | PASS, trong nhiễu |
+| P2-D1 `722c09f` → BT1-1 `7d5374c` | +3 | 4 (4 / 2,83 / 4) | 3 / 0 | PASS, trong nhiễu |
+| BT1-1 `7d5374c` → L1b `a33484d` | −1 | 3 (3 / 2,31 / 3) | 0 / 1 | PASS, trong nhiễu |
+| v13.4a-rc `f0a5e76` → BT1-1 `7d5374c` | 0 | 3 | 1 / 1 | PASS, ngang |
+| v13.4a-rc `f0a5e76` → L1b `a33484d` | −1 | 3 | 1 / 2 | PASS, ngang |
+| V9 `57dca4e` → L1b `a33484d` | **+13** | 11 | 14 / 1 | PASS, **tăng vượt nhiễu** |
+
+Thắng / hòa / thua từng file so với v13.4a-rc (trung vị 3 lượt):
+
+| Bản | Thắng | Hòa | Thua |
+|---|---:|---:|---:|
+| V9 `57dca4e` | 1 | 104 | 15 |
+| v13.2 `2054139` | 0 | 117 | 3 |
+| P2-D1 `722c09f` | 0 | 117 | 3 |
+| BT1-1 `7d5374c` | 1 | 118 | 1 |
+| L1b `a33484d` | 1 | 117 | 2 |
+
+**Đọc kết quả.**
+1. Trên `strat120`, các commit v13.5 dao động ±3 quanh v13.4a-rc, luôn trong nhiễu. Chưa có cải tiến nào trên tập này.
+2. Điều này đúng với thiết kế: `722c09f` sửa nhánh `FinalsOrSpecial` (ít bài trong `strat120`), `7d5374c` chỉ đổi slot `w2` trên ≤ 5 worker, `3d0b1a1` không đổi hành vi, `a33484d` trên 4 luồng chỉ đổi nhóm `FinalsOrSpecial`.
+3. Khoảng cách với V9 vẫn giữ: v13.5 hiện tại (`a33484d`) hơn V9 `D = +13 > B = 11`.
+4. ~~Thời gian max tăng dần 105,27 → 105,59 s, vẫn dưới luật TL + 1 s.~~ *(Sửa lần 1)* Thời gian max vẫn dưới luật TL + 1 s, nhưng phân bố đã đổi hẳn từ `7d5374c`: đây là lỗi tràn deadline thật của `TailFrontier` (§4.4).
+
+### 4.4 Lỗi tràn deadline của `TailFrontier` (từ `7d5374c`)
+
+Đếm lại từ cột `elapsed_sec` trong CSV:
+
+| Bản | Tập (số lượt) | `> 105,2 s` | `> 105,3 s` | p90 | max |
+|---|---|---:|---:|---:|---:|
+| v13.4a-rc `f0a5e76` | `strat120` (360) | 2 | 0 | 105,08 s | 105,27 s |
+| P2-D1 `722c09f` | `strat120` (360) | 1 | 1 | 105,09 s | 105,37 s |
+| **BT1-1 `7d5374c`** | `strat120` (360) | **61** | **22** | 105,26 s | 105,45 s |
+| L1b `a33484d` | `strat120` (360) | **68** | **27** | 105,27 s | 105,59 s |
+| v13.4a-rc `f0a5e76` | `pcs650_arc` (138) | 1 | 0 | 105,10 s | 105,24 s |
+| **BT1-1 `7d5374c`** | `pcs650_arc` (138) | **60** | **28** | 105,36 s | 105,62 s |
+
+- Lượt chậm gần như toàn là bài lớn, đúng vùng mà `7d5374c` mở `TailFrontier` ở `w2` (khi `JostleLns` không áp dụng, tức `> 540` mảnh):
+  - `strat120`, `7d5374c`: 57/61 lượt `> 105,2 s` có tổng mảnh `n × mảnh/bộ > 540`;
+  - `strat120`, `a33484d`: 65/68;
+  - `pcs650_arc`, `7d5374c`: 60/60.
+- **Gốc trong code** (`sparrow.rs`, đã kiểm trên `a33484d`):
+  - `run_tail_frontier_worker` (`:4521`): vòng tối ưu chỉ kiểm `if (iter & 31) == 0 && shared.should_stop()` (`:4572`), nghĩa là 32 vòng nặng mới kiểm deadline một lần. Mỗi vòng gồm global jump, coordinate descent, simplex và bước GLS.
+  - Mỗi lần restart gọi `init_smart_in_sheet` → `smart_insert_set_into_layout` (`:4329`). Hàm này:
+    - chạy `LayoutState::new` và `recompute_all_losses` (`:4372`) trước lần kiểm deadline đầu tiên (`:4380`);
+    - không kiểm deadline trong vòng quét góc × điểm ứng viên;
+    - khi hết giờ vẫn chạy lại `recompute_all_losses` (`:4390`) trước khi trả về.
+  - Đính chính bản đánh giá: `try_elastic_cavity_evacuate_one` (`:3003`) cũng chỉ kiểm 32 bước/lần. Hàm này có từ trước `7d5374c` và không làm tăng số lượt chậm, nên không phải gốc của lỗi này.
+- **Mức độ:**
+  - Trên CI (đa giác 4–96 đỉnh), lố khoảng 0,2–0,5 s so với p90 cũ, còn cách mốc cứng 120 s khoảng 14 s.
+  - Rủi ro tăng ở đề có đa giác tới 256 đỉnh hoặc máy chấm bị tải, vì một vòng nặng kéo dài hơn.
+  - Theo luật, quá 2 phút thì `n = 0`. Nên vá trước khi tăng TL nội bộ.
+- **Giả thuyết, chưa kiểm:** trên 12 luồng, `TailFrontier` có slot ở mọi nhóm (`slot < 18..22`). Điều này có thể giải thích việc Stage 2 trả quyền trễ 0,5–0,8 s ở bài M-F 67.690 mảnh ([report_v13_5_p0.md](report_v13_5_p0.md) §5).
+- **Cách vá:** kiểm `should_stop()` mỗi vòng ở `:4572`; kiểm deadline trong vòng quét của `smart_insert_set_into_layout`; bỏ `recompute_all_losses` khi thoát vì hết giờ. Chưa sửa, sẽ gộp với bản sửa 1b (§12).
+
+### 4.5 Chín file dao động ở `a33484d` không do Lớp 1b
+
+`n` từng lượt (r0 / r1 / r2):
+
+| File | Mảnh / bộ | `f0a5e76` | `722c09f` | `7d5374c` | `a33484d` |
+|---|---:|---|---|---|---|
+| `set_000000` | 12 | 32/32/32 | 32/32/32 | 32/32/32 | 32/**31**/32 |
+| `set_000175` | 32 | 15/16/16 | 15/15/16 | 16/15/16 | 15/16/15 |
+| `set_000229` | 21 | 28/28/28 | 28/28/28 | 29/28/28 | 28/28/29 |
+| `set_000387` | 21 | 14/14/14 | 14/14/15 | 14/14/14 | 15/14/14 |
+| `set_000439` | 37 | 21/21/21 | 21/21/21 | **22/22/22** | 21/22/22 |
+| `set_000564` | 27 | 31/31/30 | 31/30/30 | 30/30/30 | 30/30/31 |
+| `set_000584` | 23 | 27/27/26 | 27/27/28 | 27/26/27 | 26/27/27 |
+| `set_000823` | 29 | 32/32/32 | 32/32/32 | 32/32/33 | 32/32/33 |
+| `set_000989` | 24 | 17/17/17 | 17/17/17 | 17/17/17 | 17/17/**18** |
+
+- Trên 4 luồng, `a33484d` chỉ đổi roster của `FinalsOrSpecial`; không file nào ở đây đổi code chạy so với `7d5374c`.
+- `175`, `564`, `584` dao động từ `f0a5e76`; `387` từ `722c09f`.
+- `229`, `823` bắt đầu dao động từ `7d5374c`.
+- `439` (bài D2) tăng 21 → 22 nhờ `TailFrontier`.
+- Chỉ `000` và `989` mới lệch ở `a33484d`, mỗi file 1/3 lượt.
+- **Kết luận:** đây là nhiễu nền của chạy song song (D5), cộng với các bài lớn mà `TailFrontier` vừa đẩy sát ngưỡng `n + 1`.
+
+---
+
+## 5. `pcs650_arc` trên CI (46 file, TL 105 s, 3 lượt)
+
+| Bản | Σ `n` từng lượt | Σ trung vị | Util TB | File `≥ 80%` | Dao động | Dòng FAIL | Thời gian max |
+|---|---|---:|---:|---:|---:|---:|---:|
+| V6 `0f5c308` | 1.286 / 1.281 / 1.281 | 1.282 | — | — | 17 | 0 | 105,0 s |
+| `5fc68b0` (V9 chiral, panic `spatial.rs:148`) | 1.140 / 1.055 / 1.078 | 1.075 | — | — | 11 | **20** | 105,6 s |
+| v13.4a-rc `f0a5e76` | 1.297 / 1.294 / 1.294 | 1.294 | 81,63% | 36 | 4 | 0 | 105,24 s |
+| BT1-1 `7d5374c` | 1.301 / 1.296 / 1.294 | **1.295** | 81,70% | 36 | 7 | 0 | 105,62 s |
+
+| Before → After | `D` | `B` | `k+` / `k-` | Kết quả |
+|---|---:|---:|---|---|
+| v13.4a-rc → V6 | −12 | 4 | 6 / 16 | **FAIL**: V6 kém có ý nghĩa (p = 0,026) |
+| v13.4a-rc → BT1-1 `7d5374c` | +1 | 4 | 3 / 2 | PASS, trong nhiễu |
+
+Chỉ số hình học (`tools/layout_metrics.py`, lượt 1):
+
+| Chỉ số | V6 `0f5c308` (trung vị / TB) | v13.4a-rc (trung vị / TB) |
+|---|---|---|
+| `arc_hstack_rate` | 0,000 / 0,055 | 0,041 / 0,073 |
+| `drop_last25` | 0,116 / 0,130 | 0,124 / 0,129 |
+| `bounded_void_r_max` (mm) | 44,2 / 49,0 | 40,8 / 44,0 |
+
+---
+
+## 6. `stress` và lỗi D1 (`stress_36_n1_diagonal_long_beam`)
+
+### 6.1 `stress_36` qua các bản
+
+| Bản | `n` | Điều kiện đo |
+|---|---|---|
+| V11.3 `f648d8d` | 8 / 8 / 7 | Cục bộ, TL 105 s |
+| V12 `d62f1bb`, `7446997`, `0a9ec05` | 8, 8, 8 | Cục bộ, TL 105 s |
+| V12 `00b9e83` | 7 | Cục bộ, TL 105 s, 1 lượt |
+| V13 `dc43f80` | **4 / 4 / 4** | Cục bộ, TL 105 s (lỗi D1 bắt đầu) |
+| v13.2 `2054139` | 4 / 4 / 4 | Cục bộ, TL 105 s |
+| v13.4a-rc `f0a5e76` | 4 / 4 / 4 | Cục bộ, TL 105 s |
+| P2-D1 `722c09f` | **8** | 4 luồng TL 10 s; 12 luồng TL 10 s và TL 105 s |
+| BT1-1 `7d5374c` | **8 / 8 / 8 / 8**; TL 30 s: 8 / 8 | 4 luồng, TL 10 s |
+| L1b `a33484d` | 7 / 8 / 7 / 7; TL 30 s: **7 / 7** | 4 luồng, TL 10 s (thụt lùi ổn định, §8) |
+
+### 6.2 Bước kiểm nhanh 52 file `stress` trên CI (3 s/file, mỗi lần push)
+
+| Bản | Run | Σ `n` | `stress_36` |
+|---|---|---:|---:|
+| v13.4a-rc (`c5aa7f7`, cùng solver `f0a5e76`) | `50138447924` | 1.662 | 4 |
+| P2-D1 `722c09f` | `50203580016` | 1.666 | 6 |
+| BT1-1 `7d5374c` | `50233531080` | **1.674** | 6 |
+| L1b `a33484d` | `50248910545` | 1.669 | 6 |
+
+Ở 3 s, cả `7d5374c` và `a33484d` đều đạt 6. Thụt lùi của 1b chỉ thấy khi có đủ thời gian (TL ≥ 10 s).
+
+### 6.3 A/B cục bộ 72 file `stress` + `adversarial` (4 luồng, TL 10 s)
+
+| So sánh | Hợp lệ | File khác nhau | Ghi chú |
+|---|---|---|---|
+| `6ff63ee` → `722c09f` | 72/72 | `stress_36` 4 → 8, `stress_16` +1, `adv_09` +1 | `adv_02` 11.565 ↔ 3.996 trên **cả hai** bản: Stage 1 không tất định |
+| `7d5374c` → `a33484d` | 72/72 | `stress_36` 8 → 7, `stress_16` 19 → 20, `stress_28` 19 → 18 | Chạy lại 3 lượt: `stress_16`, `stress_28` là nhiễu; `stress_36` thụt thật |
+
+---
+
+## 7. Thay đổi của v13.5 theo commit
+
+| Commit | Mã việc | Thay đổi | Kết quả đo |
+|---|---|---|---|
+| `155e160` | P1-C1, M-E, P1-V | `--dir`: từ chối thư mục ra trùng thư mục vào, xóa file ra cũ, timeout tiến trình con. `tools/layout_metrics.py` (S0–S4, S6). `render_svg.py` đúng tỷ lệ, vạch `used_max_x`. CI: bước `--dir`, input `solver_ref`, tập `pcs650_arc`. | 10/10 test bin; `layout_metrics.py` khớp số độc lập trên 1.000 nghiệm (§3 báo cáo P0) |
+| `6ff63ee` | P1 | `layout_metrics.py` vào job `aggregate-report` (cài `shapely`); baseline `strat120` 3 lượt cho V9 / v13.2 / v13.4 | Run `50181682168` in mục "Layout geometry", 36 file mảnh cong |
+| `722c09f` | P2-D1 | `FinalsOrSpecial` không vùng lỗi, không lattice: chỉ `w % 5 ∈ {1, 4}` sang bandit (≥ 6 worker); giữ `w0` cho V12 (≤ 5 worker). Trace theo worker. | `stress_36` 4 → 8; `strat120` `D = −3`, `B = 3` (PASS) |
+| `7d5374c` | BT1 bước 1 | Bỏ nhánh `w2 = LatticeSeed` lặp lại; `w2` rơi xuống `TailFrontier` | `strat120` `D = +3`, `B = 4`; `pcs650_arc` `D = +1`, `B = 4`; `709` 27 → 28 cục bộ |
+| `3d0b1a1` | Lớp 1a | `plan_stage2_roster` là nơi duy nhất chia slot Stage 2; router nhận `group` / `has_defects`; trace `roster`; test snapshot 140 tổ hợp | Không đổi hành vi (snapshot khớp); 117 test pass |
+| `a33484d` | Lớp 1b | Bandit không lấy slot `Compress`, `LatticeSeed` đầu, `StripShrink` đầu (khi không lattice); bỏ `reserved_compress`; 1 worker chạy V12 ở epoch 0; test bất biến | `strat120` `D = −1`, `B = 3` (PASS); `stress_36` 8 → 7 (4 luồng) |
+
+Code thay đổi từ `f0a5e76` tới `a33484d` (solver, tools, CI): 8 file, +888 / −90 dòng. Toàn bộ `fabric-nest/src/` có 47.351 dòng Rust; riêng `solver/` khoảng 36.900 dòng.
+
+**Cấu trúc 2 engine song song ở Stage 2** *(sửa lần 2)*. Đây là lý do việc chia slot tĩnh liên tục va chạm (D1, Lớp 1b):
+
+| Phần | File chính (số dòng) | Vai trò |
+|---|---|---|
+| Stage 1 (dùng chung) | `lattice.rs` (6.541), `strip_pack.rs` (2.954), `strip_pack_v9.rs` (2.314) | Lưới 32 biến thể, xếp dải; sinh hạt giống cho Stage 2 |
+| Stage 2, engine V12 | `sparrow.rs` (5.864) | 8 loại worker (`StripShrink`, `LatticeSeed`, `JostleLns`, `TailFrontier`, `Compress`, …), loss GLS trên `LayoutState` |
+| Stage 2, engine V13 | `router.rs` (872), `sparrow_ng.rs` (1.699), `cde/` (3.896) | Bandit với các tay SparrowNG / PeriodicCylinder / SeamTailExcavate, chạy trên Exact-CDE riêng |
+
+- Hai engine chạy cùng lúc trong một level. `plan_stage2_roster` chia worker cho hai bên theo nhóm bài (`SetGroup`) và số luồng.
+- Hai engine dùng hai bộ dựng trạng thái và hai cơ chế đếm khác nhau (bandit không đếm `shared.evals`).
+- Mỗi luật chia slot tĩnh chỉ đúng cho một phần các bài: D1 xuất hiện khi V13 lấy hết slot; `stress_36` tụt khi Lớp 1b trả một slot về `Compress` của V12.
+
+---
+
+## 8. Chia slot Stage 2 (Lớp 1) và vấn đề đang chờ quyết định
+
+Roster 4 luồng (CI), `base_n = 20`, `prev_len = 0,9 L`. Chữ cái: `B` bandit V13, `S` StripShrink, `L` LatticeSeed, `J` JostleLns, `C` Compress, `T` TailFrontier.
+
+| Nhóm | Lattice | `f0a5e76` / `722c09f` | `7d5374c` / `3d0b1a1` | `a33484d` |
+|---|---|---|---|---|
+| 5 nhóm thường | không | `SBJC` | `SBJC` | `SBJC` |
+| 5 nhóm thường | có | `LBJC` (riêng `CrystalBand` epoch 0: `LSJC`) | như trái | như trái |
+| `FinalsOrSpecial`, không vùng lỗi | không | `BBBB` (`f0a5e76`) → `SBBB` (`722c09f`) | `SBBB` | **`SBBC`** |
+| `FinalsOrSpecial`, không vùng lỗi | có | `LBBB` | `LBBB` | **`LBBC`** |
+| `FinalsOrSpecial`, có vùng lỗi | không | `BBBB` | `BBBB` | `BBBB` |
+
+Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mảnh, không phải `CrystalBand`), `w2` là `LatticeSeed` lặp lại ở `f0a5e76` / `722c09f`, rồi đổi thành `TailFrontier` từ `7d5374c`.
+
+**Vấn đề của 1b:**
+- `stress_36` thuộc `FinalsOrSpecial`, không lattice.
+- Ở `7d5374c`, mức `n = 8` được giải sau 1,44 s, nhờ 3 worker bandit.
+- Ở `a33484d`, `w3` là `Compress`. Thanh chéo dài gần bằng tấm nên `Compress` chỉ rút 5.998 → 5.994 mm, không worker nào giải được `n = 8` trong 9,4 s.
+- Bất biến "luôn giữ `Compress` khi `base_n ≥ 4`" của lộ trình 4 lớp mâu thuẫn với bài D1.
+
+**Ba hướng:**
+1. Bỏ bảo vệ `Compress` cho riêng `FinalsOrSpecial` (khuyên dùng; nhóm này về `SBBB` / `LBBB`, 5 nhóm khác giữ bất biến).
+2. Chỉ bảo vệ `Compress` khi layout còn rút ngắn được (luật mới, cần A/B riêng).
+3. Giữ `a33484d`, chấp nhận `stress_36` = 7.
+
+Ở 8 / 12 / 20 luồng, 1b đổi thêm một số slot (bảng §7f của báo cáo P0). CI chỉ có 4 luồng nên chưa đo được các thay đổi này.
+
+---
+
+## 9. Chất lượng code và test
+
+| Hạng mục | Tình trạng |
+|---|---|
+| Test | 118 test chạy, 2 `ignored`, tất cả pass khi chạy tuần tự (`--test-threads=1`). |
+| Test nhạy tải (có từ trước v13.5) | `parses_all_1000_train_files_under_2_seconds`, `stage1_soft_cap_respects_time_limit...`, `achieves_over_90_percent_utilization...`, `solve_lattice_bands_set_000020...` có thể fail khi chạy song song dưới tải; pass khi chạy tuần tự. |
+| Golden | `classic_variants_match_v9_golden` (biến thể 0..21) giữ trùng bit. |
+| Test mới v13.5 | `dir_mode_creates_missing_output_dir`, `dir_mode_timed_out_child_fails_with_empty_fallback`, `stage2_roster_matches_snapshot`, `stage2_roster_keeps_core_v12_slots`. |
+| Hợp lệ | Mọi lượt CI đo trong báo cáo này: 0 dòng FAIL. Mọi A/B cục bộ: 72/72 hợp lệ. |
+| Thời gian | Max trên CI: 105,59 s (`strat120`, `a33484d`); 105,62 s (`pcs650_arc`, `7d5374c`). Dưới luật TL + 1 s, nhưng số lượt `> 105,2 s` tăng mạnh từ `7d5374c` (lỗi `TailFrontier`, §4.4). |
+| `cargo fmt` | Repo chưa sạch `fmt` từ trước (ví dụ `cde/layout.rs`); v13.5 không chạy `fmt` toàn bộ để tránh diff lớn. |
+| Bài lớn (M-F) | 67.690 mảnh: tổng 104,9–105,7 s; verify khoảng 1,1 µs/mảnh. Chưa đo 100k mảnh và trên CI. |
+
+---
+
+## 10. Đối chiếu mục tiêu plan v13.5 (§0)
+
+| Chỉ số | v13.4a-rc | Mục tiêu sau P2 | Mục tiêu sau P4 | Hiện tại (v13.5) |
+|---|---:|---:|---:|---|
+| Tổng `n` full 1.000 | 18.759 | ≥ 18.800 | ≥ 18.880 | **Chưa đo.** `strat120` ngang v13.4a-rc. |
+| File `< 80%` | 403 | ≤ 385 | ≤ 350 | Chưa đo full. `strat120`: 39 file `< 80%` (bằng v13.4a-rc). |
+| `stress_36` | 4 | ≥ 8 | ≥ 8 | **Đạt 8** ở `722c09f` / `7d5374c` (4 luồng cục bộ); 7 ở `a33484d`. CI 3 s: 6. |
+| Thua V13_CI vượt nhiễu | chưa đo | 0 | 0 | Chưa đo full. |
+| `drop_last25` TB | 6,3 điểm | ≤ 5,0 | ≤ 3,5 | Chưa đo lại (cần full). |
+| File có khe mép ≥ 30 mm | 35 | ≤ 15 | ≤ 10 | Chưa đo lại; P2-S3 chưa làm. |
+| Lệch `n` giữa 2 lượt cùng seed | khoảng 2,5% | đo | 0 | `strat120`: 3–16 / 120 file dao động giữa 3 lượt (2,5–13%); Lớp 3 chưa làm. |
+| *(Thêm, sửa lần 1)* `holdout` tổng `n` / file `≥ 80%` | 2.125 / 47 | không có trong plan | không có trong plan | Chưa đo v13.5. Đề xuất đưa `holdout` (nhất là `low_n_many_types`) vào cổng đo của mọi bản sửa thuật toán lớn. |
+| *(Thêm)* Số lượt `> 105,2 s` | 2 / 360 (`strat120`) | không có trong plan | không có trong plan | **68 / 360** (`a33484d`): lỗi §4.4 |
+| *(Thêm)* Thời gian TB (tie-break) | 105,04 s | không có trong plan | không có trong plan | Không đổi. `--early-stop` chưa đo. |
+
+**Về mốc 18.880 (sửa lần 1).**
+- Oracle là `max(V7, V9, V10)` lấy từng file. Mốc này gộp hai thứ: lợi thế phần cứng của kho V9 audit (máy khác, 18.781 so với V9_CI 18.701), và nhiễu dương ±1 khi lấy max qua 3 bản.
+- Chưa đo trên cùng code `f0a5e76` thì 4 vCPU thua 20 luồng bao nhiêu bộ. M-D (12 luồng, 18 file) cho thấy 4/7 file D2 tăng 1 bộ.
+- Vì vậy, dùng 18.880 trên CI 4 vCPU làm điều kiện "đột phá" có thể đặt kỳ vọng quá cao. Nên tách mục tiêu cho CI 4 vCPU khỏi mục tiêu cho máy thi 20 luồng sau khi đo được độ chênh phần cứng.
+- `7d5374c` chỉ đổi nhánh ≤ 5 worker, nên **không có tác dụng trên máy thi 20 luồng**. Ngược lại, `a33484d` đổi roster ở 12 / 20 luồng nhưng chưa đo lượt nào ở các mức đó.
+
+---
+
+## 11. Khuyết điểm còn mở
+
+| Mã | Mô tả | Trạng thái |
+|---|---|---|
+| D2 / S6 | Hạt giống `n+1` dài hơn tấm 0,06–3% nhưng Stage 2 không nén được (`926`: +3,7 mm; `792`: +14,3 mm) | BT1 bước 1 xong; bước 2 (nới ngưỡng 650 cho `build_excavated_frontier_seed`, nâng `excavate.rs`) chưa làm |
+| D3 | Thua kho V9 audit 22 bộ | Trên cùng CI, v13.4 hơn V9 (`D = +14`). Nhiều khả năng do phần cứng; cần máy 20 luồng (hoãn) |
+| D5 | Đua song song ở Stage 2: worker khóa trước thắng | Lớp 3 chưa làm |
+| S0 | Mảnh cong `H_stack` trong extended `22..31` | P2-S0 chưa làm |
+| S3a / S3b | Dải trần mảnh cong; khe mép khớp `W` | Chưa làm |
+| S5 | Khuôn lặp | Chưa làm |
+| Ngân sách Stage 1 | `stage1_soft_cap` (22%) chỉ cắt probe 1A / 1B / 1D, không giới hạn `1C + 1E` | Lớp 2 chưa làm |
+| `adv_02` | Stage 1 không tất định (11.565 ↔ 3.996) | Chưa sửa |
+| Nguồn kho `V9_audit` | Chưa xác nhận commit sinh ra | Chưa làm |
+| P1-V | Ảnh SVG mới chưa soi bằng mắt | Chưa làm |
+| **Deadline `TailFrontier`** *(sửa lần 1)* | Kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét (§4.4) | **Chưa sửa; ưu tiên cao** (luật 2 phút → `n = 0`) |
+| **D4 `low_n_many_types`** *(sửa lần 1)* | `holdout`: 1/30 file `≥ 80%`, util TB 72,70% (§3.1) | Chưa có việc nào trong v13.5 nhắm vào nhóm này |
+| Bài ngoài dải `train/` *(sửa lần 1)* | Đề chấm có thể có tới 30 loại, 256 đỉnh, hình tròn. Repo chỉ có `stress` / `adversarial` (72 file tổng hợp) cho dải này. | Chưa có tập đo lớn cho dải này |
+| Lõi tối ưu bị kẹt *(sửa lần 1)* | `926`: hạt giống `n+1` dư 3,7 mm, chạy 80–91 s ở 180–300 nghìn lượt/s vẫn không nén được. Chưa phân tích vì sao local search kẹt (thiếu bước dịch cụm / xoay lớn, hay bước lưới của `loss.rs` / coordinate descent). | Chưa điều tra |
+| Tie-break thời gian *(sửa lần 1)* | Mọi file chạy khoảng 105 s, kể cả file đã bế tắc từ sớm. Nếu tổng `WA` bằng đội khác thì thua về thời gian. | `--early-stop` có sẵn, chưa đo |
+| Chia slot tĩnh *(sửa lần 1)* | Bảng luật tĩnh theo nhóm không bao được mọi bài (1b tụt `stress_36`). Hướng gốc: worker như `Compress` tự nhường CPU khi không rút thêm được chiều dài sau vài giây. | Ghi nhận; chưa làm |
+| Vệ sinh project *(sửa lần 1)* | Git vẫn track `fabric-nest/target/release/fabric-nest.exe` (đang sửa ở working tree). 4 test nhạy tải fail khi chạy song song mặc định. Các thư mục `analysis_v13_2/`, `analysis_v13_4_svg/`, `best_layouts_svg/` và một số tài liệu cũ (`docs/plan_v13_3.md`, `docs/report_v13_3*.md`, …) chưa track và chưa vào `.gitignore` (`out_*`, `ab_in` đã được ignore). | Chưa làm |
+
+---
+
+## 12. Bước tiếp theo
+
+*(Sửa lần 1: đổi thứ tự theo bản đánh giá độc lập. Lộ trình 4 lớp cũ để Lớp 2 / Lớp 3 trước các việc sinh điểm; bản đánh giá đề xuất rút gọn hai lớp này.)*
+
+1. **Một commit gọn, chặn hai lỗi:**
+   - sửa Lớp 1b theo hướng 1 (bỏ bảo vệ `Compress` cho riêng `FinalsOrSpecial`, để `stress_36` về 8);
+   - vá deadline `TailFrontier` (§4.4), để số lượt `> 105,2 s` về mức của `f0a5e76`.
+
+   Cổng: `strat120` × 3 và `pcs650_arc` × 3 (`stat_gate` cùng đếm lượt chậm), `stress_36` cục bộ 4 luồng.
+2. **Rút gọn Lớp 2:**
+   - Trace đã in mốc từng stage (`[trace] reach STAGE …`). Chỉ cần thêm 1 dòng tóm tắt thời gian `1C / 1E / 1A / 1B / 1D / S2` nếu thiếu.
+   - Chưa viết lại `Stage1Budget`.
+3. **Hoãn Lớp 3 (chọn nghiệm tất định)**, trừ khi nhiễu chặn việc đọc A/B.
+4. **Đi thẳng vào việc sinh điểm** có tác dụng ở cả 4 và 20 luồng; mỗi việc 1 commit + `stat_gate` 3 lượt:
+   - BT1 bước 2 (nới ngưỡng 650 của `build_excavated_frontier_seed`, nâng `excavate.rs`);
+   - P2-S0;
+   - P2-S3b / S3a;
+   - P2-S5.
+5. **Đưa `holdout` vào cổng đo** của mọi bản sửa thuật toán lớn. Theo dõi riêng `low_n_many_types` và các bài có mảnh tròn.
+6. **Đo `--early-stop`** cho tie-break thời gian: tổng `n` có đổi không, và tiết kiệm bao nhiêu giây.
+7. **Full 1.000 file + `holdout` + `stress` trên CI.** Chỉ chạy máy 20 luồng khi full CI có **cải thiện đột phá** (theo §8 mục 3 của báo cáo P0). Mốc "đột phá" cần tính tới độ chênh phần cứng (§10).
+
+   *Đề xuất ngưỡng số (sửa lần 3; chờ người dùng chốt, vì §8 mục 3 của báo cáo P0 là quyết định của người dùng):*
+   - `strat120` × 3 lượt: `stat_gate` PASS với `D > B` so với baseline 3 lượt đã có;
+   - **1 lượt full** 1.000 file trên CI đạt **`≥ +50` bộ** so với 18.759, tức **`≥ 18.809`** (vùng chắc chắn vượt nhiễu, xem cơ sở bên dưới);
+   - `holdout` không âm;
+   - không file nào vượt 2 phút.
+
+   Không dùng `stat_gate` trên full: mốc `f0a5e76` mới có 1 lượt full (`49957745936`). Muốn có `stat_gate` full phải chạy thêm 5 lượt (2 cho mốc, 3 cho bản mới). Ngưỡng `+30` (18.789) chỉ dùng được nếu chấp nhận chạy đủ 3 lượt full mỗi bên.
+
+   Cơ sở của con số 30:
+   - Trên `strat120`, `B` từ 3 đến 11 (§4.3).
+   - Nhân với `√(1.000 / 120) ≈ 2,9`, ngưỡng nhiễu ước cho full là khoảng 9–32 bộ.
+   - Vì vậy `+30` nằm ở mép trên của nhiễu, còn `+50` (18.809) vượt chắc chắn.
+   - Cách nhân này là ước lượng: nhiễu thật của full chỉ biết khi chạy 3 lượt full.
+
+**Quyết định của người dùng** *(sửa lần 3; người dùng đã chốt 2026-12-18)*:
+
+| # | Câu hỏi | Quyết định |
+|---|---|---|
+| a | Sửa Lớp 1b theo hướng 1 (bỏ bảo vệ `Compress` cho riêng `FinalsOrSpecial`), gộp chung commit với bản vá deadline `TailFrontier`? | **Đồng ý** (§8, §4.4) |
+| b | Ngưỡng mở khóa chạy máy 20 luồng: `+30` (cần 3 lượt full mỗi bên) hay `+50` (1 lượt full + `strat120` × 3)? | **`+50`**: `strat120` × 3 `D > B` và 1 lượt full `≥ 18.809`, `holdout` không âm, không file nào quá 2 phút |
+
+---
+
+## 13. Nguồn số liệu
+
+| Dữ liệu | Nguồn |
+|---|---|
+| Full 1.000, `holdout`, `stress`, `adversarial` v13.4a-rc | Run `49957745936`, `49957729938`, `49957735641`, `49957740677`; [report_v13_4a_ci.md](report_v13_4a_ci.md) |
+| V9_CI full | Run `49149553345` (build `aa80def`) |
+| `strat120` V9 / v13.2 / v13.4a-rc | `bench/v13_5_baseline/strat120_{57dca4e,2054139,f0a5e76}_r{0,1,2}.csv` |
+| `strat120` `722c09f` | Run `50203592912`, `50203605055`, `50203617011`; `bench/v13_5_d1/` |
+| `strat120` `7d5374c` | Run `50233544204`, `50233555975`, `50233566416`; `bench/v13_5_bt1/` |
+| `strat120` `a33484d` | Run `50248923387`, `50248948384`, `50248972477`; `bench/v13_5_l1/` |
+| `pcs650_arc` v13.4a-rc | Run `50138554362`, `50138567482`, `50138580544`; `bench/v13_5_baseline/pcs650_arc_f0a5e76_r*.csv` |
+| `pcs650_arc` `7d5374c` | Run `50233578368`, `50233589161`, `50233600812`; `bench/v13_5_bt1/` |
+| `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
+| `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
+| Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

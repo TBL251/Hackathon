@@ -3,6 +3,7 @@
 - Ngày: 2026-12-18.
 - Cơ sở: `feat/v13.4` @ `f0a5e76`. Code và công cụ ở commit `155e160`, tài liệu ở `c5aa7f7`, cả hai trên `feat/v13.5`. Các phần §7, §8 và đính chính (sửa lần 1) được thêm sau hai commit đó.
 - *Sửa lần 1 (2026-12-18), theo bản đánh giá độc lập:* sửa nhãn `0f5c308` thành V6; chạy lại M-A bằng `stat_gate.py`; hạ trạng thái các mục chưa đủ tiêu chí đóng của plan.
+- *Sửa lần 3 (2026-12-18):* đồng bộ với [report_v13_5_status.md](report_v13_5_status.md) (sửa lần 1): ghi lỗi tràn deadline của `TailFrontier`, cập nhật dòng M-D ở §1, §8 mục 4 và mục 8–9.
 - Máy đo: máy cục bộ Windows, 12 luồng. Khác CI (4 vCPU) và máy thi (20 luồng).
 - Plan: [plan_v13_5.md](plan_v13_5.md) rev 4.
 
@@ -14,7 +15,7 @@
 | **M-E** bộ đo | **Xong** (sửa lần 2) | `tools/layout_metrics.py` tự kiểm khớp (§3). `floor_report.py --report --sol-dir` in mục "Layout geometry" đủ 6 chỉ số; job `aggregate-report` của CI đã truyền `--sol-dir` và cài `shapely` (thiếu `shapely` thì mục này ghi "skipped", không chặn CI). |
 | **M-C** bisect D1 | **Xong**, còn 2 việc nhỏ | Lỗi có từ `dc43f80` (V13). **Không phải hồi quy của v13.4** (§4). Chưa xác nhận SHA của V11.3_CI qua lịch sử workflow; `00b9e83` mới đo 1 lượt. |
 | **M-F** đo C2 | **Đóng theo luật TL + 1 s**, có giới hạn | Bài 67.690 mảnh: tổng 104,9–105,7 s. **Không làm P1-C2.** Chưa đo ở 100k mảnh, chưa đo trên CI 4 vCPU (§5). |
-| **M-D** trace | **Xong một phần** (18/138 file) | Stage 2 có hạt giống `n+1` rất gần `L` nhưng nén không xong (§6). **Thiếu:** `strat120`; số epoch Stage 2; worker thắng; `run_tail_frontier_worker` / `smart_insert_set_into_layout` có chạy không (tiên quyết của P2-D2/BT1). Chỉ 1 lượt, 12 luồng. |
+| **M-D** trace | **Xong một phần** (18/138 file) | Stage 2 có hạt giống `n+1` rất gần `L` nhưng nén không xong (§6). **Thiếu:** `strat120`; số epoch Stage 2; worker thắng. Chỉ 1 lượt, 12 luồng. *(Sửa lần 3)* Trace theo worker trên 4 luồng đã làm ở §7c: `TailFrontier` / `SmartInSheet` không chạy trên ≤ 5 worker; `TailFrontier` được bật ở `7d5374c` (§7d). |
 | **P1-V** `render_svg.py` | **Xong** (sửa lần 2) | Khung đúng tỷ lệ; tiêu đề 48; ghi `util`, `used_max_x`, `tail`; vạch `used_max_x`; nét 1,8. **Màu:** mảnh của một bộ trải gần hết tấm (bbox trung vị 5.835/6.000 mm), nên tô màu đồ thị kề theo bộ không giải được. Đã đổi sang mỗi bộ một màu riêng (hue bước góc vàng, 3 mức sáng): 60 bộ đầu không trùng màu nào. Chưa soi lại ảnh bằng mắt. |
 | **P1-E** đính chính | **Xong** (sửa lần 2) | `report_v13_4_full_1000.md`, `report_v13_4a_ci.md` (gồm câu RAM dòng 66), `remediation_plan_v13_4.md` (3 chỗ: `cli.time_limit`; mốc đo `R` trên đa giác; link `constructive.rs#L2530` là test, hàm thật `try_append_sets_into_tail_and_cavities`). Sửa bằng ghi chú đính chính ngay tại chỗ. |
 | CI | **Xong**, đã chạy | Thêm bước `--dir` (10 file, TL 3); input `solver_ref` (build commit cũ để A/B); tập `pcs650_arc` (46 file). Run push `50138447924` xanh, gồm cả bước `--dir`. |
@@ -261,7 +262,7 @@ Kết quả `tools/stat_gate.py`:
 - `709` tăng 27 → 28; ba file còn lại bằng nhau.
 - File D2 có `JostleLns` ở `w2` không bị ảnh hưởng.
 
-**`stat_gate` trên CI** (TL 105 s, 3 lượt mỗi bên; mọi file OK; `tmax` 105,45 s / 105,62 s):
+**`stat_gate` trên CI** (TL 105 s, 3 lượt mỗi bên; mọi file OK; `tmax` 105,45 s / 105,62 s). *(Sửa lần 3)* `tmax` dưới TL + 1 s nhưng số lượt `> 105,2 s` tăng từ 2/360 lên 61/360 (`strat120`) và từ 1/138 lên 60/138 (`pcs650_arc`): lỗi tràn deadline của `TailFrontier`, xem [report_v13_5_status.md](report_v13_5_status.md) §4.4.
 
 | Tập | Run | Tổng | Mốc so sánh | `D` | `B` | `k+` / `k-` | Kết quả |
 |---|---|---|---|---|---|---|---|
@@ -331,13 +332,34 @@ Kết quả `tools/stat_gate.py`:
 - Trên CI 4 luồng, chỉ bài `FinalsOrSpecial` không có vùng lỗi đổi hành vi. `strat120` có ít bài loại này, nên A/B `strat120` chủ yếu kiểm không thụt lùi.
 - Các thay đổi ở 8/12/20 luồng chưa đo được trên CI.
 
+**Kết quả `a33484d`:**
+
+| Phép đo | Kết quả |
+|---|---|
+| CI `strat120` × 3 (`50248923387`, `50248948384`, `50248972477`) | Tổng 2.507 / 2.508 / 2.512; 120/120 OK; `tmax` 105,59 s |
+| `stat_gate` so với `7d5374c` | **PASS**, `D = −1`, `B = 3`, `k+`/`k-` 0/1 |
+| CI stress 52 file, 3 s/file (run push `50248910545`) | `stress_36` = 6, bằng `7d5374c` |
+| Cục bộ 72 file `stress` + `adversarial`, 4 luồng, TL 10 s | Mọi file hợp lệ. Lệch ±1 ở `stress_16` và `stress_28` là nhiễu (chạy lại 3 lượt chồng nhau). |
+| `stress_36`, 4 luồng | **Thụt lùi ổn định.** `7d5374c`: TL 10 s 8/8/8/8, TL 30 s 8/8. `a33484d`: TL 10 s 7/8/7/7, TL 30 s 7/7. |
+
+- **Gốc `stress_36`:**
+  - Roster 4 luồng đổi `SBBB` → `SBBC`.
+  - Ở `7d5374c`, mức `n = 8` được giải sau 1,44 s, nhờ có 3 worker bandit.
+  - Ở `a33484d`, `w3 = Compress` chỉ rút chiều dài 5.998 → 5.994. Thanh chéo dài gần bằng tấm nên không rút được; không worker nào giải được `n = 8` trong 9,4 s.
+- **Kết luận:**
+  - Bất biến "luôn giữ `Compress` khi `base_n ≥ 4`" mâu thuẫn với bài D1.
+  - `Compress` chỉ có ích khi layout còn rút ngắn được.
+  - Cần chọn hướng trước khi sang Lớp 2.
+- CSV: `bench/v13_5_l1/strat120_a33484d_r{0,1,2}.csv`.
+
 ## 8. Việc còn lại cần người dùng quyết định
 
 1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).
 2. ~~M-A bước 1 trên CI~~: xong (§7).
 3. **Hoãn chạy local / máy thật 20 luồng (M-A 20 luồng và M-B):** chỉ chạy local khi bản mới **chạy full trên GitHub CI** (1.000 file) và đạt **cải thiện đột phá** so với các bản đã chạy trên GitHub CI (mốc `v13.4a-rc` 18.759, `V9_CI` 18.701 ở run `49149553345`; tham chiếu mốc đột phá ở `plan_v13_5.md` §0). Không chạy local khi mới chỉ đo `strat120` hoặc khi mức cải thiện trên full CI chưa đột phá. Khi chạy M-A 20 luồng sau này, dùng `57dca4e` (solver cuối của V9), **không chạy `0f5c308`** (§7b). Còn chưa xác nhận commit sinh kho `V9_audit` (`output_web/results_1000_Hackathon-v7v9`). Theo §7b, v13.4 đã hơn V9 trên CI (`D = +14 > B = 11`).
-4. **A/B S0 trên nền `f0a5e76`:** cần sửa code solver (vá `try_indices`). Chờ bạn đồng ý.
+4. **A/B S0:** cần sửa code solver (vá `try_indices` / `H_stack` trên extended `22..31`). *(Sửa lần 3)* Nền A/B nay là commit mới nhất trên `feat/v13.5`, không còn là `f0a5e76`. Thứ tự việc theo [report_v13_5_status.md](report_v13_5_status.md) §12.
 5. ~~Bổ sung M-D (trace theo worker)~~: xong cho 7 file D2 và 4 file S1 (§7c). Chưa trace toàn bộ `strat120`.
 6. ~~Hoàn tất P1~~: xong (sửa lần 2).
 7. ~~P2-D1~~: xong (`722c09f`, §7c). `stress_36` 4 → 8; `strat120` PASS (`D = −3`, `B = 3`).
-8. ~~BT1 bước 1~~: xong (`7d5374c`, §7d). `strat120` `D = +3` (`B = 4`). Bước tiếp theo đổi theo lộ trình 4 lớp: gom chia slot Stage 2 (Lớp 1), khóa ngân sách Stage 1 (Lớp 2), khóa chọn nghiệm (Lớp 3), rồi mới tới BT1 bước 2 và P2-S0/S3 (Lớp 4).
+8. ~~BT1 bước 1~~: xong (`7d5374c`, §7d). `strat120` `D = +3` (`B = 4`). Bước tiếp theo đổi theo lộ trình 4 lớp: gom chia slot Stage 2 (Lớp 1), khóa ngân sách Stage 1 (Lớp 2), khóa chọn nghiệm (Lớp 3), rồi mới tới BT1 bước 2 và P2-S0/S3 (Lớp 4). *(Sửa lần 3)* `7d5374c` gây lỗi tràn deadline `TailFrontier`, chưa vá.
+9. **Lớp 1a / 1b** (`3d0b1a1`, `a33484d`, §7e–§7f): 1b làm `stress_36` 8 → 7. Thứ tự việc tiếp theo đã đổi theo bản đánh giá độc lập: sửa 1b hướng 1 + vá deadline `TailFrontier` trong 1 commit, rút gọn Lớp 2 / Lớp 3, rồi đi thẳng vào việc sinh điểm ([report_v13_5_status.md](report_v13_5_status.md) §12).

@@ -707,10 +707,15 @@ pub fn should_route_worker_to_v13_bandit(
 ) -> bool {
     let group = profile.classify_group(n_target);
     if group == SetGroup::FinalsOrSpecial {
+        // Without defect zones keep V12 slots (incl. the `StripShrink` band) even when no lattice seed exists:
+        // Sparrow-NG alone stalls on sheet-length beams (`stress_36`: 4 sets at 0 evals/s vs 8 with V12, P2-D1).
+        let all_bandit = !has_lattice_seed && profile.defect_area_ratio > 0.0;
         return if num_workers <= 5 {
-            w_id > 0 || !has_lattice_seed
+            w_id > 0 || all_bandit
+        } else if has_lattice_seed || all_bandit {
+            w_id % 5 != 0 || all_bandit
         } else {
-            w_id % 5 != 0 || !has_lattice_seed
+            w_id % 5 == 1 || w_id % 5 == 4
         };
     }
     if num_workers == 1 {

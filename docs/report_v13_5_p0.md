@@ -35,7 +35,7 @@
 | `c5aa7f7` | `docs/plan_v13_5.md`, `docs/report_v13_5_p0.md`, `docs/report_v13_4_full_test_defects.md` | Plan rev 4, báo cáo này, báo cáo khuyết điểm (sửa lần 4) |
 | `c5aa7f7` | `docs/plan_v13_4.md`, `docs/remediation_plan_v13_4.md`, `docs/report_v13_4_svg_visual.md` | Tài liệu của người khác, commit nguyên trạng |
 
-`layout_metrics.py` chưa nối vào CI vì cần `shapely`. Muốn nối thì thêm `pip install shapely` vào job `aggregate-report`.
+`layout_metrics.py` đã nối vào CI ở `6ff63ee`: job `aggregate-report` cài `shapely`, rồi gọi `floor_report.py --sol-dir` để in mục hình học S0–S4.
 
 ## 3. M-E: tự kiểm bộ đo trên 1.000 nghiệm `v13.4`
 
@@ -164,7 +164,7 @@ Kiểm định lại bằng `tools/stat_gate.py` (sửa lần 1). Trước đây
 1. **`0f5c308` là V6, không phải V9.**
    - Thứ tự trong `git log`: `0f5c308` (12/12) < `027aff2` (V7) < `5fc68b0` (V9 chiral) < … < `57dca4e`.
    - Solver cuối của V9 là `57dca4e`. Commit `64be715` chỉ đổi tài liệu. Giữa `57dca4e` và V10 (`214e1c3`) không có commit solver nào khác.
-   - Run `49094183560` build `57dca4e` (`headSha`), nhưng đây là run kiểm chứng 45 bộ (22 bộ khó cộng 25 bộ phân tầng, theo `64be715:tasks/todo.md`). **Không phải** run 1.000 file cho ra con số `V9_CI = 18.701`. Run ID của run 1.000 file đó chưa đối chiếu.
+   - Run `49094183560` build `57dca4e` (`headSha`), nhưng đây là run kiểm chứng 45 bộ (22 bộ khó cộng 25 bộ phân tầng, theo `64be715:tasks/todo.md`). **Không phải** run 1.000 file cho ra con số `V9_CI = 18.701`. Run 1.000 file đó là `49149553345` (xem §7b).
    - Nhãn sai này có từ `plan_v13_5.md` §3 M-A. Plan đã yêu cầu tra lịch sử workflow để chốt SHA của V9_CI, nhưng mình chưa làm bước đó.
 2. **Kết quả mới, lấy từ code: V9 thật cũng không có nhánh xoay vòng.**
    - `git log -S'ci + variant + band_pos'` chỉ trả về `a4fc5b1` (thêm) và `5fc68b0` (bỏ).

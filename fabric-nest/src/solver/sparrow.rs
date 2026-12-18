@@ -1469,6 +1469,7 @@ pub fn run_stage2_portfolio(
                     .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
                     .wrapping_add((w_id as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
                     ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03);
+                let w_start = Instant::now();
 
                 if crate::solver::router::should_route_worker_to_v13_bandit(
                     profile,
@@ -1509,6 +1510,15 @@ pub fn run_stage2_portfolio(
                         shared.found_valid.store(true, Ordering::Release);
                         shared.epoch_stop.store(true, Ordering::Release);
                     }
+                    if trace {
+                        eprintln!(
+                            "[trace] worker n={} epoch={} w={} kind=V13Bandit ran {:.2}s",
+                            n_target,
+                            epoch,
+                            w_id,
+                            w_start.elapsed().as_secs_f64()
+                        );
+                    }
                     return;
                 }
 
@@ -1537,6 +1547,16 @@ pub fn run_stage2_portfolio(
                     &mut rng,
                     &shared,
                 );
+                if trace {
+                    eprintln!(
+                        "[trace] worker n={} epoch={} w={} kind={:?} ran {:.2}s",
+                        n_target,
+                        epoch,
+                        w_id,
+                        kind,
+                        w_start.elapsed().as_secs_f64()
+                    );
+                }
             });
             shared
                 .winner

@@ -1,5 +1,6 @@
 # Báo cáo tình trạng project `fabric-nest` (v13.5, `feat/v13.5` @ `a33484d`)
 
+- *Sửa lần 5 (2026-12-19):* thêm §14, kết quả CI của plan v13.6 Phase A (`06faa12`): bản vá deadline `TailFrontier` đạt cổng; cập nhật §0, §11, §13.
 - Ngày: 2026-12-18. *Sửa lần 3 (cùng ngày), theo bản đánh giá thứ ba:* §12 bước 7 dùng `strat120` × 3 cộng 1 lượt full `≥ 18.809` (mốc full chỉ có 1 lượt); thêm bảng quyết định ở cuối §12 (người dùng đã chốt: hướng 1 cho 1b, ngưỡng `+50`).
 - *Sửa lần 2 (cùng ngày), theo bản đánh giá thứ hai:* sửa câu về `L × W` ở §1a / §1b theo đúng mục "Giới hạn" của đề; thêm cấu trúc 2 engine ở §7; thêm đề xuất ngưỡng số cho bước chạy máy 20 luồng ở §12.
 - *Sửa lần 1 (cùng ngày), theo bản đánh giá độc lập:* thêm luật thi theo đề gốc (§1a), lỗi tràn deadline của `TailFrontier` (§4.4), kiểm 9 file dao động (§4.5), `holdout` / D4 (§3.1), tie-break thời gian, phân biệt Vòng loại và Chung kết (§1b), vệ sinh project (§11). Mọi khẳng định của bản đánh giá đã được kiểm lại trên code, CSV và file đề; các chỗ lệch được ghi rõ.
@@ -18,7 +19,7 @@
 | v13.5 tốt hơn ở đâu | **D1 (`stress_36`)**: 4 → 8 bộ trên 4 luồng (cục bộ, TL 10–30 s) ở `722c09f` và `7d5374c`; trên CI (3 s/file) 4 → 6. Tổng 52 file `stress` ở 3 s: 1.662 → 1.674 (`7d5374c`). Độ bền: chế độ `--dir`, công cụ đo hình học, trace theo worker. |
 | v13.4 so với V9 trên cùng CI | **v13.4 hơn có ý nghĩa thống kê:** `strat120` `D = +14 > B = 11`, 15 file thắng / 1 thua. Full 1.000 file: +58 bộ (18.759 so với 18.701). |
 | Khoảng cách tới mục tiêu | Mục tiêu sau P4: ≥ 18.880 (bằng Oracle). Còn thiếu **121 bộ** so với 18.759. Chưa có số full mới. Lưu ý: Oracle gộp cả lợi thế phần cứng của kho V9 audit và nhiễu dương qua 3 bản, nên đây là mốc lạc quan cho CI 4 vCPU (§10). |
-| Lỗi mới phát hiện | **`TailFrontier` tràn deadline** (từ `7d5374c`): số lượt `> 105,2 s` trên `strat120` tăng từ 2/360 lên 61/360 (`7d5374c`) và 68/360 (`a33484d`); trên `pcs650_arc` từ 1/138 lên 60/138. Gốc: worker chỉ kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét góc (§4.4). Chưa sửa. |
+| Lỗi mới phát hiện | **`TailFrontier` tràn deadline** (từ `7d5374c`): số lượt `> 105,2 s` trên `strat120` tăng từ 2/360 lên 61/360 (`7d5374c`) và 68/360 (`a33484d`); trên `pcs650_arc` từ 1/138 lên 60/138. Gốc: worker chỉ kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét góc (§4.4). **Đã sửa ở `78de7d2`** (sửa lần 5): còn 1/360 và 1/138 (§14). |
 | Điểm yếu ngoài `train/` | `holdout` (150 file, L/W thay đổi, có mảnh tròn): util TB 77,77%, chỉ 47/150 file `≥ 80%`. Nhóm `low_n_many_types` (D4): 1/30 file `≥ 80%`, util TB 72,70% (§3.1). v13.5 chưa đo lại `holdout`. |
 | Hướng đi của v13.5 | 4 commit đổi solver (`722c09f`, `7d5374c`, `3d0b1a1`, `a33484d`) chưa tăng `strat120`. Các đầu mục sinh điểm (BT1 bước 2, P2-S0, P2-S3, P2-S5) chưa làm. |
 | Việc đang chờ quyết định | Lớp 1b (`a33484d`) làm `stress_36` giảm 8 → 7 ổn định (4 luồng). Đề xuất: bỏ bảo vệ `Compress` cho riêng nhóm `FinalsOrSpecial`, gộp chung commit với bản vá deadline `TailFrontier` (§8, §12). |
@@ -445,7 +446,7 @@ Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mả
 | `adv_02` | Stage 1 không tất định (11.565 ↔ 3.996) | Chưa sửa |
 | Nguồn kho `V9_audit` | Chưa xác nhận commit sinh ra | Chưa làm |
 | P1-V | Ảnh SVG mới chưa soi bằng mắt | Chưa làm |
-| **Deadline `TailFrontier`** *(sửa lần 1)* | Kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét (§4.4) | **Chưa sửa; ưu tiên cao** (luật 2 phút → `n = 0`) |
+| **Deadline `TailFrontier`** *(sửa lần 1)* | Kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét (§4.4) | **Đã sửa (`78de7d2`, §14).** Còn 1 lượt `pcs650_arc` 105,68 s (`set_000169`, lặp lại 2 lượt kia ở 105,06 / 105,04 s) |
 | **D4 `low_n_many_types`** *(sửa lần 1)* | `holdout`: 1/30 file `≥ 80%`, util TB 72,70% (§3.1) | Chưa có việc nào trong v13.5 nhắm vào nhóm này |
 | Bài ngoài dải `train/` *(sửa lần 1)* | Đề chấm có thể có tới 30 loại, 256 đỉnh, hình tròn. Repo chỉ có `stress` / `adversarial` (72 file tổng hợp) cho dải này. | Chưa có tập đo lớn cho dải này |
 | Lõi tối ưu bị kẹt *(sửa lần 1)* | `926`: hạt giống `n+1` dư 3,7 mm, chạy 80–91 s ở 180–300 nghìn lượt/s vẫn không nén được. Chưa phân tích vì sao local search kẹt (thiếu bước dịch cụm / xoay lớn, hay bước lưới của `loss.rs` / coordinate descent). | Chưa điều tra |
@@ -500,6 +501,28 @@ Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mả
 
 ---
 
+## 14. Kết quả plan v13.6 Phase A (`06faa12`) *(sửa lần 5)*
+
+Commit: `78de7d2` (A1 + A2: vá deadline `TailFrontier`, bỏ bảo vệ `Compress` cho `FinalsOrSpecial`), `faf1209` (A3: CI báo lượt chậm, bước `stress_36` TL 10 s, input `early_stop`), `06faa12` (A4). Đo trên CI, so với `7d5374c`.
+
+| Cổng (plan v13.6 §A1+A2) | Ngưỡng | `7d5374c` | `06faa12` | Đạt |
+|---|---|---|---|---|
+| `strat120` × 3: `stat_gate` | PASS | — | **PASS**, `D = −2`, `B = 3`, `k+ / k− = 0 / 2` | Có |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 61/360 | **1/360** (`set_000731`, 105,22 s) | Có |
+| `strat120`: max thời gian | `≤ 105,45 s` | 105,45 s | **105,22 s** | Có |
+| `pcs650_arc` × 3: lượt `> 105,2 s` | `≤ 3/138` | 60/138 | **1/138** | Có |
+| `pcs650_arc`: `stat_gate` | không âm | — | PASS, `D = +1`, `B = 7` (1 file cờ thua: `set_000926` 33 → 32) | Có |
+| VALID | 100% | 360 + 138 | 360/360 + 138/138 | Có |
+
+- Tổng `strat120` 3 lượt: 2.507 / 2.511 / 2.505 (`7d5374c`: 2.510 / 2.507 / 2.510). Tổng `pcs650_arc`: 1.297 / 1.297 / 1.294 (`7d5374c`: 1.301 / 1.296 / 1.294).
+- Dòng "Time overrun" mới trong báo cáo aggregate: `strat120` p90 105,09 s, `>TL+0,5 s` = 0/120 cả 3 lượt; `pcs650_arc` 1 lượt có `1/46 >TL+0,5 s` (cảnh báo).
+- **Lượt chậm còn lại:** `set_000169` (`pcs650_arc`) 105,68 s ở 1 lượt; 2 lượt kia 105,06 / 105,04 s; `7d5374c` 105,35 / 105,10 / 105,18 s. Vẫn dưới 120 s của đề, nhưng chưa rõ do runner hay còn một đường thiếu kiểm deadline.
+- **`stress_36` trên CI chưa về 8:** bước TL 10 s báo `n = 7` (cảnh báo `< 8`); `stress` 3 s cho `n = 5` (`a33484d`: 6, `7d5374c`: 6). Cục bộ 4 luồng TL 10 s vẫn 8 / 8 / 8. Runner 4 vCPU chậm hơn máy cục bộ; chưa có mốc TL 10 s CI của bản cũ để so. Tổng 52 file `stress` 3 s: 1.663 (`a33484d`: 1.669, `7d5374c`: 1.674, `f0a5e76`: 1.662).
+
+Kết luận: cổng Phase A đạt. Hai điểm mở: lượt 105,68 s của `set_000169` và `stress_36` trên CI.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -512,6 +535,7 @@ Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mả
 | `strat120` `a33484d` | Run `50248923387`, `50248948384`, `50248972477`; `bench/v13_5_l1/` |
 | `pcs650_arc` v13.4a-rc | Run `50138554362`, `50138567482`, `50138580544`; `bench/v13_5_baseline/pcs650_arc_f0a5e76_r*.csv` |
 | `pcs650_arc` `7d5374c` | Run `50233578368`, `50233589161`, `50233600812`; `bench/v13_5_bt1/` |
+| `strat120` / `pcs650_arc` `06faa12` (v13.6 A) | Run push `50337021625`, `50337068748`, `50337094367` / `50337122794`, `50337149103`, `50337175632`; `bench/v13_6_a/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

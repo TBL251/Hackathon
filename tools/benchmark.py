@@ -80,6 +80,7 @@ def main():
     ap.add_argument("--time-limit", type=float, default=105.0)
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--early-stop", action="store_true", help="pass --early-stop to the solver (tie-break A/B, plan_v13_6 D2)")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--shard", type=str, default=None, help="1-indexed shard k/m, e.g. 1/4")
     ap.add_argument("--csv", type=Path, default=None)
@@ -122,6 +123,8 @@ def main():
         ]
         if args.threads is not None:
             cmd += ["--threads", str(args.threads)]
+        if args.early_stop:
+            cmd.append("--early-stop")
         cmd += [str(in_file), str(out_file)]
 
         t0 = time.perf_counter()

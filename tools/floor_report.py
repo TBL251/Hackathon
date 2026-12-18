@@ -272,6 +272,16 @@ def run_report(args) -> int:
     peaks = [float(r["peak_mb"]) for r in raw_rows.values() if r.get("peak_mb")]
     mem = f" | Peak memory: max `{max(peaks):.0f} MB` (mean `{statistics.mean(peaks):.0f} MB`)" if peaks else ""
     lines.append(f"- Valid solutions: `{valid_cnt}/{cnt}` | Max elapsed: `{max(times):.2f}s` (mean `{statistics.mean(times):.2f}s`){mem}")
+    if args.time_limit is not None:
+        # Deadline overruns hide behind a fine-looking max (TailFrontier, report_v13_5_status §4.4).
+        tl = args.time_limit
+        t_p90 = sorted(times)[min(cnt - 1, int(0.9 * cnt))]
+        over2 = sum(1 for t in times if t > tl + 0.2)
+        over5 = sum(1 for t in times if t > tl + 0.5)
+        warn = " | **WARNING: runs over TL + 0.5 s**" if over5 else ""
+        lines.append(
+            f"- Time overrun: p90 `{t_p90:.2f}s` | `>TL+0.2s` = `{over2}/{cnt}` | `>TL+0.5s` = `{over5}/{cnt}`{warn}"
+        )
     lines.append(f"- Total complete sets (`total_n`): `{tot_n:,}` | Total waste (`WA`): `{tot_wa:,.2f} mm^2`")
     lines.append(
         f"- Utilization: mean `{statistics.mean(utils_pct):.2f}%` | median `{statistics.median(utils_pct):.2f}%` "

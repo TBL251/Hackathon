@@ -41,6 +41,11 @@ on:
         required: false
         type: string
         default: ""
+      early_stop:
+        description: "Run the solver with --early-stop (time tie-break A/B, plan_v13_6 D2)"
+        required: false
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -182,6 +187,16 @@ jobs:
               sys.exit(1)
           PY
 
+      # Warn-only until the 10 s result is confirmed on this runner (plan_v13_6 A3); 3 s runs only reach 6.
+      - name: "stress_36 long-beam check (TL 10 s, warn below 8)"
+        run: |
+          f=stress_tests/stress_36_n1_diagonal_long_beam.json
+          ./fabric-nest/target/release/fabric-nest --time-limit 10 --seed 42 "$f" /tmp/s36.json | tee /tmp/s36.log
+          ./fabric-nest/target/release/fabric-nest --verify-only "$f" /tmp/s36.json
+          n=$(sed -n 's/.*| n=\([0-9]*\).*/\1/p' /tmp/s36.log | tail -1)
+          echo "- stress_36 at TL 10 s: \`n = ${n:-?}\` (target >= 8)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${n:-0}" -lt 8 ]; then echo "::warning::stress_36 reached n=${n:-?} (< 8) at TL 10 s"; fi
+
   benchmark-shard:
     name: "Benchmark (${{ inputs.subset || 'strat120' }}) Shard ${{ matrix.shard }}/20"
     needs: quick-verify
@@ -231,6 +246,9 @@ jobs:
             --holdout-dir holdout \
             --out-dir "$IN_DIR"
 
+          EXTRA=""
+          if [ "${{ inputs.early_stop }}" = "true" ]; then EXTRA="--early-stop"; fi
+
           python3 tools/benchmark.py \
             --bin fabric-nest/target/release/fabric-nest \
             --input-dir "$IN_DIR" \
@@ -238,6 +256,7 @@ jobs:
             --shard "${{ matrix.shard }}/20" \
             --time-limit "$TL" \
             --seed 42 \
+            $EXTRA \
             --csv "$OUT/shard_${{ matrix.shard }}.csv"
 
           for jf in "$OUT/json"/*.json; do
@@ -272,6 +291,7 @@ jobs:
         run: |
           SUBSET="${{ inputs.subset }}"
           SUBSET="${SUBSET:-strat120}"
+          TL="${{ inputs.time_limit }}"
           MERGED="/tmp/v10_${SUBSET}_results"
           IN_DIR="/tmp/bench_in"
           mkdir -p "$MERGED/json" "$MERGED/images"
@@ -295,6 +315,7 @@ jobs:
             --input-dir "$IN_DIR" \
             --sol-dir "$MERGED/json" \
             --summary-out "$MERGED/summary.md" \
+            --time-limit "${TL:-105}" \
             --hard-time-cap 120.0
           cat "$MERGED/summary.md" >> "$GITHUB_STEP_SUMMARY"
 

@@ -1856,6 +1856,9 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // --- STAGE 1C: Dedicated Uncontested Lattice Cell Synthesis + Multi-Band V7 Nesting ---
     // Running 1C with full Rayon threads before 1A prevents 4-vCPU starvation where 1C timed out mid-angle-sweep.
     let now_s1c = Instant::now();
+    // Stage marks for the `[trace] stage1_timing` summary: 1C, 1E, 1A, 1A-pro, 1B, 1D, end of Stage 1, end of Stage 2.
+    let mut tm = [0.0f64; 8];
+    tm[0] = start.elapsed().as_secs_f64();
     let cell_max = if safe_secs >= 25.0 { 12.0 } else { 7.20 };
     let cell_cap =
         Duration::from_secs_f64((safe_secs * 0.11 * thread_scale).clamp(0.20, cell_max));
@@ -1946,6 +1949,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1E:", start.elapsed().as_secs_f64(), best_n);
     }
+    tm[1] = start.elapsed().as_secs_f64();
     // --- STAGE 1E: Continuous Exact-Contour Skyline + Bidirectional Jostle Metaheuristic ---
     // Targets multi-type / low-to-medium-`n` garment sets (`n <= 20` or `util < 83%`) where mixed
     // chiral/self-pair bricks & left-right Jostle oscillation eliminate inter-band boundary tax.
@@ -1994,6 +1998,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1A:", start.elapsed().as_secs_f64(), best_n);
     }
+    tm[2] = start.elapsed().as_secs_f64();
     // --- STAGE 1A: Parallel Periodic Strip Tiling (skip when 1C already locked dense multi-set bands) ---
     let cur_util = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     // Soft cap on total Stage 1 wall-clock AFTER 1C and 1E finish untouched: when 1C+1E already consumed >= 22%
@@ -2046,6 +2051,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     // Dynamically routed to `ConcaveFragmented` & low-`n` sub-79.5% sets while preserving full Stage 2 on `HighPieceCrystal`.
     let cur_util_pro = ((best_n as f64) * problem.set_area()) / problem.sheet_area().max(1.0);
     let now_pro = Instant::now();
+    tm[3] = start.elapsed().as_secs_f64();
     let eff_dl = post_solve_deadline(best_n);
     let pro_n_cap = if prep.regime == ProblemRegime::ConcaveFragmented {
         15.0
@@ -2121,6 +2127,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1B:", start.elapsed().as_secs_f64(), best_n);
     }
+    tm[4] = start.elapsed().as_secs_f64();
     // --- STAGE 1B: Parallel Global Multi-Set Constructive Packing (boosted on ConcaveFragmented sets!) ---
     let now_after_tiling = Instant::now();
     let eff_dl = post_solve_deadline(best_n);
@@ -2168,6 +2175,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!("[trace] reach {} at {:.2}s (best_n={})", "STAGE 1D:", start.elapsed().as_secs_f64(), best_n);
     }
+    tm[5] = start.elapsed().as_secs_f64();
     // --- STAGE 1D: Exact Mixed-Set Tail-Box, Frontier Excavation & Large-Cavity Appender ---
     let now_tail = Instant::now();
     let eff_dl = post_solve_deadline(best_n);
@@ -2203,6 +2211,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
     }
 
     let n_stage1 = best_n;
+    tm[6] = start.elapsed().as_secs_f64();
     if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
         eprintln!(
             "[trace] stage1 n={} (n_max_strict={}, used_max_x={:.1}) at {:.2}s",
@@ -2241,6 +2250,7 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         );
         best_sol = s2_sol;
     }
+    tm[7] = start.elapsed().as_secs_f64();
 
     // Final independent safety audit: fall back to verified Stage 1 or snapshot rather than returning empty.
     // On `is_huge` runs, Stage 2 is skipped so `best_sol` is unmodified since Stage 1 verified it (`best_s1_rep`);
@@ -2280,6 +2290,23 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         }
         select_final(problem, final_cands)
     };
+
+    if std::env::var_os("FABRIC_NEST_TRACE").is_some() {
+        let total = start.elapsed().as_secs_f64();
+        eprintln!(
+            "[trace] stage1_timing pre={:.2} 1C={:.2} 1E={:.2} 1A={:.2} 1A-pro={:.2} 1B={:.2} 1D={:.2} S2={:.2} final={:.2} total={:.2}",
+            tm[0],
+            tm[1] - tm[0],
+            tm[2] - tm[1],
+            tm[3] - tm[2],
+            tm[4] - tm[3],
+            tm[5] - tm[4],
+            tm[6] - tm[5],
+            tm[7] - tm[6],
+            total - tm[7],
+            total
+        );
+    }
 
     SolveOutcome {
         solution: safe_sol,

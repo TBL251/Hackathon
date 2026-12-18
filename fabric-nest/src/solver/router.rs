@@ -695,21 +695,18 @@ pub fn run_v13_bandit_worker(
 /// while strictly preserving 4/4 V12 workers in `epoch == 0` when a tight crystal seed (`<= 1.065 * L`) exists on 4-vCPU CI.
 #[allow(clippy::too_many_arguments)]
 pub fn should_route_worker_to_v13_bandit(
-    profile: &SetProfile,
+    group: SetGroup,
+    has_defects: bool,
     w_id: usize,
     num_workers: usize,
-    n_target: usize,
     epoch: u64,
     has_lattice_seed: bool,
     has_very_close_crystal: bool,
-    prev_len: f64,
-    sheet_l: f64,
 ) -> bool {
-    let group = profile.classify_group(n_target);
     if group == SetGroup::FinalsOrSpecial {
         // Without defect zones keep V12 slots (incl. the `StripShrink` band) even when no lattice seed exists:
         // Sparrow-NG alone stalls on sheet-length beams (`stress_36`: 4 sets at 0 evals/s vs 8 with V12, P2-D1).
-        let all_bandit = !has_lattice_seed && profile.defect_area_ratio > 0.0;
+        let all_bandit = !has_lattice_seed && has_defects;
         return if num_workers <= 5 {
             w_id > 0 || all_bandit
         } else if has_lattice_seed || all_bandit {
@@ -722,7 +719,6 @@ pub fn should_route_worker_to_v13_bandit(
         return epoch > 0 || !has_very_close_crystal;
     }
     if num_workers <= 5 {
-        let _ = (prev_len, sheet_l);
         if w_id != 1 {
             return false;
         }

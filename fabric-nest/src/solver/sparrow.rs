@@ -36,6 +36,64 @@ enum WorkerKind {
     Compress,
 }
 
+/// What one Stage 2 worker slot runs at a given level/epoch.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Stage2Slot {
+    V13Bandit,
+    V12(WorkerKind),
+}
+
+/// Everything the Stage 2 slot split depends on (no geometry, so the roster is a pure function).
+#[derive(Copy, Clone, Debug)]
+struct RosterCtx {
+    group: crate::solver::profile::SetGroup,
+    has_defects: bool,
+    num_workers: usize,
+    base_n: usize,
+    num_specs: usize,
+    total_pieces: usize,
+    regime: ProblemRegime,
+    has_lattice: bool,
+    has_close_crystal: bool,
+    has_very_close_crystal: bool,
+    epoch: u64,
+    prev_len: f64,
+    sheet_l: f64,
+}
+
+/// Single place that decides every Stage 2 slot: the V13 bandit router first, then the V12 worker kind.
+fn plan_stage2_roster(c: &RosterCtx) -> Vec<Stage2Slot> {
+    (0..c.num_workers)
+        .map(|w_id| {
+            if crate::solver::router::should_route_worker_to_v13_bandit(
+                c.group,
+                c.has_defects,
+                w_id,
+                c.num_workers,
+                c.epoch,
+                c.has_lattice,
+                c.has_very_close_crystal,
+            ) {
+                Stage2Slot::V13Bandit
+            } else {
+                Stage2Slot::V12(assign_worker_kind(
+                    w_id,
+                    c.num_workers,
+                    c.base_n,
+                    c.num_specs,
+                    c.total_pieces,
+                    c.regime,
+                    c.has_lattice,
+                    c.has_close_crystal,
+                    c.epoch,
+                    c.prev_len,
+                    c.sheet_l,
+                ))
+            }
+        })
+        .collect()
+}
+
 struct LevelShared {
     found_valid: AtomicBool,
     /// Unified level/epoch stop flag flipped whenever `found_valid` or stagnation triggers so V13 & legacy workers exit together.
@@ -1464,6 +1522,24 @@ pub fn run_stage2_portfolio(
                 publish_shortest_prev: Some(&publish_prev_fn),
                 report_shrink_progress: Some(&report_shrink_fn),
             };
+            let roster = plan_stage2_roster(&RosterCtx {
+                group: lvl_group,
+                has_defects: profile.defect_area_ratio > 0.0,
+                num_workers,
+                base_n: best_n,
+                num_specs: prep.pieces.len(),
+                total_pieces,
+                regime: prep.regime,
+                has_lattice: has_lattice || !shared.lattice_seeds.is_empty(),
+                has_close_crystal,
+                has_very_close_crystal,
+                epoch,
+                prev_len,
+                sheet_l,
+            });
+            if trace {
+                eprintln!("[trace] roster n={} epoch={} group={:?}: {:?}", n_target, epoch, lvl_group, roster);
+            }
             (0..num_workers).into_par_iter().for_each(|w_id| {
                 let seed = base_seed
                     .wrapping_add((n_target as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -1471,70 +1547,49 @@ pub fn run_stage2_portfolio(
                     ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03);
                 let w_start = Instant::now();
 
-                if crate::solver::router::should_route_worker_to_v13_bandit(
-                    profile,
-                    w_id,
-                    num_workers,
-                    n_target,
-                    epoch,
-                    has_lattice || !shared.lattice_seeds.is_empty(),
-                    has_very_close_crystal,
-                    prev_len,
-                    sheet_l,
-                ) {
-                    if let Some((_arm, win_insts, win_sol)) =
-                        crate::solver::router::run_v13_bandit_worker(
-                            compiled,
-                            profile,
-                            prep,
-                            &bandit,
-                            bridge,
-                            prev_layout,
-                            &shared.lattice_seeds,
-                            n_target,
-                            epoch,
-                            w_id,
-                            seed,
-                            shared.hard_deadline,
-                            &shared.epoch_stop,
-                            shared.cancel.as_deref(),
-                        )
-                    {
-                        let mut guard = shared
-                            .winner
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if guard.is_none() {
-                            *guard = Some((win_insts, win_sol));
+                let kind = match roster[w_id] {
+                    Stage2Slot::V12(kind) => kind,
+                    Stage2Slot::V13Bandit => {
+                        if let Some((_arm, win_insts, win_sol)) =
+                            crate::solver::router::run_v13_bandit_worker(
+                                compiled,
+                                profile,
+                                prep,
+                                &bandit,
+                                bridge,
+                                prev_layout,
+                                &shared.lattice_seeds,
+                                n_target,
+                                epoch,
+                                w_id,
+                                seed,
+                                shared.hard_deadline,
+                                &shared.epoch_stop,
+                                shared.cancel.as_deref(),
+                            )
+                        {
+                            let mut guard = shared
+                                .winner
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if guard.is_none() {
+                                *guard = Some((win_insts, win_sol));
+                            }
+                            shared.found_valid.store(true, Ordering::Release);
+                            shared.epoch_stop.store(true, Ordering::Release);
                         }
-                        shared.found_valid.store(true, Ordering::Release);
-                        shared.epoch_stop.store(true, Ordering::Release);
+                        if trace {
+                            eprintln!(
+                                "[trace] worker n={} epoch={} w={} kind=V13Bandit ran {:.2}s",
+                                n_target,
+                                epoch,
+                                w_id,
+                                w_start.elapsed().as_secs_f64()
+                            );
+                        }
+                        return;
                     }
-                    if trace {
-                        eprintln!(
-                            "[trace] worker n={} epoch={} w={} kind=V13Bandit ran {:.2}s",
-                            n_target,
-                            epoch,
-                            w_id,
-                            w_start.elapsed().as_secs_f64()
-                        );
-                    }
-                    return;
-                }
-
-                let kind = assign_worker_kind(
-                    w_id,
-                    num_workers,
-                    best_n,
-                    prep.pieces.len(),
-                    total_pieces,
-                    prep.regime,
-                    has_lattice || !shared.lattice_seeds.is_empty(),
-                    has_close_crystal,
-                    epoch,
-                    prev_len,
-                    sheet_l,
-                );
+                };
                 let mut rng = StdRng::seed_from_u64(seed);
 
                 run_single_worker(
@@ -5220,6 +5275,204 @@ mod tests {
     use super::*;
     use crate::io::read_problem_str;
     use crate::solver::loss::sheet_boundary_loss;
+
+    /// One line per (workers, group, lattice, defects, epoch): the roster as one letter per slot.
+    fn roster_matrix() -> String {
+        use crate::solver::profile::SetGroup::*;
+        let mut out = String::new();
+        for nw in [1usize, 4, 8, 12, 20] {
+            for group in [FinalsOrSpecial, GiantMacroLowN, CrystalBand, UltraDense650, DeepConcave, BalancedHetero] {
+                for lat in [false, true] {
+                    // `classify_group` returns `FinalsOrSpecial` whenever defects exist.
+                    for def in if group == FinalsOrSpecial { vec![false, true] } else { vec![false] } {
+                        for epoch in [0u64, 1] {
+                            let roster = plan_stage2_roster(&RosterCtx {
+                                group,
+                                has_defects: def,
+                                num_workers: nw,
+                                base_n: 20,
+                                num_specs: 12,
+                                total_pieces: 400,
+                                regime: ProblemRegime::Balanced,
+                                has_lattice: lat,
+                                has_close_crystal: lat,
+                                has_very_close_crystal: lat,
+                                epoch,
+                                prev_len: 5_400.0,
+                                sheet_l: 6_000.0,
+                            });
+                            let s: String = roster
+                                .iter()
+                                .map(|slot| match slot {
+                                    Stage2Slot::V13Bandit => 'B',
+                                    Stage2Slot::V12(WorkerKind::StripShrink) => 'S',
+                                    Stage2Slot::V12(WorkerKind::PeriodicBlock) => 'P',
+                                    Stage2Slot::V12(WorkerKind::LatticeSeed) => 'L',
+                                    Stage2Slot::V12(WorkerKind::JostleLns) => 'J',
+                                    Stage2Slot::V12(WorkerKind::SmartInSheet) => 'I',
+                                    Stage2Slot::V12(WorkerKind::TailFrontier) => 'T',
+                                    Stage2Slot::V12(WorkerKind::FromScratch) => 'F',
+                                    Stage2Slot::V12(WorkerKind::Compress) => 'C',
+                                })
+                                .collect();
+                            out += &format!("{nw} {group:?} lat={} def={} e={epoch} {s}\n", lat as u8, def as u8);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Locks the current Stage 2 slot split (Layer 1a refactor must not change it; 1b edits this snapshot on purpose).
+    #[test]
+    fn stage2_roster_matches_snapshot() {
+        let got = roster_matrix();
+        assert_eq!(got, ROSTER_SNAPSHOT, "roster changed:\n{got}");
+    }
+
+    const ROSTER_SNAPSHOT: &str = concat!(
+        "1 FinalsOrSpecial lat=0 def=0 e=0 T\n",
+        "1 FinalsOrSpecial lat=0 def=0 e=1 T\n",
+        "1 FinalsOrSpecial lat=0 def=1 e=0 B\n",
+        "1 FinalsOrSpecial lat=0 def=1 e=1 B\n",
+        "1 FinalsOrSpecial lat=1 def=0 e=0 T\n",
+        "1 FinalsOrSpecial lat=1 def=0 e=1 T\n",
+        "1 FinalsOrSpecial lat=1 def=1 e=0 T\n",
+        "1 FinalsOrSpecial lat=1 def=1 e=1 T\n",
+        "1 GiantMacroLowN lat=0 def=0 e=0 B\n",
+        "1 GiantMacroLowN lat=0 def=0 e=1 B\n",
+        "1 GiantMacroLowN lat=1 def=0 e=0 T\n",
+        "1 GiantMacroLowN lat=1 def=0 e=1 B\n",
+        "1 CrystalBand lat=0 def=0 e=0 B\n",
+        "1 CrystalBand lat=0 def=0 e=1 B\n",
+        "1 CrystalBand lat=1 def=0 e=0 T\n",
+        "1 CrystalBand lat=1 def=0 e=1 B\n",
+        "1 UltraDense650 lat=0 def=0 e=0 B\n",
+        "1 UltraDense650 lat=0 def=0 e=1 B\n",
+        "1 UltraDense650 lat=1 def=0 e=0 T\n",
+        "1 UltraDense650 lat=1 def=0 e=1 B\n",
+        "1 DeepConcave lat=0 def=0 e=0 B\n",
+        "1 DeepConcave lat=0 def=0 e=1 B\n",
+        "1 DeepConcave lat=1 def=0 e=0 T\n",
+        "1 DeepConcave lat=1 def=0 e=1 B\n",
+        "1 BalancedHetero lat=0 def=0 e=0 B\n",
+        "1 BalancedHetero lat=0 def=0 e=1 B\n",
+        "1 BalancedHetero lat=1 def=0 e=0 T\n",
+        "1 BalancedHetero lat=1 def=0 e=1 B\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=0 SBBB\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=1 SBBB\n",
+        "4 FinalsOrSpecial lat=0 def=1 e=0 BBBB\n",
+        "4 FinalsOrSpecial lat=0 def=1 e=1 BBBB\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=0 LBBB\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=1 LBBB\n",
+        "4 FinalsOrSpecial lat=1 def=1 e=0 LBBB\n",
+        "4 FinalsOrSpecial lat=1 def=1 e=1 LBBB\n",
+        "4 GiantMacroLowN lat=0 def=0 e=0 SBJC\n",
+        "4 GiantMacroLowN lat=0 def=0 e=1 SBJC\n",
+        "4 GiantMacroLowN lat=1 def=0 e=0 LBJC\n",
+        "4 GiantMacroLowN lat=1 def=0 e=1 LBJC\n",
+        "4 CrystalBand lat=0 def=0 e=0 SBJC\n",
+        "4 CrystalBand lat=0 def=0 e=1 SBJC\n",
+        "4 CrystalBand lat=1 def=0 e=0 LSJC\n",
+        "4 CrystalBand lat=1 def=0 e=1 LBJC\n",
+        "4 UltraDense650 lat=0 def=0 e=0 SBJC\n",
+        "4 UltraDense650 lat=0 def=0 e=1 SBJC\n",
+        "4 UltraDense650 lat=1 def=0 e=0 LBJC\n",
+        "4 UltraDense650 lat=1 def=0 e=1 LBJC\n",
+        "4 DeepConcave lat=0 def=0 e=0 SBJC\n",
+        "4 DeepConcave lat=0 def=0 e=1 SBJC\n",
+        "4 DeepConcave lat=1 def=0 e=0 LBJC\n",
+        "4 DeepConcave lat=1 def=0 e=1 LBJC\n",
+        "4 BalancedHetero lat=0 def=0 e=0 SBJC\n",
+        "4 BalancedHetero lat=0 def=0 e=1 SBJC\n",
+        "4 BalancedHetero lat=1 def=0 e=0 LBJC\n",
+        "4 BalancedHetero lat=1 def=0 e=1 LBJC\n",
+        "8 FinalsOrSpecial lat=0 def=0 e=0 TBJIBSBC\n",
+        "8 FinalsOrSpecial lat=0 def=0 e=1 TBJIBSBC\n",
+        "8 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBB\n",
+        "8 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBB\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=0 TBBBBSBB\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=1 TBBBBSBB\n",
+        "8 FinalsOrSpecial lat=1 def=1 e=0 TBBBBSBB\n",
+        "8 FinalsOrSpecial lat=1 def=1 e=1 TBBBBSBB\n",
+        "8 GiantMacroLowN lat=0 def=0 e=0 TBJBSBPC\n",
+        "8 GiantMacroLowN lat=0 def=0 e=1 TBJBSBPC\n",
+        "8 GiantMacroLowN lat=1 def=0 e=0 TBJBSBLC\n",
+        "8 GiantMacroLowN lat=1 def=0 e=1 TBJBSBLC\n",
+        "8 CrystalBand lat=0 def=0 e=0 TBJIBSPC\n",
+        "8 CrystalBand lat=0 def=0 e=1 TBJIBSPC\n",
+        "8 CrystalBand lat=1 def=0 e=0 TBJIBSLC\n",
+        "8 CrystalBand lat=1 def=0 e=1 TBJIBSLC\n",
+        "8 UltraDense650 lat=0 def=0 e=0 TBJBSSBC\n",
+        "8 UltraDense650 lat=0 def=0 e=1 TBJBSSBC\n",
+        "8 UltraDense650 lat=1 def=0 e=0 TBJBSSBC\n",
+        "8 UltraDense650 lat=1 def=0 e=1 TBJBSSBC\n",
+        "8 DeepConcave lat=0 def=0 e=0 TBJBSBPC\n",
+        "8 DeepConcave lat=0 def=0 e=1 TBJBSBPC\n",
+        "8 DeepConcave lat=1 def=0 e=0 TBJBSBLC\n",
+        "8 DeepConcave lat=1 def=0 e=1 TBJBSBLC\n",
+        "8 BalancedHetero lat=0 def=0 e=0 TBJIBSBC\n",
+        "8 BalancedHetero lat=0 def=0 e=1 TBJIBSBC\n",
+        "8 BalancedHetero lat=1 def=0 e=0 TBJIBSBC\n",
+        "8 BalancedHetero lat=1 def=0 e=1 TBJIBSBC\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=0 TBTJBIBSSBPB\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=1 TBTJBIBSSBPB\n",
+        "12 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBB\n",
+        "12 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBB\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=0 TBBBBIBBBBLB\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=1 TBBBBIBBBBLB\n",
+        "12 FinalsOrSpecial lat=1 def=1 e=0 TBBBBIBBBBLB\n",
+        "12 FinalsOrSpecial lat=1 def=1 e=1 TBBBBIBBBBLB\n",
+        "12 GiantMacroLowN lat=0 def=0 e=0 TBTBJBSBSBPC\n",
+        "12 GiantMacroLowN lat=0 def=0 e=1 TBTBJBSBSBPC\n",
+        "12 GiantMacroLowN lat=1 def=0 e=0 TBTBJBSBSBLC\n",
+        "12 GiantMacroLowN lat=1 def=0 e=1 TBTBJBSBSBLC\n",
+        "12 CrystalBand lat=0 def=0 e=0 TBTJBISBSPPC\n",
+        "12 CrystalBand lat=0 def=0 e=1 TBTJBISBSPPC\n",
+        "12 CrystalBand lat=1 def=0 e=0 TBTJBISBSLLC\n",
+        "12 CrystalBand lat=1 def=0 e=1 TBTJBISBSLLC\n",
+        "12 UltraDense650 lat=0 def=0 e=0 TBTBJIBSBPPC\n",
+        "12 UltraDense650 lat=0 def=0 e=1 TBTBJIBSBPPC\n",
+        "12 UltraDense650 lat=1 def=0 e=0 TBTBJIBSBLLC\n",
+        "12 UltraDense650 lat=1 def=0 e=1 TBTBJIBSBLLC\n",
+        "12 DeepConcave lat=0 def=0 e=0 TBTBJBSBSBPC\n",
+        "12 DeepConcave lat=0 def=0 e=1 TBTBJBSBSBPC\n",
+        "12 DeepConcave lat=1 def=0 e=0 TBTBJBSBSBLC\n",
+        "12 DeepConcave lat=1 def=0 e=1 TBTBJBSBSBLC\n",
+        "12 BalancedHetero lat=0 def=0 e=0 TBTJBIBSSBPC\n",
+        "12 BalancedHetero lat=0 def=0 e=1 TBTJBIBSSBPC\n",
+        "12 BalancedHetero lat=1 def=0 e=0 TBTJBIBSSBLC\n",
+        "12 BalancedHetero lat=1 def=0 e=1 TBTJBIBSSBLC\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPB\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPB\n",
+        "20 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBBBBBBBBBB\n",
+        "20 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBBBBBBBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=0 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=1 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=1 e=0 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=1 e=1 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 GiantMacroLowN lat=0 def=0 e=0 TBTBJBJBIBSBSBSBPBPC\n",
+        "20 GiantMacroLowN lat=0 def=0 e=1 TBTBJBJBIBSBSBSBPBPC\n",
+        "20 GiantMacroLowN lat=1 def=0 e=0 TBTBJBJBIBSBSBSBLBPC\n",
+        "20 GiantMacroLowN lat=1 def=0 e=1 TBTBJBJBIBSBSBSBLBPC\n",
+        "20 CrystalBand lat=0 def=0 e=0 TBTTBJJBIIBSSBSPBPPC\n",
+        "20 CrystalBand lat=0 def=0 e=1 TBTTBJJBIIBSSBSPBPPC\n",
+        "20 CrystalBand lat=1 def=0 e=0 TBTTBJJBIIBSSBSLBLPC\n",
+        "20 CrystalBand lat=1 def=0 e=1 TBTTBJJBIIBSSBSLBLPC\n",
+        "20 UltraDense650 lat=0 def=0 e=0 TBTBJJBJBISBSBSPBPPC\n",
+        "20 UltraDense650 lat=0 def=0 e=1 TBTBJJBJBISBSBSPBPPC\n",
+        "20 UltraDense650 lat=1 def=0 e=0 TBTBJJBJBISBSBSLBLPC\n",
+        "20 UltraDense650 lat=1 def=0 e=1 TBTBJJBJBISBSBSLBLPC\n",
+        "20 DeepConcave lat=0 def=0 e=0 TBTBJBJBIBSBSBSBPBPC\n",
+        "20 DeepConcave lat=0 def=0 e=1 TBTBJBJBIBSBSBSBPBPC\n",
+        "20 DeepConcave lat=1 def=0 e=0 TBTBJBJBIBSBSBSBLBPC\n",
+        "20 DeepConcave lat=1 def=0 e=1 TBTBJBJBIBSBSBSBLBPC\n",
+        "20 BalancedHetero lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPC\n",
+        "20 BalancedHetero lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPC\n",
+        "20 BalancedHetero lat=1 def=0 e=0 TBTTBJBJIBSBSSBLBLPC\n",
+        "20 BalancedHetero lat=1 def=0 e=1 TBTTBJBJIBSBSSBLBLPC\n",
+    );
 
     #[test]
     fn valid_pivot_bounds_guarantee_zero_boundary_loss_for_large_rotated_pieces() {

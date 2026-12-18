@@ -18,8 +18,8 @@
 | **P1-V** `render_svg.py` | **Xong** (sửa lần 2) | Khung đúng tỷ lệ; tiêu đề 48; ghi `util`, `used_max_x`, `tail`; vạch `used_max_x`; nét 1,8. **Màu:** mảnh của một bộ trải gần hết tấm (bbox trung vị 5.835/6.000 mm), nên tô màu đồ thị kề theo bộ không giải được. Đã đổi sang mỗi bộ một màu riêng (hue bước góc vàng, 3 mức sáng): 60 bộ đầu không trùng màu nào. Chưa soi lại ảnh bằng mắt. |
 | **P1-E** đính chính | **Xong** (sửa lần 2) | `report_v13_4_full_1000.md`, `report_v13_4a_ci.md` (gồm câu RAM dòng 66), `remediation_plan_v13_4.md` (3 chỗ: `cli.time_limit`; mốc đo `R` trên đa giác; link `constructive.rs#L2530` là test, hàm thật `try_append_sets_into_tail_and_cavities`). Sửa bằng ghi chú đính chính ngay tại chỗ. |
 | CI | **Xong**, đã chạy | Thêm bước `--dir` (10 file, TL 3); input `solver_ref` (build commit cũ để A/B); tập `pcs650_arc` (46 file). Run push `50138447924` xanh, gồm cả bước `--dir`. |
-| **M-A** (CI + máy 20 luồng) | **CI đã chạy, thiết kế sai mốc**; máy 20 luồng **chờ** | `0f5c308` là **V6**, không phải V9. V9 thật (`57dca4e`) cũng đã mất nhánh xoay vòng. Vì vậy M-A trên CI không trả lời được câu hỏi về S0 (§7). |
-| **M-B** (cổng v13.4a) | **Chờ** | Cần máy 20 luồng (46 h máy). |
+| **M-A** (CI + máy 20 luồng) | **CI đã chạy, thiết kế sai mốc**; máy 20 luồng **hoãn** | `0f5c308` là **V6**, không phải V9. V9 thật (`57dca4e`) cũng đã mất nhánh xoay vòng. Vì vậy M-A trên CI không trả lời được câu hỏi về S0 (§7). Phần chạy local hoãn theo §8 mục 3. |
+| **M-B** (cổng v13.4a) | **Hoãn** | Cần máy 20 luồng (46 h máy). Chỉ chạy local khi chạy full trên GitHub CI có cải thiện đột phá (§8 mục 3). |
 
 ## 2. File đã đổi
 
@@ -254,12 +254,56 @@ Kết quả `tools/stat_gate.py`:
   - Trên CI, cơ chế "giải lại vùng phải" có sẵn duy nhất đang chạy là nhánh `SeamTailExcavate` trong `V13Bandit` (1 worker).
   - Trước khi nới ngưỡng 650, nên thử cho `TailFrontier` một slot trên máy ≤ 5 worker, vì code đã có sẵn nhưng đang không chạy.
 
+## 7d. BT1 bước 1: slot `TailFrontier` trên ≤ 5 worker (`7d5374c`)
+
+**Sửa.** Ở nhánh ≤ 5 worker của `assign_worker_kind`, bỏ nhánh `2 if use_lat => LatticeSeed`. Nhánh này lặp lại `LatticeSeed` của `w0`, nên `w2` nay rơi xuống `TailFrontier`.
+- Trace cục bộ (4 luồng, TL 30 s, 1 lượt): `TailFrontier` đã chạy trên `926`, `709`, `797`, `547`.
+- `709` tăng 27 → 28; ba file còn lại bằng nhau.
+- File D2 có `JostleLns` ở `w2` không bị ảnh hưởng.
+
+**`stat_gate` trên CI** (TL 105 s, 3 lượt mỗi bên; mọi file OK; `tmax` 105,45 s / 105,62 s):
+
+| Tập | Run | Tổng | Mốc so sánh | `D` | `B` | `k+` / `k-` | Kết quả |
+|---|---|---|---|---|---|---|---|
+| `strat120` | `50233544204`, `50233555975`, `50233566416` | 2.510 / 2.507 / 2.510 | `722c09f` (2.506 / 2.505 / 2.509) | **+3** | 4 | 3 / 0 | PASS, lợi trong nhiễu |
+| `pcs650_arc` | `50233578368`, `50233589161`, `50233600812` | 1.301 / 1.296 / 1.294 | `f0a5e76` (1.297 / 1.294 / 1.294) | +1 | 4 | 3 / 2 | PASS, trong nhiễu |
+
+- Theo tầng `strat120`: `low75`, `pcs650`, `dense85` mỗi tầng +1; không tầng nào giảm.
+- `pcs650_arc` so với `f0a5e76` (v13.4), không phải `722c09f`, vì chưa có lượt `pcs650_arc` nào của `722c09f`.
+- **Giữ bản sửa.** Không thụt lùi, xu hướng dương, nhưng chưa vượt ngưỡng nhiễu.
+- CSV: `bench/v13_5_bt1/{strat120,pcs650_arc}_7d5374c_r{0,1,2}.csv`; mốc `pcs650_arc` ở `bench/v13_5_baseline/pcs650_arc_f0a5e76_r{0,1,2}.csv`.
+
+## 7e. Lớp 1a: gom chia slot Stage 2 về `plan_stage2_roster` (giữ nguyên hành vi)
+
+- `plan_stage2_roster(&RosterCtx) -> Vec<Stage2Slot>` (`sparrow.rs`) là chỗ duy nhất quyết định mọi slot: hỏi router V13 trước, rồi mới gán `WorkerKind`.
+- `should_route_worker_to_v13_bandit` nay nhận `group` và `has_defects` thay vì `SetProfile`, nên roster là hàm thuần, test được.
+- Trace mới `[trace] roster n=… epoch=… group=…: [...]` in cả roster đầu mỗi level/epoch.
+- Test `stage2_roster_matches_snapshot` khóa 140 tổ hợp (`num_workers` ∈ {1, 4, 8, 12, 20} × 6 nhóm × có/không lattice × có/không defect × epoch 0/1). Đây là ảnh chụp hành vi **hiện tại**. Lớp 1b sẽ sửa snapshot có chủ đích.
+
+**Xung đột slot thấy trong snapshot** (cố định `base_n = 20`, `prev_len = 0,9 L`; chữ cái: `B` bandit, `S` StripShrink, `L` LatticeSeed, `J` JostleLns, `C` Compress, `T` TailFrontier):
+
+| Luồng | Trường hợp | Roster | Lỗi |
+|---|---|---|---|
+| 4 | 5 nhóm thường, có lattice | `LBJC` | Không còn `StripShrink` (trừ `CrystalBand` epoch 0: `LSJC`) |
+| 4 | `FinalsOrSpecial`, không defect | `SBBB` / `LBBB` | Bandit chiếm cả `Compress` (`w3`) |
+| 8 | `FinalsOrSpecial`, có lattice | `TBBBBSBB` | Mất `Compress` |
+| 12 | `FinalsOrSpecial`, mọi trường hợp | `…B` ở slot cuối | Mất `Compress` |
+| 20 | `FinalsOrSpecial`, mọi trường hợp | `…B` ở slot cuối | Mất `Compress` |
+| 1 | 5 nhóm thường, epoch ≥ 1 hoặc không lattice | `B` | Không còn worker V12 nào |
+
+- Router giữ `Compress` theo `reserved_compress` (1 slot; 2 khi ≥ 12 luồng). `assign_worker_kind` dùng công thức `n_compress` khác (theo `prev_len`, `regime`). Hai công thức này lệch nhau. Ví dụ: 12 luồng, `BalancedHetero` giữ 2 slot khỏi bandit nhưng chỉ 1 slot là `Compress`.
+- Hai khẳng định còn lại của lộ trình đã kiểm trong code:
+  - `stage1_soft_cap` (`mod.rs:2002`) chỉ cắt các probe 1A/1B/1D còn ≤ 0,8 s; không có trần cho `1C + 1E`.
+  - Bandit ghi `winner` theo kiểu "ai khóa trước thì thắng" (`sparrow.rs`, khối `shared.winner.lock()`).
+- Chưa A/B trên CI, vì 1a không đổi hành vi. A/B `strat120` × 3 sẽ chạy sau Lớp 1b.
+
 ## 8. Việc còn lại cần người dùng quyết định
 
 1. ~~Commit và push~~: xong (`155e160`, `c5aa7f7` trên `feat/v13.5`).
 2. ~~M-A bước 1 trên CI~~: xong (§7).
-3. **Hoãn chạy máy thật 20 luồng (M-A 20 luồng và M-B):** chưa chạy khi chưa có bằng chứng bản hiện tại hoặc bản sửa mới cải thiện rõ so với các phiên bản đã chạy trên GitHub CI (`stat_gate` 3 lượt trên CI, chẳng hạn `strat120` so với `2054139` và `57dca4e`). Chỉ chạy máy thật sau khi CI đã chứng minh có cải thiện. Khi chạy M-A 20 luồng sau này, dùng `57dca4e` (solver cuối của V9), **không chạy `0f5c308`**; V9_CI 1.000 file là run `49149553345` (§7b). Còn chưa xác nhận commit sinh kho `V9_audit` (`output_web/results_1000_Hackathon-v7v9`). Theo §7b, v13.4 đã hơn V9 trên CI (`D = +14 > B = 11`).
+3. **Hoãn chạy local / máy thật 20 luồng (M-A 20 luồng và M-B):** chỉ chạy local khi bản mới **chạy full trên GitHub CI** (1.000 file) và đạt **cải thiện đột phá** so với các bản đã chạy trên GitHub CI (mốc `v13.4a-rc` 18.759, `V9_CI` 18.701 ở run `49149553345`; tham chiếu mốc đột phá ở `plan_v13_5.md` §0). Không chạy local khi mới chỉ đo `strat120` hoặc khi mức cải thiện trên full CI chưa đột phá. Khi chạy M-A 20 luồng sau này, dùng `57dca4e` (solver cuối của V9), **không chạy `0f5c308`** (§7b). Còn chưa xác nhận commit sinh kho `V9_audit` (`output_web/results_1000_Hackathon-v7v9`). Theo §7b, v13.4 đã hơn V9 trên CI (`D = +14 > B = 11`).
 4. **A/B S0 trên nền `f0a5e76`:** cần sửa code solver (vá `try_indices`). Chờ bạn đồng ý.
 5. ~~Bổ sung M-D (trace theo worker)~~: xong cho 7 file D2 và 4 file S1 (§7c). Chưa trace toàn bộ `strat120`.
 6. ~~Hoàn tất P1~~: xong (sửa lần 2).
 7. ~~P2-D1~~: xong (`722c09f`, §7c). `stress_36` 4 → 8; `strat120` PASS (`D = −3`, `B = 3`).
+8. ~~BT1 bước 1~~: xong (`7d5374c`, §7d). `strat120` `D = +3` (`B = 4`). Bước tiếp theo đổi theo lộ trình 4 lớp: gom chia slot Stage 2 (Lớp 1), khóa ngân sách Stage 1 (Lớp 2), khóa chọn nghiệm (Lớp 3), rồi mới tới BT1 bước 2 và P2-S0/S3 (Lớp 4).

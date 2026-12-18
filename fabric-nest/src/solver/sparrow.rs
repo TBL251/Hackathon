@@ -64,6 +64,8 @@ struct RosterCtx {
 /// Single place that decides every Stage 2 slot: V12 kinds first, then the V13 bandit takes the slots the router
 /// asks for, except protected ones. Protected: every `Compress` slot (one formula, `assign_worker_kind`), the first
 /// `LatticeSeed`, and the first `StripShrink` when there is no lattice seed. With defect zones the router decides alone.
+/// `FinalsOrSpecial` keeps the router's `Compress` takeover: on sheet-length beams `Compress` cannot shorten the
+/// layout and the extra bandit solves the level (`stress_36`: 8 sets with it, 7 without, layer 1b report §8).
 fn plan_stage2_roster(c: &RosterCtx) -> Vec<Stage2Slot> {
     let kinds: Vec<WorkerKind> = (0..c.num_workers)
         .map(|w_id| {
@@ -89,8 +91,11 @@ fn plan_stage2_roster(c: &RosterCtx) -> Vec<Stage2Slot> {
         .iter()
         .enumerate()
         .map(|(w_id, &kind)| {
+            let protect_compress = c.group != crate::solver::profile::SetGroup::FinalsOrSpecial;
             let protected = !c.has_defects
-                && (kind == WorkerKind::Compress || Some(w_id) == first_lat || Some(w_id) == first_strip);
+                && ((kind == WorkerKind::Compress && protect_compress)
+                    || Some(w_id) == first_lat
+                    || Some(w_id) == first_strip);
             if !protected
                 && crate::solver::router::should_route_worker_to_v13_bandit(
                     c.group,
@@ -4436,6 +4441,10 @@ fn smart_insert_set_into_layout(
         let mut best_zero_spot: Option<(f64, Vec2, (f64, f64, f64, f64))> = None;
 
         'ang_loop: for ai in 0..try_ang {
+            // One angle scans ~90 candidates; stop between angles once past the deadline (TailFrontier overrun, §4.4).
+            if Instant::now() >= deadline {
+                break 'ang_loop;
+            }
             // Always test the 4 exact MBR orthogonal orientations (`0..4`) first without offset scrambling!
             let theta = if ai < 4 && n_ang >= 4 {
                 pp.candidate_angles[ai]
@@ -4489,7 +4498,7 @@ fn smart_insert_set_into_layout(
         }
 
         state.move_piece(prep, idx, best_tf);
-        if state.piece_raw[idx] > 0.0 {
+        if state.piece_raw[idx] > 0.0 && Instant::now() < deadline {
             coordinate_descent_piece(prep, &mut state, idx, rng);
         }
     }
@@ -4569,7 +4578,9 @@ fn run_tail_frontier_worker(
         let mut jump_pts = Vec::with_capacity(48);
 
         for iter in 0..round_cap_steps {
-            if (iter & 31) == 0 && shared.should_stop() {
+            // Check every step: one step on 600+ piece layouts can take ~10 ms, so the old 32-step stride
+            // overran the Stage 2 deadline by 0.2-0.5 s (report_v13_5_status §4.4).
+            if shared.should_stop() {
                 break;
             }
             if state.total_raw_loss <= 1e-12 {
@@ -5404,9 +5415,12 @@ mod tests {
                     ) == WorkerKind::Compress
                 })
                 .count();
-            assert_eq!(count('C'), planned_c, "Compress stolen: {ctx}");
-            if c.base_n >= 4 && c.num_workers >= 6 {
-                assert!(count('C') >= 1, "no Compress: {ctx}");
+            // `FinalsOrSpecial` lets the bandit take `Compress` (sheet-length beams cannot be shortened, `stress_36`).
+            if c.group != SetGroup::FinalsOrSpecial {
+                assert_eq!(count('C'), planned_c, "Compress stolen: {ctx}");
+                if c.base_n >= 4 && c.num_workers >= 6 {
+                    assert!(count('C') >= 1, "no Compress: {ctx}");
+                }
             }
             if c.num_workers >= 2 {
                 if c.has_lattice {
@@ -5456,12 +5470,12 @@ mod tests {
         "1 BalancedHetero lat=0 def=0 e=1 B\n",
         "1 BalancedHetero lat=1 def=0 e=0 T\n",
         "1 BalancedHetero lat=1 def=0 e=1 B\n",
-        "4 FinalsOrSpecial lat=0 def=0 e=0 SBBC\n",
-        "4 FinalsOrSpecial lat=0 def=0 e=1 SBBC\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=0 SBBB\n",
+        "4 FinalsOrSpecial lat=0 def=0 e=1 SBBB\n",
         "4 FinalsOrSpecial lat=0 def=1 e=0 BBBB\n",
         "4 FinalsOrSpecial lat=0 def=1 e=1 BBBB\n",
-        "4 FinalsOrSpecial lat=1 def=0 e=0 LBBC\n",
-        "4 FinalsOrSpecial lat=1 def=0 e=1 LBBC\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=0 LBBB\n",
+        "4 FinalsOrSpecial lat=1 def=0 e=1 LBBB\n",
         "4 FinalsOrSpecial lat=1 def=1 e=0 LBBB\n",
         "4 FinalsOrSpecial lat=1 def=1 e=1 LBBB\n",
         "4 GiantMacroLowN lat=0 def=0 e=0 SBJC\n",
@@ -5488,8 +5502,8 @@ mod tests {
         "8 FinalsOrSpecial lat=0 def=0 e=1 TBJISSBC\n",
         "8 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBB\n",
         "8 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBB\n",
-        "8 FinalsOrSpecial lat=1 def=0 e=0 TBBBBSLC\n",
-        "8 FinalsOrSpecial lat=1 def=0 e=1 TBBBBSLC\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=0 TBBBBSLB\n",
+        "8 FinalsOrSpecial lat=1 def=0 e=1 TBBBBSLB\n",
         "8 FinalsOrSpecial lat=1 def=1 e=0 TBBBBSBB\n",
         "8 FinalsOrSpecial lat=1 def=1 e=1 TBBBBSBB\n",
         "8 GiantMacroLowN lat=0 def=0 e=0 TBJBSBPC\n",
@@ -5512,12 +5526,12 @@ mod tests {
         "8 BalancedHetero lat=0 def=0 e=1 TBJISSBC\n",
         "8 BalancedHetero lat=1 def=0 e=0 TBJIBSLC\n",
         "8 BalancedHetero lat=1 def=0 e=1 TBJIBSLC\n",
-        "12 FinalsOrSpecial lat=0 def=0 e=0 TBTJBISSSBPC\n",
-        "12 FinalsOrSpecial lat=0 def=0 e=1 TBTJBISSSBPC\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=0 TBTJBISSSBPB\n",
+        "12 FinalsOrSpecial lat=0 def=0 e=1 TBTJBISSSBPB\n",
         "12 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBB\n",
         "12 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBB\n",
-        "12 FinalsOrSpecial lat=1 def=0 e=0 TBBBBIBBBLLC\n",
-        "12 FinalsOrSpecial lat=1 def=0 e=1 TBBBBIBBBLLC\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=0 TBBBBIBBBLLB\n",
+        "12 FinalsOrSpecial lat=1 def=0 e=1 TBBBBIBBBLLB\n",
         "12 FinalsOrSpecial lat=1 def=1 e=0 TBBBBIBBBBLB\n",
         "12 FinalsOrSpecial lat=1 def=1 e=1 TBBBBIBBBBLB\n",
         "12 GiantMacroLowN lat=0 def=0 e=0 TBTBJBSBSBPC\n",
@@ -5540,12 +5554,12 @@ mod tests {
         "12 BalancedHetero lat=0 def=0 e=1 TBTJBISSSBPC\n",
         "12 BalancedHetero lat=1 def=0 e=0 TBTJBIBSSLLC\n",
         "12 BalancedHetero lat=1 def=0 e=1 TBTJBIBSSLLC\n",
-        "20 FinalsOrSpecial lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPC\n",
-        "20 FinalsOrSpecial lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPC\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=0 TBTTBJBJIBSBSSBPBPPB\n",
+        "20 FinalsOrSpecial lat=0 def=0 e=1 TBTTBJBJIBSBSSBPBPPB\n",
         "20 FinalsOrSpecial lat=0 def=1 e=0 BBBBBBBBBBBBBBBBBBBB\n",
         "20 FinalsOrSpecial lat=0 def=1 e=1 BBBBBBBBBBBBBBBBBBBB\n",
-        "20 FinalsOrSpecial lat=1 def=0 e=0 TBBBBJBBBBSBBBBLBBBC\n",
-        "20 FinalsOrSpecial lat=1 def=0 e=1 TBBBBJBBBBSBBBBLBBBC\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=0 TBBBBJBBBBSBBBBLBBBB\n",
+        "20 FinalsOrSpecial lat=1 def=0 e=1 TBBBBJBBBBSBBBBLBBBB\n",
         "20 FinalsOrSpecial lat=1 def=1 e=0 TBBBBJBBBBSBBBBLBBBB\n",
         "20 FinalsOrSpecial lat=1 def=1 e=1 TBBBBJBBBBSBBBBLBBBB\n",
         "20 GiantMacroLowN lat=0 def=0 e=0 TBTBJBJBIBSBSBSBPBPC\n",

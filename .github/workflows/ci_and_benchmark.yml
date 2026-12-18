@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       subset:
-        description: "Benchmark subset (strat120, hard45, hard100, below80, holdout, full, stress, adversarial)"
+        description: "Benchmark subset (strat120, hard45, hard100, below80, holdout, full, stress, adversarial, pcs650_arc, exam_edge)"
         required: false
         type: choice
         options:
@@ -30,6 +30,7 @@ on:
           - stress
           - adversarial
           - pcs650_arc
+          - exam_edge
         default: "strat120"
       time_limit:
         description: "Per-test time limit in seconds (105 for contest benchmark)"
@@ -43,6 +44,11 @@ on:
         default: ""
       early_stop:
         description: "Run the solver with --early-stop (time tie-break A/B, plan_v13_6 D2)"
+        required: false
+        type: boolean
+        default: false
+      trace:
+        description: "Set FABRIC_NEST_TRACE=1 and keep per-file trace logs in the shard artifacts"
         required: false
         type: boolean
         default: false
@@ -248,6 +254,8 @@ jobs:
 
           EXTRA=""
           if [ "${{ inputs.early_stop }}" = "true" ]; then EXTRA="--early-stop"; fi
+          # plan v13.6 B1/B2: per-file stderr (<stem>.trace.log) lands in the shard artifact next to the JSON.
+          if [ "${{ inputs.trace }}" = "true" ]; then export FABRIC_NEST_TRACE=1; fi
 
           python3 tools/benchmark.py \
             --bin fabric-nest/target/release/fabric-nest \

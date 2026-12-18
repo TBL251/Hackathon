@@ -121,8 +121,8 @@ def select_subset(mode: str, baseline_path: Path, train_dir: Path, holdout_dir: 
         chosen = sorted(holdout_dir.glob("*.json"))
     elif mode == "full":
         chosen = sorted(train_dir.glob("set_*.json"))
-    elif mode in ("stress", "adversarial"):
-        # Robustness suites: tools/gen_stress_tests.py and tools/gen_adversarial.py (sibling dirs of train/).
+    elif mode in ("stress", "adversarial", "exam_edge"):
+        # Robustness suites: tools/gen_stress_tests.py, gen_adversarial.py, gen_exam_edge_suite.py (sibling dirs of train/).
         chosen = sorted((train_dir.parent / f"{mode}_tests").glob("*.json"))
     elif mode == "hard45":
         chosen = [train_dir / fn for fn in sorted(HARD45_NAMES) if (train_dir / fn).exists()]
@@ -427,7 +427,7 @@ def run_report(args) -> int:
 def main():
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Floor-80% classifier, subset selector & CI benchmark reporter")
-    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120", "stress", "adversarial", "pcs650_arc"], default=None)
+    ap.add_argument("--select", choices=["hard45", "hard100", "below80", "holdout", "full", "strat120", "stress", "adversarial", "pcs650_arc", "exam_edge"], default=None)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--baseline", type=Path, default=root / "tools" / "baseline.csv")
     ap.add_argument("--train-dir", type=Path, default=root / "train")

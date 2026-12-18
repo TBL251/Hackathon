@@ -16,6 +16,9 @@ RE_S1_END = re.compile(r"\[trace\] stage1 n=(\d+) \(n_max_strict=(\d+), used_max
 RE_BANDIT = re.compile(r"\[trace\] v13_bandit WIN n=(\d+) arm=(\S+)")
 RE_TAIL = re.compile(r"\[trace\] stage2 tail-box instant append n=(\d+) -> (\d+)")
 RE_LEVEL = re.compile(r"\[trace\] level n=(\d+) epoch=(\d+) solved=(true|false) in ([\d.]+)s")
+RE_WINNER = re.compile(r"\| winner=(\S+)")
+RE_ROSTER = re.compile(r"\[trace\] roster n=(\d+) epoch=(\d+) group=(\w+):")
+RE_TIMING = re.compile(r"\[trace\] stage1_timing ((?:\S+=[\d.]+ ?)+)")
 
 
 def load_groups(groups_csv: Path) -> dict[str, tuple[str, str]]:
@@ -80,9 +83,20 @@ def parse_trace_text(text: str) -> dict:
     cum_t = t_s1
     time_to_best = t_s1
     level_epochs: dict[int, int] = {}
+    roster_group: dict[tuple[int, int], str] = {}
+    wins: list[tuple[str, str]] = []
+    timing: dict[str, float] = {}
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
+        m = RE_ROSTER.search(line)
+        if m:
+            roster_group[(int(m.group(1)), int(m.group(2)))] = m.group(3)
+            continue
+        m = RE_TIMING.search(line)
+        if m:
+            timing = {k: float(v) for k, v in (kv.split("=") for kv in m.group(1).split())}
+            continue
         m = RE_BANDIT.search(line)
         if m:
             n = int(m.group(1))
@@ -105,6 +119,10 @@ def parse_trace_text(text: str) -> dict:
             dt = float(m.group(4))
             cum_t += dt
             if solved:
+                w = RE_WINNER.search(line)
+                if w:
+                    key = (lvl_n, int(m.group(2)))
+                    wins.append((roster_group.get(key, "?"), w.group(1)))
                 if lvl_n >= n_final:
                     n_final = lvl_n
                     time_to_best = cum_t
@@ -119,6 +137,8 @@ def parse_trace_text(text: str) -> dict:
         "n_final": n_final,
         "time_to_best_sec": round(time_to_best, 3),
         "failed_epochs_next_level": level_epochs.get(n_final + 1, 0),
+        "wins": wins,
+        "timing": timing,
     }
 
 
@@ -142,6 +162,14 @@ def _self_test() -> None:
     assert d["n_final"] == 16, d
     assert abs(d["time_to_best_sec"] - 27.0) < 1e-6, d
     assert d["failed_epochs_next_level"] == 2, d
+    assert d["wins"] == [], d
+    d2 = parse_trace_text("\n".join([
+        "[trace] roster n=16 epoch=1 group=CrystalBand: [V12(Compress), V13Bandit]",
+        "[trace] level n=16 epoch=1 solved=true in 8.50s | evals/s=1100 | evals_v13/s=10 | winner=V13Bandit:SparrowNg | prev_len=1.0 compressed_len=2.0",
+        "[trace] stage1_timing pre=0.20 1C=8.04 1E=0.00 1A=0.80 1A-pro=0.00 1B=0.81 1D=0.83 S2=9.33 final=0.04 total=20.05",
+    ]))
+    assert d2["wins"] == [("CrystalBand", "V13Bandit:SparrowNg")], d2
+    assert d2["timing"]["1C"] == 8.04 and d2["timing"]["total"] == 20.05, d2
 
 
 def main() -> int:
@@ -198,7 +226,7 @@ def main() -> int:
             "failed_epochs_next_level",
         ]
         with args.out_csv.open("w", newline="", encoding="utf-8") as fp:
-            w = csv.DictWriter(fp, fieldnames=fields)
+            w = csv.DictWriter(fp, fieldnames=fields, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
 
@@ -213,6 +241,26 @@ def main() -> int:
         med = statistics.median(tbs)
         p90 = tbs[min(len(tbs) - 1, int(0.9 * len(tbs)))]
         print(f"| {g} | {len(sub)} | {s1} | {sf} | {sf - s1:+d} | {med:.2f} | {p90:.2f} |")
+
+    wins = [w for r in rows for w in r["wins"]]
+    if wins:
+        kinds = sorted({k for _, k in wins})
+        sgs = sorted({g for g, _ in wins})
+        print(f"\nSolved-level winners ({len(wins)} levels), by worker and SetGroup:")
+        print("| Worker | " + " | ".join(sgs) + " | Total | Share |")
+        print("|---|" + "---:|" * (len(sgs) + 2))
+        for k in sorted(kinds, key=lambda k: -sum(1 for _, x in wins if x == k)):
+            cnt = [sum(1 for g, x in wins if x == k and g == sg) for sg in sgs]
+            print(f"| {k} | " + " | ".join(map(str, cnt)) + f" | {sum(cnt)} | {100 * sum(cnt) / len(wins):.1f}% |")
+
+    tims = [r["timing"] for r in rows if r["timing"]]
+    if tims:
+        print(f"\nstage1_timing over {len(tims)} files (seconds):")
+        print("| Segment | Median | P90 | Max |")
+        print("|---|---:|---:|---:|")
+        for seg in tims[0]:
+            v = sorted(t.get(seg, 0.0) for t in tims)
+            print(f"| {seg} | {statistics.median(v):.2f} | {v[min(len(v) - 1, int(0.9 * len(v)))]:.2f} | {v[-1]:.2f} |")
     return 0
 
 

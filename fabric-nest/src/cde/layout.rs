@@ -13,6 +13,11 @@ use crate::geom::poles::PolesSoa;
 use crate::geom::{RigidTransform, Vec2};
 use crate::solver::PreparedProblem;
 
+thread_local! {
+    /// Per-thread `eval_rot` count; Stage 2 reads the delta around a V13 bandit worker for trace telemetry.
+    pub static EVAL_ROT_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Sparse `f32` Guided Local Search pairwise weights (`1.0` default, L1-cache resident).
 #[derive(Clone, Debug, Default)]
 pub struct FastGls {
@@ -797,6 +802,7 @@ impl<'p> CdeLayout<'p> {
         ignore_id: Option<u16>,
         gls: Option<&FastGls>,
     ) -> f32 {
+        EVAL_ROT_COUNT.with(|c| c.set(c.get() + 1));
         let compiled = self.compiled;
         let entry = &compiled.pieces[spec_idx].rot_bank[rot_idx as usize];
         self.eval_entry(entry, tx, ty, ignore_id, gls)

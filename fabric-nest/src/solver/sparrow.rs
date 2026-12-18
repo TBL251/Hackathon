@@ -115,6 +115,11 @@ fn plan_stage2_roster(c: &RosterCtx) -> Vec<Stage2Slot> {
         .collect()
 }
 
+thread_local! {
+    /// V12 worker kind running on this thread; read by `try_publish_valid` to label the level winner.
+    static CUR_WORKER_KIND: std::cell::Cell<Option<WorkerKind>> = const { std::cell::Cell::new(None) };
+}
+
 struct LevelShared {
     found_valid: AtomicBool,
     /// Unified level/epoch stop flag flipped whenever `found_valid` or stagnation triggers so V13 & legacy workers exit together.
@@ -136,7 +141,11 @@ struct LevelShared {
     v132_rot_stall_ms: u64,
     stagnation_loss_floor: f64,
     winner: Mutex<Option<(Vec<PlacedInstance>, Solution)>>,
+    /// Worker that published `winner` (`WorkerKind` or `V13Bandit:<arm>`), for trace telemetry only.
+    winner_label: std::sync::OnceLock<String>,
     evals: AtomicU64,
+    /// `CdeLayout::eval_rot` calls made by V13 bandit workers this level (not comparable 1:1 with `evals`).
+    evals_v13: AtomicU64,
     /// Shortest verified `n_target - 1` layout found by Compress workers this level.
     shortest_prev: Mutex<Option<Vec<PlacedInstance>>>,
     shortest_prev_len_bits: AtomicU64,
@@ -200,7 +209,9 @@ impl LevelShared {
             v132_rot_stall_ms,
             stagnation_loss_floor: loss_floor,
             winner: Mutex::new(None),
+            winner_label: std::sync::OnceLock::new(),
             evals: AtomicU64::new(0),
+            evals_v13: AtomicU64::new(0),
             shortest_prev: Mutex::new(None),
             shortest_prev_len_bits: AtomicU64::new(f64::INFINITY.to_bits()),
             lattice_seeds: Vec::new(),
@@ -380,6 +391,8 @@ impl LevelShared {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.is_none() {
                 *guard = Some((instances.to_vec(), sol));
+                let kind = CUR_WORKER_KIND.with(std::cell::Cell::get);
+                let _ = self.winner_label.set(kind.map_or_else(|| "?".to_string(), |k| format!("{k:?}")));
                 self.found_valid.store(true, Ordering::Release);
                 self.epoch_stop.store(true, Ordering::Release);
             }
@@ -1571,8 +1584,8 @@ pub fn run_stage2_portfolio(
                 let kind = match roster[w_id] {
                     Stage2Slot::V12(kind) => kind,
                     Stage2Slot::V13Bandit => {
-                        if let Some((_arm, win_insts, win_sol)) =
-                            crate::solver::router::run_v13_bandit_worker(
+                        let e0 = crate::cde::layout::EVAL_ROT_COUNT.with(std::cell::Cell::get);
+                        let res = crate::solver::router::run_v13_bandit_worker(
                                 compiled,
                                 profile,
                                 prep,
@@ -1587,14 +1600,19 @@ pub fn run_stage2_portfolio(
                                 shared.hard_deadline,
                                 &shared.epoch_stop,
                                 shared.cancel.as_deref(),
-                            )
-                        {
+                            );
+                        shared.evals_v13.fetch_add(
+                            crate::cde::layout::EVAL_ROT_COUNT.with(std::cell::Cell::get) - e0,
+                            Ordering::Relaxed,
+                        );
+                        if let Some((arm, win_insts, win_sol)) = res {
                             let mut guard = shared
                                 .winner
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             if guard.is_none() {
                                 *guard = Some((win_insts, win_sol));
+                                let _ = shared.winner_label.set(format!("V13Bandit:{arm:?}"));
                             }
                             shared.found_valid.store(true, Ordering::Release);
                             shared.epoch_stop.store(true, Ordering::Release);
@@ -1612,7 +1630,7 @@ pub fn run_stage2_portfolio(
                     }
                 };
                 let mut rng = StdRng::seed_from_u64(seed);
-
+                CUR_WORKER_KIND.with(|c| c.set(Some(kind)));
                 run_single_worker(
                     prep,
                     lattice_cells,
@@ -1623,6 +1641,7 @@ pub fn run_stage2_portfolio(
                     &mut rng,
                     &shared,
                 );
+                CUR_WORKER_KIND.with(|c| c.set(None));
                 if trace {
                     eprintln!(
                         "[trace] worker n={} epoch={} w={} kind={:?} ran {:.2}s",
@@ -1650,12 +1669,14 @@ pub fn run_stage2_portfolio(
                 .as_ref()
                 .map_or(-1.0, |l| used_length(l));
             eprintln!(
-                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | prev_len={:.1} compressed_len={:.1}",
+                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | evals_v13/s={:.0} | winner={} | prev_len={:.1} compressed_len={:.1}",
                 n_target,
                 epoch,
                 won.is_some(),
                 secs,
                 evals / secs,
+                shared.evals_v13.load(Ordering::Relaxed) as f64 / secs,
+                shared.winner_label.get().map_or("-", String::as_str),
                 prev_len,
                 compressed
             );

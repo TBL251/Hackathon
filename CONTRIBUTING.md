@@ -51,9 +51,11 @@ Mọi thay đổi chạm vào mã nguồn Rust trong `fabric-nest/` phải vư�
 1. Build và chạy toàn bộ unit test (0 lỗi, 0 warning):
    ```powershell
    cd fabric-nest
-   cargo test --release --offline
+   cargo test --release --offline -- --test-threads=2
    cargo build --release --offline
    ```
+   - Dùng `--test-threads=2` giống CI. Có 4 test đo thời gian (`parses_all_1000_train_files_under_2_seconds`, `stage1_soft_cap_respects_time_limit...`, `achieves_over_90_percent_utilization...`, `solve_lattice_bands_set_000020...`) có thể fail khi chạy song song mặc định trên máy nhiều luồng đang tải.
+   - Bản build thử nghiệm nên đặt `CARGO_TARGET_DIR` sang thư mục riêng, để không ghi đè `fabric-nest/target/release/fabric-nest.exe` đang được track (xem mục 5).
 2. Chạy kiểm thử nhanh trên bộ `stress_tests/` (52 file):
    - Tỉ lệ hợp lệ qua Exact Vector Verifier phải đạt **100%** (52/52 file `OK`).
    - Không có file nào vượt giới hạn thời gian thi (`< 120s/test`).

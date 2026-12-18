@@ -23,6 +23,9 @@
 /out_shard1/
 /output_kaggle/
 /output_web/
+/analysis_v13_2/
+/analysis_v13_4_svg/
+/best_layouts_svg/
 
 # Local knowledge graph cache & machine paths
 /graphify-out/

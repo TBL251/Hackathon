@@ -1,5 +1,6 @@
 # Báo cáo tình trạng project `fabric-nest` (v13.5, `feat/v13.5` @ `a33484d`)
 
+- *Sửa lần 6 (2026-12-19):* thêm §15, kết quả plan v13.6 Phase B (telemetry, `stage1_timing`, bộ `exam_edge`).
 - *Sửa lần 5 (2026-12-19):* thêm §14, kết quả CI của plan v13.6 Phase A (`06faa12`): bản vá deadline `TailFrontier` đạt cổng; cập nhật §0, §11, §13.
 - Ngày: 2026-12-18. *Sửa lần 3 (cùng ngày), theo bản đánh giá thứ ba:* §12 bước 7 dùng `strat120` × 3 cộng 1 lượt full `≥ 18.809` (mốc full chỉ có 1 lượt); thêm bảng quyết định ở cuối §12 (người dùng đã chốt: hướng 1 cho 1b, ngưỡng `+50`).
 - *Sửa lần 2 (cùng ngày), theo bản đánh giá thứ hai:* sửa câu về `L × W` ở §1a / §1b theo đúng mục "Giới hạn" của đề; thêm cấu trúc 2 engine ở §7; thêm đề xuất ngưỡng số cho bước chạy máy 20 luồng ở §12.
@@ -523,6 +524,73 @@ Kết luận: cổng Phase A đạt. Hai điểm mở: lượt 105,68 s của `s
 
 ---
 
+## 15. Kết quả plan v13.6 Phase B (`ef16d1d` … `b69a37f`) *(sửa lần 6)*
+
+Commit: `ef16d1d` (B1: `winner=` và `evals_v13/s` trong dòng `[trace] level`), `18e1eba` (B2: dòng `[trace] stage1_timing`), `effdfaa` (B3: `tools/gen_exam_edge_suite.py`, `exam_edge_tests/`, `--select exam_edge`, input CI `trace`), `b69a37f` (B1 sửa: gắn nhãn level thắng ngay từ hạt giống, in `group=`). Chỉ thêm trace và bộ đề; không đổi tìm kiếm. `cargo test --release -- --test-threads=2`: 118 pass.
+
+Đo trên CI (4 vCPU, TL 105 s, `strat120`, run có trace `50368237402`). Plan ghi B1 đo cục bộ TL 30 s; đo trên CI ở TL 105 s thay thế, sát điều kiện thi hơn.
+
+**Kết quả không đổi do trace:** 4 lượt `strat120` (`effdfaa` × 2, `b69a37f` × 2) có tổng 2.508 / 2.509 / 2.509 / 2.508 (`06faa12`: 2.505–2.511), 480/480 VALID, max 105,23 s, `>TL+0,5 s` = 0. `stress_36` (TL 10 s) vẫn `n = 7`; `stress` 3 s: 1.668.
+
+### 15.1 Ai thắng level ở Stage 2 (B1)
+
+225 level trên 120 file, giải được 28.
+
+| Worker | BalancedHetero | CrystalBand | GiantMacroLowN | UltraDense650 | Tổng | Tỷ lệ |
+|---|---:|---:|---:|---:|---:|---:|
+| `Seed:Direct` (hạt giống vừa tấm, trước khi chạy worker) | 2 | 1 | 0 | 10 | 13 | 46,4% |
+| `LatticeSeed` | 3 | 1 | 5 | 0 | 9 | 32,1% |
+| `Compress` | 0 | 1 | 1 | 0 | 2 | 7,1% |
+| `TailFrontier` | 0 | 0 | 0 | 2 | 2 | 7,1% |
+| `JostleLns` | 1 | 0 | 0 | 0 | 1 | 3,6% |
+| `StripShrink` | 0 | 1 | 0 | 0 | 1 | 3,6% |
+| `V13Bandit` | 0 | 0 | 0 | 0 | 0 | 0% |
+
+| Nhóm | Level | Giải được | Giây Stage 2 | Trung vị `evals/s` V12 | Trung vị `evals_v13/s` | Level có bandit chạy |
+|---|---:|---:|---:|---:|---:|---:|
+| BalancedHetero | 65 | 6 | 3.119 | 81.773 | 99.593 | 63 |
+| CrystalBand | 39 | 4 | 1.193 | 87.615 | 88.769 | 22 |
+| DeepConcave | 6 | 0 | 504 | 78.001 | 98.752 | 6 |
+| GiantMacroLowN | 45 | 6 | 2.024 | 76.399 | 103.200 | 44 |
+| UltraDense650 | 70 | 12 | 3.193 | 85.402 | 92.372 | 60 |
+
+Nhận xét:
+- 22/28 level thắng nhờ hạt giống (`Seed:Direct` + `LatticeSeed`). Worker tìm kiếm cục bộ chỉ thắng 6 level.
+- Bandit V13 chạy ở 195/225 level, khoảng 90–100 nghìn `eval_rot`/s, nhưng **không thắng level nào** trên 4 vCPU. `evals_v13/s` đếm `eval_rot`, không so 1:1 với `evals/s` của V12.
+- Số liệu này là đầu vào cho C0 (vì sao nén kẹt) và cho việc xét lại số slot bandit (Pha E). Chưa đổi gì.
+
+### 15.2 Thời gian Stage 1 trên 4 vCPU (B2)
+
+| Đoạn | Trung vị (s) | P90 (s) | Max (s) |
+|---|---:|---:|---:|
+| pre | 0,19 | 0,29 | 0,42 |
+| 1C | 14,36 | 16,19 | 17,07 |
+| 1E | 0,00 | 5,43 | 5,54 |
+| 1A | 1,45 | 2,06 | 2,41 |
+| 1A-pro | 0,00 | 2,79 | 2,92 |
+| 1B | 1,42 | 2,21 | 2,47 |
+| 1D | 0,81 | 3,21 | 3,23 |
+| S2 | 84,56 | 88,82 | 93,25 |
+| final | 0,02 | 0,04 | 0,06 |
+
+- Stage 1 dùng khoảng 18–20 s (trung vị), trong đó 1C chiếm khoảng 14 s. `stage1_soft_cap` (22%) đang giữ 1A / 1B / 1D ở mức 1–3 s.
+- Không đoạn nào ăn quá nửa thời gian; E3 (viết lại ngân sách Stage 1) chưa cần, trừ khi C cho thấy Stage 2 thiếu giờ.
+
+### 15.3 Bộ `exam_edge` (B3)
+
+40 file, tấm `6000 × 1500`, `g = 1`; run `50358645935`, TL 105 s: **40/40 VALID, max 105,17 s, 0 lượt `> 106 s`** (đạt nghiệm thu). Mốc:
+
+| Nhóm | Nội dung | Tổng `n` | Util TB | `n` thấp nhất | RAM max |
+|---|---|---:|---:|---:|---:|
+| A | 20–30 loại, 30–40 mảnh/bộ, lõm | 88 | 75,83% | 7 | 241 MB |
+| B | 128–256 đỉnh | 22 | 58,02% | 1 | 224 MB |
+| C | lõm + tròn `r = 5–180` | 90 | 74,07% | 5 | 191 MB |
+| D | L / U / C, chữ thập, dải 1:15 | 30 | 56,65% | 1 | 105 MB |
+
+Util của nhóm B và D thấp một phần do hình sinh ngẫu nhiên (bộ lớn, khó lồng), nên chỉ dùng làm mốc so giữa các bản, không so với `train/`.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -536,6 +604,7 @@ Kết luận: cổng Phase A đạt. Hai điểm mở: lượt 105,68 s của `s
 | `pcs650_arc` v13.4a-rc | Run `50138554362`, `50138567482`, `50138580544`; `bench/v13_5_baseline/pcs650_arc_f0a5e76_r*.csv` |
 | `pcs650_arc` `7d5374c` | Run `50233578368`, `50233589161`, `50233600812`; `bench/v13_5_bt1/` |
 | `strat120` / `pcs650_arc` `06faa12` (v13.6 A) | Run push `50337021625`, `50337068748`, `50337094367` / `50337122794`, `50337149103`, `50337175632`; `bench/v13_6_a/` |
+| v13.6 B (trace, `exam_edge`) | Run `50358619203`, `50358630782`, `50358645935`, `50368223032`, `50368237402`; `bench/v13_6_b/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

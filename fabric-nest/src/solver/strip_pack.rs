@@ -2073,6 +2073,18 @@ pub(crate) fn build_excavated_frontier_seed(
         })
         .collect();
 
+    if crate::cde::trace_enabled() {
+        let mut mxs: Vec<f64> = results.iter().map(|r| r.0).collect();
+        mxs.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "[trace] exc_frontier n={} pieces={} cfgs_ok={}/6 deadline_hit={} mx={:?}",
+            n_target,
+            base_insts.len(),
+            results.len(),
+            Instant::now() >= deadline,
+            mxs.iter().map(|m| m.round() as i64).collect::<Vec<_>>()
+        );
+    }
     results.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))
 }
 

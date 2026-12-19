@@ -647,6 +647,30 @@ Util của nhóm B và D thấp một phần do hình sinh ngẫu nhiên (bộ l
 
 ---
 
+## 17. Kết quả plan v13.6 C1b-1 (`b48a450`) *(sửa lần 8)*
+
+Sửa: trong `optimize_cde_strip` (`sparrow_ng.rs`), phần lấn biên rất nhỏ (loss ≤ 0,01 mỗi mảnh) của mảnh đóng băng không chặn điều kiện thành công nữa. `export_verified_solution` vẫn kẹp phần lấn và chạy `verify_solution` (f64) làm cổng cuối. Có 1 unit test mới; test này fail trên code cũ và pass với bản sửa.
+
+Đo trên CI, so với `06faa12` (`bench/v13_6_a/`). Từ `06faa12` tới `7b7f29f` solver chỉ thêm trace, nên mốc so được.
+
+| Cổng (plan v13.6 §C1) | Ngưỡng | `06faa12` | `b48a450` | Đạt |
+|---|---|---|---|---|
+| `pcs650_arc` × 3: `stat_gate` | `D > B` | — | PASS, `D = +2`, `B = 3`, `k+ / k− = 2 / 0` | **Không** |
+| `strat120` × 3: `stat_gate` | không âm | — | PASS, `D = +1`, `B = 6`, `k+ / k− = 2 / 1` | Có |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 1/360 | **0/360** (max 105,18 s) | Có |
+| `pcs650_arc`: lượt `> 105,2 s` | `≤ 3/138` | 1/138 | **0/138** (max 105,15 s) | Có |
+| VALID | 100% | 360 + 138 | 360/360 + 138/138 | Có |
+| `drop_last25` | giảm | — | chưa đo (CI không bật trace) | — |
+
+- Tổng `strat120` 3 lượt: 2.511 / 2.508 / 2.508 (`06faa12`: 2.507 / 2.511 / 2.505). Tổng `pcs650_arc`: 1.296 / 1.298 / 1.297 (`06faa12`: 1.297 / 1.297 / 1.294).
+- File đổi trung vị: `strat120` `set_000175` 15 → 16, `set_000584` 26 → 27, `set_000439` 22 → 21; `pcs650_arc` `set_000719` 26 → 27, `set_000797` 31 → 32. Mức này nằm trong nhiễu.
+- `stress` 3 s: 52/52 VALID, Σ `n` = 1.665, `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7` (vẫn cảnh báo `< 8`, như `06faa12`).
+- Cục bộ (5 file C0, TL 30 s, 4 luồng): `n` giữ nguyên 32 / 30 / 27 / 26 / 15. Phase 1 vẫn còn va chạm thật giữa các mảnh được giải phóng (loss 4.210–14.865). Ca `709` gỡ sạch va chạm ở C0 không lặp lại.
+
+Kết luận: C1b-1 trung tính, không âm. Giữ bản sửa vì nó gỡ một chặn có thật (§16.2 điểm 1) mà không tốn thời gian. Chặn tiếp theo là va chạm thật trong vùng giải phóng. Theo luật dừng của plan (§C1, tối đa 2 vòng chỉnh), bước sau là C1b-2.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -662,6 +686,7 @@ Util của nhóm B và D thấp một phần do hình sinh ngẫu nhiên (bộ l
 | `strat120` / `pcs650_arc` `06faa12` (v13.6 A) | Run push `50337021625`, `50337068748`, `50337094367` / `50337122794`, `50337149103`, `50337175632`; `bench/v13_6_a/` |
 | v13.6 B (trace, `exam_edge`) | Run `50358619203`, `50358630782`, `50358645935`, `50368223032`, `50368237402`; `bench/v13_6_b/` |
 | v13.6 C0 (chẩn đoán nén kẹt) | Cục bộ 4 luồng, TL 30 s; `bench/v13_6_c0/` |
+| `strat120` / `pcs650_arc` `b48a450` (v13.6 C1b-1) | Run push `50453228437`, `50453229045`, `50453233541` / `50453237309`, `50453240813`, `50453244567`; `bench/v13_6_c1b1/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

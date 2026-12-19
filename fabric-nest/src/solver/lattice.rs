@@ -1247,23 +1247,55 @@ pub fn best_cells_for_spec_multi(
             let k = sel.k;
             let mut arc_cells = arc_pool.clone();
             let mut selected = Vec::with_capacity(k);
-            // Keep top horizontal-row `(((((((` cells AND top vertical-column stacked-`C` cells
-            arc_cells
-                .sort_by(|a, b| crate::geom::cmp_f64_desc(a.strip_density, b.strip_density));
-            for want_horiz in [true, false] {
-                let mut picked_mode = 0usize;
+            let same_cell = |p: &LatticeCell, c: &LatticeCell| {
+                (p.u.x - c.u.x).abs() < 2.0 && (p.v.y - c.v.y).abs() < 2.0
+            };
+            if sel.extended {
+                // C2 (P2-S0): rank by overhang-adjusted density and interleave modes, so the best row cell
+                // AND the best stacked cell both sit in `selected[0..2]` (the ext `try_indices` cap reaches `0..4`).
+                let est_copies = ((prep.n_max_strict * 4 / 5).max(4)) * spec.quantity.max(1);
+                let sheet_w = prep.problem.width;
+                let mut scored: Vec<(f64, LatticeCell)> = arc_cells
+                    .drain(..)
+                    .map(|c| (overhang_adjusted_strip_density(&c, est_copies, sheet_w, 1e-4), c))
+                    .collect();
+                scored.sort_by(|a, b| crate::geom::cmp_f64_desc(a.0, b.0));
+                arc_cells = scored.into_iter().map(|(_, c)| c).collect();
+                let quota = (k / 2).max(2);
+                let mut lists: [Vec<&LatticeCell>; 2] = [Vec::new(), Vec::new()];
                 for c in &arc_cells {
-                    let is_h = c.u.y.abs() <= 1e-9;
-                    if is_h != want_horiz {
-                        continue;
+                    let m = usize::from(c.u.y.abs() > 1e-9);
+                    if lists[m].len() < quota && !lists[m].iter().any(|p| same_cell(p, c)) {
+                        lists[m].push(c);
                     }
-                    if !selected.iter().any(|p: &LatticeCell| {
-                        (p.u.x - c.u.x).abs() < 2.0 && (p.v.y - c.v.y).abs() < 2.0
-                    }) {
-                        selected.push(c.clone());
-                        picked_mode += 1;
-                        if picked_mode >= (k / 2).max(2) || selected.len() >= k {
-                            break;
+                }
+                let first = arc_cells.first().map_or(0, |c| usize::from(c.u.y.abs() > 1e-9));
+                for i in 0..quota {
+                    for m in [first, 1 - first] {
+                        if let Some(c) = lists[m].get(i) {
+                            if selected.len() < k && !selected.iter().any(|p| same_cell(p, c)) {
+                                selected.push((*c).clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Keep top horizontal-row `(((((((` cells AND top vertical-column stacked-`C` cells (classic, golden)
+                arc_cells
+                    .sort_by(|a, b| crate::geom::cmp_f64_desc(a.strip_density, b.strip_density));
+                for want_horiz in [true, false] {
+                    let mut picked_mode = 0usize;
+                    for c in &arc_cells {
+                        let is_h = c.u.y.abs() <= 1e-9;
+                        if is_h != want_horiz {
+                            continue;
+                        }
+                        if !selected.iter().any(|p| same_cell(p, c)) {
+                            selected.push(c.clone());
+                            picked_mode += 1;
+                            if picked_mode >= (k / 2).max(2) || selected.len() >= k {
+                                break;
+                            }
                         }
                     }
                 }
@@ -5013,6 +5045,17 @@ pub fn pack_lattice_for_n(
                     try_indices.push(idx_c);
                 }
             }
+            // C2: an arc spec always tries its best row cell AND best stacked cell, even under `prefer_bulk_cell`.
+            if is_arc_spec[spec_idx] {
+                for stacked in [false, true] {
+                    let mode_of = |i: usize| cells[spec_idx][i].u.y.abs() > 1e-9;
+                    if !try_indices.iter().any(|&i| mode_of(i) == stacked) {
+                        if let Some(i) = (0..n_avail).find(|&i| mode_of(i) == stacked) {
+                            try_indices.push(i);
+                        }
+                    }
+                }
+            }
         }
         let is_huge_mono_circle = placed.is_empty()
             && need >= 4000
@@ -6194,6 +6237,31 @@ mod tests {
         let sol = instances_to_solution(&prep, &packed);
         let rep = verify_solution(&prob, &sol);
         assert!(rep.valid && rep.n == 12, "errors: {:?}", rep.errors);
+    }
+
+    #[test]
+    fn extended_arc_selection_puts_both_modes_in_first_two_slots() {
+        // C2 (P2-S0): extended selection must expose the best row cell AND best stacked cell at `[0..2]`.
+        let json = r#"{
+            "L": 6000, "W": 1500,
+            "pieces": [
+                {"id": "BODY", "quantity": 2, "vertices": [[0,0],[420,0],[420,240],[0,240]]},
+                {"id": "ARC", "quantity": 4, "vertices": [
+                    [0,0],[95,48],[190,68],[285,48],[380,0],
+                    [365,-28],[280,14],[190,34],[100,14],[15,-28]
+                ]}
+            ]
+        }"#;
+        let prep = PreparedProblem::new(read_problem_str(json).unwrap());
+        let dl = Instant::now() + Duration::from_secs(5);
+        let sels = [CellSelection { k: 8, extended: false }, CellSelection { k: 10, extended: true }];
+        let out = best_cells_for_spec_multi(&prep, 1, &sels, dl);
+        let ext = &out[1];
+        let modes = |cs: &[LatticeCell]| -> (bool, bool) {
+            (cs.iter().any(|c| c.u.y.abs() <= 1e-9), cs.iter().any(|c| c.u.y.abs() > 1e-9))
+        };
+        assert!(modes(ext) == (true, true), "pool must hold both arc modes for this test");
+        assert_eq!(modes(&ext[..2]), (true, true), "both modes must sit in extended[0..2]");
     }
 
     #[test]

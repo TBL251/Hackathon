@@ -5711,14 +5711,18 @@ fn try_variants_for_n(
         variant_list.into_par_iter().filter_map(pack).collect()
     };
 
-    cands
-        .into_iter()
-        .min_by(|(va, a), (vb, b)| {
-            layout_used_max_x(a)
-                .total_cmp(&layout_used_max_x(b))
-                .then_with(|| va.cmp(vb))
-        })
-        .map(|(_, lay)| lay)
+    let n_fit = cands.len();
+    let best = cands.into_iter().min_by(|(va, a), (vb, b)| {
+        layout_used_max_x(a)
+            .total_cmp(&layout_used_max_x(b))
+            .then_with(|| va.cmp(vb))
+    });
+    if crate::cde::trace_enabled() {
+        if let Some((v, _)) = &best {
+            eprintln!("[trace] s1c_var n={} var={} with_ext={} fits={}", n_sets, v, with_ext, n_fit);
+        }
+    }
+    best.map(|(_, lay)| lay)
 }
 
 /// Largest instance count one Stage 1C lattice probe may pack.

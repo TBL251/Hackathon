@@ -1409,6 +1409,20 @@ pub fn run_stage2_portfolio(
                 lead_rank = next;
             }
             cands.sort_by(|a, b| crate::geom::cmp_f64_asc(a.0, b.0));
+            if trace {
+                let best_ext = ranked.iter().find(|r| r.1 >= first_ext);
+                eprintln!(
+                    "[trace] seed_vars n={} best_var={} best_var_mx={:.1} best_ext={} best_ext_mx={:.1} n_vars={} cand0_mx={:.1} cands={}",
+                    n_target,
+                    ranked.first().map_or(-1, |r| r.1 as i64),
+                    ranked.first().map_or(f64::NAN, |r| r.0),
+                    best_ext.map_or(-1, |r| r.1 as i64),
+                    best_ext.map_or(f64::NAN, |r| r.0),
+                    ranked.len(),
+                    cands.first().map_or(f64::NAN, |c| c.0),
+                    cands.len()
+                );
+            }
             // Pre-level Simultaneous 3-DOF Dual-QP Seed Rescue (`<= 160 ms` before worker fan-out):
             // Checks top overhanging seed(s) in `(sheet_l, sheet_l + 115 mm]` for an instant `<= sheet_l` unlock.
             // Never displaces `cands[0]` (`shared.lattice_seeds[0]`), preserving pure crystal band seeds for `LatticeSeed` & `SeamTailExcavate`.

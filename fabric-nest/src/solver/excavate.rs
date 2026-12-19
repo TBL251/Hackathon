@@ -388,33 +388,8 @@ pub fn excavate_seams_and_tail_for_n(
         }
     }
 
-    // Phase 2: Unfreeze crystal cores for final global 3-DOF compaction + compression squeeze if within 2.5% of `sheet_l`
-    if cde.active_len <= sheet_l * 1.025 && Instant::now() < deadline {
-        if optimize_cde_strip(
-            &mut cde,
-            profile,
-            prep,
-            None,
-            sheet_l,
-            true,
-            seed ^ 0xF00D_CAFE,
-            deadline,
-            cancel,
-        ) {
-            compact_3dof_linearized(
-                &mut cde,
-                !profile.is_discrete_rot,
-                5,
-                deadline,
-                cancel,
-            );
-            if let Some(res) = export_verified_solution(&cde, prep, n_target) {
-                return Some(res);
-            }
-        }
-        trace_stall(&mut cde, &frozen_mask, "p2", n_target, freed, max_excavate, tail_cut_x, min_repack_x);
-    }
-
+    // No unfrozen Phase 2 (C1b-2): in C0 traces it raised colliders 1.2-3.3x and never succeeded;
+    // returning early hands the rest of the slice to the bandit's next round with a new seed.
     None
 }
 

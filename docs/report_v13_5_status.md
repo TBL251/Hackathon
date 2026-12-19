@@ -738,9 +738,16 @@ Sửa (`lattice.rs`, chỉ nhánh extended):
 - Tổng `strat120` 3 lượt: 2.509 / 2.512 / 2.511 (`426544d`: 2.507 / 2.511 / 2.509). Tổng `pcs650_arc`: 1.300 / 1.301 / 1.300 (`426544d`: 1.301 / 1.303 / 1.302).
 - File đổi trung vị so với `426544d`: `strat120` `set_000175` 15 → 16, `set_000584` 26 → 27; `pcs650_arc` `set_000998` 21 → 20. Cả ba là file dao động ±1 qua các bản (§17, §18).
 - `stress` 3 s: 52/52 VALID, Σ `n` = 1.668, `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7`.
-- Chưa đo `arc_hstack_rate` (CI không có chỉ số này).
+- `arc_hstack_rate` và `drop_last25`: đo bằng `tools/layout_metrics.py` trên JSON lời giải tải từ artifact `bench-shard-*` của 12 run (3 lượt × 2 bộ × 2 bản). CSV ở `bench/v13_6_c2/layout_metrics/`.
 
-Kết luận: C2 trung tính. Mức tăng `pcs650_arc` so với `06faa12` (`D = +5`) đến từ C1a, không phải C2. Giữ C2 vì không âm và không đổi golden. Lý do có thể: ô chồng cột hiếm khi thắng ô theo hàng trên tấm `W = 1500`, hoặc các bài mảnh cong không bị chặn ở bước chọn ô. Bước sau theo plan là C3.
+  | Bộ | Số file mảnh cong | `arc_hstack_rate` TB `426544d` → `34eb17d` | Lượt có tỷ lệ > 0,5 | Lượt có tỷ lệ > 0 | `drop_last25` TB (lượt ≥ 0,10) |
+  |---|---:|---|---|---|---|
+  | `strat120` | 36 | 0,192 → 0,184 | 12/108 → 11/108 | 87 → 86 | 0,0603 (82/360) → 0,0593 (77/360) |
+  | `pcs650_arc` | 46 | 0,081 → 0,077 | 2/138 → 2/138 | 99 → 93 | 0,1173 (88/138) → 0,1230 (97/138) |
+
+  Chỉ 1 file đổi trung bình tỷ lệ ≥ 0,1: `set_000584` 0,64 → 0,43 (`strat120`). Lời giải cuối gần như không đổi cách xếp mảnh cong: C2 có đưa ô chồng cột vào tập thử ở biến thể ext, nhưng lời giải thắng không dùng chúng.
+
+Kết luận: C2 trung tính, và `arc_hstack_rate` xác nhận nó gần như không chạm lời giải cuối. Mức tăng `pcs650_arc` so với `06faa12` (`D = +5`) đến từ C1a. Giữ C2 vì không âm và không đổi golden. Lý do có thể: biến thể ext `22..31` hiếm khi là nguồn của lời giải thắng (chỉ chạy khi chưa có seed lattice vừa `L`, §plan P2-S0 mục 6), hoặc Stage 2 xếp lại mảnh cong. Chưa kiểm nguồn thắng theo biến thể. Bước sau theo plan là C3.
 
 ---
 

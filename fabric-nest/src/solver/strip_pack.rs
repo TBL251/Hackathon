@@ -2944,6 +2944,10 @@ mod tests {
         );
         let seeds = solve_extended_jostle_seeds(&prep, &cells, 6, 3600.0, dl);
         let (_, base6) = seeds.into_iter().next().expect("must pack 6 sets");
+        assert!(
+            build_excavated_frontier_seed(&prep, &cells, &base6, 3600.0, 1.001, Instant::now()).is_none(),
+            "expired deadline must return None"
+        );
         let (mx7, lay7) = build_excavated_frontier_seed(&prep, &cells, &base6, 3600.0, 1.001, dl)
             .expect("excavated frontier must synthesize 7-set layout");
         assert!(mx7 <= 3600.0, "expected 7 sets inside 3600 mm, got {mx7:.1}");

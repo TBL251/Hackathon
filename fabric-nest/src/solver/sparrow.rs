@@ -1368,8 +1368,8 @@ pub fn run_stage2_portfolio(
                     cands.extend(js10);
                 }
             }
-            // Phase 5: NFP-accelerated `ext` lattice variants (`22..32`) run up to `1,450` pieces (`pcs650`!),
-            // while slower excavated-frontier seed stays capped at `<= 650` pieces.
+            // Phase 5: NFP-accelerated `ext` lattice variants (`22..32`) and the excavated-frontier seed
+            // run up to `1,450` pieces (`pcs650`!); the frontier seed checks its deadline per brick.
             if total_pieces <= 1_450 && !already_won_lat && has_lattice && lattice_cells.has_extended() {
                 let extra = Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.25).max(0.16));
                 let ext_dl = (Instant::now().max(seed_deadline) + extra).min(deadline);
@@ -1381,7 +1381,7 @@ pub fn run_stage2_portfolio(
                     cands.push((mx, insts));
                 }
             }
-            if total_pieces <= 650 && !already_won_lat && !best_instances.is_empty() {
+            if total_pieces <= 1_450 && !already_won_lat && !best_instances.is_empty() {
                 let exc_dl = (Instant::now()
                     + Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.14).max(0.14)))
                 .min(deadline);

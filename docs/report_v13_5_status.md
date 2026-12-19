@@ -809,6 +809,33 @@ Kết luận: giữ. Từ `06faa12`, nhánh C1a (nới trần + ngân sách) đ�
 
 ---
 
+## 23. C1a sâu: cấu hình `cut_x` (`d6e00c1`, `3b6f05a`, revert `2f395ea`) *(sửa lần 14)*
+
+**Bản 2 pha (không commit):** chạy pre-harvest và lần xếp đầu cho cả 6 cấu hình trước, rồi mới tìm kiếm cục bộ trên số cấu hình bằng số luồng. Cục bộ (5 file, TL 105 s, 4 luồng): số cấu hình xong tăng (`945`, `547` 6/6), nhưng seed lẫn lộn (`725` dài hơn 66 mm, `547` dài hơn 29 mm, `945` ngắn hơn 51 mm), `n` không đổi. Bỏ, không chạy CI.
+
+**Trace (`d6e00c1`, giữ):** mỗi cấu hình ghi `exc_cfg` (lúc pre-harvest xong, lúc xếp đầu xong, số mảnh lớn và số mảnh nhỏ bị hoãn) và `exc_cfg_end` (số vòng tìm kiếm cục bộ, `small_ms` / `large_ms` = thời gian xếp mảnh nhỏ / lớn qua mọi lần `eval_seq`).
+- Phần lớn cấu hình có `small_def = 0`: thời gian nằm hết ở mảnh lớn.
+- Cấu hình còn mảnh nhỏ bị hoãn (thường cfg 1, 2, 3, 5) tốn nhiều ở mảnh nhỏ (`317` cfg1: 777 ms nhỏ / 536 ms lớn; `725` cfg3: 493 / 933), và pre-harvest của chúng chậm (550–1.630 ms).
+
+**Thử `3b6f05a`:** trong `eval_seq`, mảnh nhỏ bị hoãn bắt đầu từ `x_floor_large` thay vì `1e-4` (chúng đã không vừa `[0, cut_x]` lúc pre-harvest). Cục bộ: `317` 32 → 33, `725` 33 → 34 (seed 6.145 → 6.047 mm, 2/6 → 4/6 cấu hình xong), 3 file còn lại không đổi.
+
+**Đo trên CI** (so với `89d5a8a`, §22):
+
+| Cổng | Ngưỡng | Kết quả | Đạt |
+|---|---|---|---|
+| `strat120` × 3: `stat_gate` | không âm | PASS, `D = −2`, `B = 3`; thua ổn định `564` 31 → 30 (×3) | Trong nhiễu, nghiêng âm |
+| `pcs650_arc` × 3: `stat_gate` | `D > B` | PASS, `D = 0`, `B = 4`, `k+ / k− = 1 / 1`; `725` 34 → 33 (×3) | Không |
+| Lượt `> 110 s` | | 0/360 + 0/138, lâu nhất 105,24 s | Có |
+| VALID | 100% | 360/360 + 138/138 | Có |
+
+- Tổng `strat120`: 2.508 / 2.508 / 2.508 (`89d5a8a`: 2.511 / 2.512 / 2.510). Tổng `pcs650_arc`: 1.305 / 1.305 / 1.306 (`89d5a8a`: 1.306 / 1.306 / 1.304).
+- `725` trên CI đã đạt 34 ở `89d5a8a`; tín hiệu cục bộ (4 luồng) không chuyển sang CI.
+- `stress_36` TL 10 s: `n = 7`.
+
+Kết luận: revert `3b6f05a` (`2f395ea`), giữ trace. Đóng nhánh C1a: từ `f0a5e76` đã lời trên `pcs650_arc` (§19, §22); các thay đổi cấu hình `cut_x` sau đó không vượt nhiễu. Bước sau: E2, rồi C4.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -830,6 +857,7 @@ Kết luận: giữ. Từ `06faa12`, nhánh C1a (nới trần + ngân sách) đ�
 | `strat120` / `pcs650_arc` `34eb17d` (v13.6 C2) | Run push `50477466310`, `50477466899`, `50477474702` / `50477482701`, `50477490570`, `50477498518`; `bench/v13_6_c2/` |
 | Nguồn thắng theo biến thể (`dd29c40`, trace) | Run `50497249503` (`strat120`), `50497257909` (`pcs650_arc`); `bench/v13_6_src/` |
 | `strat120` / `pcs650_arc` `89d5a8a` (C1a sâu) | Run push `50505353394`, `50505353437`, `50505362203` / `50505371387`, `50505380099`, `50505388485`; `bench/v13_6_c1ap/` |
+| `strat120` / `pcs650_arc` `3b6f05a` (cấu hình `cut_x`) | Run push `50539337836`, `50539350127`, `50539353254` / `50539356321`, `50539359577`, `50539363076`; `bench/v13_6_c1ax/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

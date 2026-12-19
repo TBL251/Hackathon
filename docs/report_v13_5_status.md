@@ -693,6 +693,29 @@ Kết luận: C1b-2 trung tính. Giữ, vì code ngắn hơn và không âm so v
 
 ---
 
+## 19. Kết quả plan v13.6 C1a (`426544d`) *(sửa lần 10)*
+
+Sửa: `build_excavated_frontier_seed` chạy tới `total_pieces <= 1_450` (trước là `<= 650`, `sparrow.rs:1384`), bằng trần của khối biến thể ext ngay phía trên. Không cần thêm kiểm deadline trong `eval_seq`: hàm đã kiểm ở mỗi brick (`strip_pack.rs:1967`). Test `supercolumn_and_excavated_frontier_pack_tall_mixed_set` có thêm assert: deadline đã hết thì trả `None`. Cục bộ TL 10 s, 4 luồng: `set_000169` (1.155 mảnh) 10,02 s; `set_000926` (1.088 mảnh) 10,03–10,22 s qua 4 lượt; `set_000808` (1.000 mảnh) 10,08 s.
+
+Đo trên CI, so với `1ffddaa` (§18) và `06faa12` (§14).
+
+| Cổng (plan v13.6 §C1) | Ngưỡng | so với `1ffddaa` | so với `06faa12` | Đạt |
+|---|---|---|---|---|
+| `pcs650_arc` × 3: `stat_gate` | `D > B` | PASS, `D = +5`, `B = 5`, `k+ / k− = 5 / 0` | PASS, **`D = +6`, `B = 3`**, `k+ / k− = 7 / 1` | Có so với `06faa12`; sát ngưỡng so với `1ffddaa` (`D = B`) |
+| `strat120` × 3: `stat_gate` | không âm | PASS, `D = 0`, `B = 4` | PASS, `D = +1`, `B = 6` | Có |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 3/360 (`set_000175` 105,28 s, `set_000460` 105,21 s, `set_000955` 105,31 s) | | Có |
+| `pcs650_arc`: lượt `> 105,2 s` | `≤ 3/138` | 2/138 (`set_000998`, `set_000648`, cùng 105,22 s) | | Có |
+| VALID | 100% | 360/360 + 138/138 | | Có |
+
+- Tổng `pcs650_arc` 3 lượt: **1.301 / 1.303 / 1.302** (`1ffddaa`: 1.295 / 1.300 / 1.298; `06faa12`: 1.297 / 1.297 / 1.294). Cả 3 lượt đều cao hơn mọi lượt của hai bản trước.
+- File tăng trung vị so với `1ffddaa`: `set_000317` 32 → 33, `set_000719` 26 → 27, `set_000725` 33 → 34, `set_000945` 33 → 34, `set_000998` 20 → 21. Không file nào giảm.
+- Tổng `strat120`: 2.507 / 2.511 / 2.509 (`1ffddaa`: 2.509 / 2.506 / 2.509). File đổi: `set_000945` 33 → 34, `set_000584` 27 → 26.
+- `stress` 3 s: 52/52 VALID, Σ `n` = 1.673 (`1ffddaa`: 1.663), `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7`.
+
+Kết luận: C1a là bước đầu tiên của v13.6 tăng điểm rõ trên `pcs650_arc` (+5 đến +6 bộ trên 46 file, không file nào giảm). Giữ. Ngưỡng đột phá (+50, `strat120` `D > B`) chưa đạt: `strat120` vẫn trung tính. Nhánh C1 đã xong theo plan; bước sau là C2.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -710,6 +733,7 @@ Kết luận: C1b-2 trung tính. Giữ, vì code ngắn hơn và không âm so v
 | v13.6 C0 (chẩn đoán nén kẹt) | Cục bộ 4 luồng, TL 30 s; `bench/v13_6_c0/` |
 | `strat120` / `pcs650_arc` `b48a450` (v13.6 C1b-1) | Run push `50453228437`, `50453229045`, `50453233541` / `50453237309`, `50453240813`, `50453244567`; `bench/v13_6_c1b1/` |
 | `strat120` / `pcs650_arc` `1ffddaa` (v13.6 C1b-2) | Run push `50460995772`, `50460996028`, `50461005177` / `50461013508`, `50461021986`, `50461030196`; `bench/v13_6_c1b2/` |
+| `strat120` / `pcs650_arc` `426544d` (v13.6 C1a) | Run push `50469087646`, `50469090399`, `50469101759` / `50469112309`, `50469123064`, `50469135983`; `bench/v13_6_c1a/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

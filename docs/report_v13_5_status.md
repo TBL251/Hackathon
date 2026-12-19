@@ -716,6 +716,34 @@ Kết luận: C1a là bước đầu tiên của v13.6 tăng điểm rõ trên `
 
 ---
 
+## 20. Kết quả plan v13.6 C2 (`34eb17d`) *(sửa lần 11)*
+
+Sửa (`lattice.rs`, chỉ nhánh extended):
+- `best_cells_for_spec_multi`, nhánh mảnh cong: khi `sel.extended`, xếp `arc_cells` theo `overhang_adjusted_strip_density` và xen kẽ ô theo hàng (`u.y = 0`) với ô chồng cột (`u.y ≠ 0`), nên ô tốt nhất của mỗi kiểu nằm trong `[0..2]`. Code cũ đẩy `k/2` ô theo hàng lên đầu, nên `try_indices` ext (`0..4`) không thử tới ô chồng cột.
+- `try_indices` nhánh ext: mảnh cong luôn có ít nhất 1 ô mỗi kiểu, kể cả khi `prefer_bulk_cell` đảo thứ tự.
+- Classic (`0..21`) giữ nguyên: `classic_variants_match_v9_golden` pass (314 s).
+- Test mới `extended_arc_selection_puts_both_modes_in_first_two_slots`: fail trên logic cũ, pass với bản sửa.
+- Cục bộ TL 30 s, 4 luồng: `547` 27, `584` 27, `709` 28, `797` 32, `823` 31, `926` 32 (lẫn tác dụng của C1a).
+
+Đo trên CI, so với `426544d` (§19) và `06faa12` (§14).
+
+| Cổng | Ngưỡng | so với `426544d` | so với `06faa12` | Đạt |
+|---|---|---|---|---|
+| `strat120` × 3: `stat_gate` | tăng vượt nhiễu | PASS, `D = +2`, `B = 4`, `k+ / k− = 2 / 0` | PASS, `D = +3`, `B = 6` | **Không** (trong nhiễu) |
+| `pcs650_arc` × 3: `stat_gate` | không âm | PASS, `D = −1`, `B = 4`, `k+ / k− = 0 / 1` | PASS, **`D = +5`, `B = 3`** | Có (trong nhiễu) |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 3/360 (`set_000724` 105,32 s, `set_000275` 105,27 s, `set_000393` 105,23 s) | | Có |
+| `pcs650_arc`: lượt `> 105,2 s` | `≤ 3/138` | 1/138 (`set_000423` 105,24 s) | | Có |
+| VALID | 100% | 360/360 + 138/138 | | Có |
+
+- Tổng `strat120` 3 lượt: 2.509 / 2.512 / 2.511 (`426544d`: 2.507 / 2.511 / 2.509). Tổng `pcs650_arc`: 1.300 / 1.301 / 1.300 (`426544d`: 1.301 / 1.303 / 1.302).
+- File đổi trung vị so với `426544d`: `strat120` `set_000175` 15 → 16, `set_000584` 26 → 27; `pcs650_arc` `set_000998` 21 → 20. Cả ba là file dao động ±1 qua các bản (§17, §18).
+- `stress` 3 s: 52/52 VALID, Σ `n` = 1.668, `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7`.
+- Chưa đo `arc_hstack_rate` (CI không có chỉ số này).
+
+Kết luận: C2 trung tính. Mức tăng `pcs650_arc` so với `06faa12` (`D = +5`) đến từ C1a, không phải C2. Giữ C2 vì không âm và không đổi golden. Lý do có thể: ô chồng cột hiếm khi thắng ô theo hàng trên tấm `W = 1500`, hoặc các bài mảnh cong không bị chặn ở bước chọn ô. Bước sau theo plan là C3.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -734,6 +762,7 @@ Kết luận: C1a là bước đầu tiên của v13.6 tăng điểm rõ trên `
 | `strat120` / `pcs650_arc` `b48a450` (v13.6 C1b-1) | Run push `50453228437`, `50453229045`, `50453233541` / `50453237309`, `50453240813`, `50453244567`; `bench/v13_6_c1b1/` |
 | `strat120` / `pcs650_arc` `1ffddaa` (v13.6 C1b-2) | Run push `50460995772`, `50460996028`, `50461005177` / `50461013508`, `50461021986`, `50461030196`; `bench/v13_6_c1b2/` |
 | `strat120` / `pcs650_arc` `426544d` (v13.6 C1a) | Run push `50469087646`, `50469090399`, `50469101759` / `50469112309`, `50469123064`, `50469135983`; `bench/v13_6_c1a/` |
+| `strat120` / `pcs650_arc` `34eb17d` (v13.6 C2) | Run push `50477466310`, `50477466899`, `50477474702` / `50477482701`, `50477490570`, `50477498518`; `bench/v13_6_c2/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

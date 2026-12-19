@@ -671,6 +671,28 @@ Kết luận: C1b-1 trung tính, không âm. Giữ bản sửa vì nó gỡ mộ
 
 ---
 
+## 18. Kết quả plan v13.6 C1b-2 (`1ffddaa`) *(sửa lần 9)*
+
+Sửa: bỏ phase 2 (tối ưu toàn bộ, không đóng băng) của `excavate_seams_and_tail_for_n`. Hàm trả về ngay sau phase 1; phần còn lại của slice chuyển cho vòng bandit kế tiếp với seed mới. Cục bộ (5 file C0, TL 30 s, 4 luồng): số vòng phase 1 tăng từ 1 lên 2–3 mỗi file, `n` giữ nguyên 32 / 30 / 27 / 26 / 15, không có lần thắng bandit.
+
+Đo trên CI, so với `b48a450` (§17) và `06faa12` (§14).
+
+| Cổng (plan v13.6 §C1) | Ngưỡng | so với `b48a450` | so với `06faa12` | Đạt |
+|---|---|---|---|---|
+| `pcs650_arc` × 3: `stat_gate` | `D > B` | PASS, `D = −1`, `B = 3`, `k+ / k− = 1 / 2` | PASS, `D = +1`, `B = 3` | **Không** |
+| `strat120` × 3: `stat_gate` | không âm | PASS, `D = 0`, `B = 3`, `k+ / k− = 1 / 1` | PASS, `D = +1`, `B = 6` | Có |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 3/360 (`set_000694` 105,21 s, `set_000364` 105,27 s, `set_000820` 105,28 s) | | Có |
+| `pcs650_arc`: lượt `> 105,2 s` | `≤ 3/138` | 0/138 (max 105,17 s) | | Có |
+| VALID | 100% | 360/360 + 138/138 | | Có |
+
+- Tổng `strat120` 3 lượt: 2.509 / 2.506 / 2.509 (`b48a450`: 2.511 / 2.508 / 2.508). Tổng `pcs650_arc`: 1.295 / 1.300 / 1.298 (`b48a450`: 1.296 / 1.298 / 1.297).
+- File đổi trung vị so với `b48a450`: `strat120` `set_000175` 16 → 15, `set_000439` 21 → 22; `pcs650_arc` `set_000926` 32 → 33, `set_000214` 23 → 22, `set_000719` 27 → 26. Đây là các file dao động ±1 qua các bản, mức nhiễu.
+- `stress` 3 s: 52/52 VALID, Σ `n` = 1.663, `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7`.
+
+Kết luận: C1b-2 trung tính. Giữ, vì code ngắn hơn và không âm so với `06faa12`. Sau 2 vòng C1b (C1b-1, C1b-2), `pcs650_arc` chưa đạt `D > B` và `strat120` không dương. Chặn còn lại nằm trong phase 1: va chạm thật giữa các mảnh được giải phóng không gỡ được trong một slice. Theo luật dừng của plan, còn C1a (nới `total_pieces <= 650`), sau đó chuyển sang C2.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -687,6 +709,7 @@ Kết luận: C1b-1 trung tính, không âm. Giữ bản sửa vì nó gỡ mộ
 | v13.6 B (trace, `exam_edge`) | Run `50358619203`, `50358630782`, `50358645935`, `50368223032`, `50368237402`; `bench/v13_6_b/` |
 | v13.6 C0 (chẩn đoán nén kẹt) | Cục bộ 4 luồng, TL 30 s; `bench/v13_6_c0/` |
 | `strat120` / `pcs650_arc` `b48a450` (v13.6 C1b-1) | Run push `50453228437`, `50453229045`, `50453233541` / `50453237309`, `50453240813`, `50453244567`; `bench/v13_6_c1b1/` |
+| `strat120` / `pcs650_arc` `1ffddaa` (v13.6 C1b-2) | Run push `50460995772`, `50460996028`, `50461005177` / `50461013508`, `50461021986`, `50461030196`; `bench/v13_6_c1b2/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

@@ -778,6 +778,37 @@ Kết luận:
 
 ---
 
+## 22. C1a sâu: ngân sách seed excavated-frontier (`830b378`, `89d5a8a`) *(sửa lần 13)*
+
+**Chẩn đoán (trace cục bộ, TL 105 s, 4 luồng, 5 file C1a làm tăng: `317`, `725`, `945`, `547`, `214`):**
+- `830b378` thêm trace `exc_frontier` (số cấu hình `cut_x` xong trên 6, có chạm deadline không, độ dài từng cấu hình) và thêm `js_mx`, `exc_mx`, `exc_ms` vào dòng `seed_vars`.
+- Ở Stage 2, seed này được 14% `seed_budget`, khoảng 755 ms trên 4 luồng. Cả 5 file đều dùng hết ngân sách (`deadline_hit=true`) và chỉ 1–4/6 cấu hình kịp xong. Tức là seed bị cắt vì hết giờ, không phải vì hết cấu hình.
+- `js_mx=NaN` ở cả 5 file: jostle không chạy (cần `n ≤ 20` và `≤ 760` mảnh, `sparrow.rs:1231`). Vậy seed "không phải lattice" ở §21 chính là excavated-frontier.
+- Seed này là `cand0` ở 4/5 file, ngắn hơn biến thể lattice tốt nhất 50–310 mm. 2 level thắng (`945` `Seed:Direct`, `214` `LatticeSeed`) đều khởi từ nó.
+- `qp_tail_extra` chỉ được thêm vào `lattice_seeds` sau dòng trace (`sparrow.rs:1529`), nên `cand0` lúc trace không phải seed QP.
+
+**Sửa (`89d5a8a`):** `exc_dl` từ 14% lên 30% `seed_budget` (khoảng 1,6 s). Cục bộ, seed ngắn hơn ở 4/5 file (`725` 6.303 → 6.145 mm, `547` 6.266 → 6.234, `317` 6.070 → 6.050, `214` 6.032 → 6.024; `945` ở `n = 35` dài hơn, 6.151 → 6.202). `n` cục bộ không đổi. Vẫn chỉ 2–4/6 cấu hình kịp xong.
+
+**Đo trên CI** (so với `34eb17d` ở §20; `dd29c40` và `830b378` chỉ thêm trace):
+
+| Cổng | Ngưỡng | so với `34eb17d` | so với `426544d` (C1a) | so với `06faa12` | Đạt |
+|---|---|---|---|---|---|
+| `pcs650_arc` × 3: `stat_gate` | `D > B` | PASS, `D = +4`, `B = 4`, `k+ / k− = 5 / 1` | `D = +3`, `B = 4` | **`D = +9`, `B = 3`**, `k+ / k− = 9 / 0` | Sát ngưỡng so với bản trước (`D = B`); có so với `06faa12` |
+| `strat120` × 3: `stat_gate` | không âm | PASS, `D = +1`, `B = 3` | `D = +3`, `B = 4` | `D = +4`, `B = 6` | Có |
+| `strat120`: lượt `> 105,2 s` | `≤ 5/360` | 2/360 (`set_000564` 105,22 s, `set_000729` 105,25 s) | | | Có |
+| `pcs650_arc`: lượt `> 105,2 s` | `≤ 3/138` | 1/138 (`set_000423` 105,22 s) | | | Có |
+| VALID | 100% | 360/360 + 138/138 | | | Có |
+
+- Tổng `pcs650_arc` 3 lượt: **1.306 / 1.306 / 1.304** (`34eb17d`: 1.300 / 1.301 / 1.300; `06faa12`: 1.297 / 1.297 / 1.294). Cả 3 lượt cao hơn mọi lượt của các bản trước.
+- File đổi trung vị so với `34eb17d`: `pcs650_arc` tăng `214` 22 → 23, `250` 34 → 35, `375` 25 → 26, `547` 26 → 27, `648` 20 → 21; giảm `719` 27 → 26. `strat120`: `564` 30 → 31.
+- Tổng `strat120`: 2.511 / 2.512 / 2.510 (`34eb17d`: 2.509 / 2.512 / 2.511).
+- `stress` 3 s: 52/52 VALID, Σ `n` = 1.667, `stress_36` = 6. Bước `stress_36` TL 10 s: `n = 7`.
+- Run `50505371387` báo `failure` chỉ vì shard 15 không upload được artifact (`ECONNRESET`); 46/46 dòng benchmark đủ.
+
+Kết luận: giữ. Từ `06faa12`, nhánh C1a (nới trần + ngân sách) đã đưa `pcs650_arc` lên `+9` bộ trên 46 file, không file nào giảm trung vị. `strat120` vẫn chỉ `+1` đến `+4`, trong nhiễu. Ngưỡng đột phá (+50) chưa đạt. Chặn còn lại: vẫn chỉ 2–4/6 cấu hình `cut_x` xong trong 1,6 s. Bước sau trong nhánh này là cho các cấu hình xong nhanh hơn (ví dụ bớt vòng tìm kiếm cục bộ 22 lượt, hoặc ưu tiên chạy cấu hình cắt sâu), thay vì tăng ngân sách thêm.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -798,6 +829,7 @@ Kết luận:
 | `strat120` / `pcs650_arc` `426544d` (v13.6 C1a) | Run push `50469087646`, `50469090399`, `50469101759` / `50469112309`, `50469123064`, `50469135983`; `bench/v13_6_c1a/` |
 | `strat120` / `pcs650_arc` `34eb17d` (v13.6 C2) | Run push `50477466310`, `50477466899`, `50477474702` / `50477482701`, `50477490570`, `50477498518`; `bench/v13_6_c2/` |
 | Nguồn thắng theo biến thể (`dd29c40`, trace) | Run `50497249503` (`strat120`), `50497257909` (`pcs650_arc`); `bench/v13_6_src/` |
+| `strat120` / `pcs650_arc` `89d5a8a` (C1a sâu) | Run push `50505353394`, `50505353437`, `50505362203` / `50505371387`, `50505380099`, `50505388485`; `bench/v13_6_c1ap/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

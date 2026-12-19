@@ -1857,12 +1857,16 @@ pub(crate) fn build_excavated_frontier_seed(
     }
 
     let found_in_sheet = AtomicBool::new(false);
+    let tr = crate::cde::trace_enabled();
+    let t_fn = Instant::now();
+    let ms = |t: Instant| t.duration_since(t_fn).as_millis();
     let results: Vec<(f64, Vec<PlacedInstance>)> = (0..6usize)
         .into_par_iter()
         .filter_map(|cfg_id| {
             if Instant::now() >= deadline || found_in_sheet.load(Ordering::Relaxed) {
                 return None;
             }
+            let t_cfg = Instant::now();
             let depth_frac = match cfg_id / 2 {
                 0 => 0.14,
                 1 => 0.22,
@@ -1945,10 +1949,14 @@ pub(crate) fn build_excavated_frontier_seed(
                 }
             });
             let num_large = deferred_large.len();
+            let num_small_def = deferred_small.len();
             let mut seq = deferred_large;
             seq.extend(deferred_small);
             let biases = vec![(cfg_id % 3) as u8; bricks.len()];
             let x_floor_large = (cut_x - 340.0).max(1e-4);
+            // Trace only: microseconds spent placing small vs large bricks across all eval_seq calls.
+            let t_small = std::cell::Cell::new(0u128);
+            let t_large = std::cell::Cell::new(0u128);
 
             let eval_seq = |ord: &[usize],
                             bs: &[u8],
@@ -1970,7 +1978,8 @@ pub(crate) fn build_excavated_frontier_seed(
                     let b = &bricks[bi];
                     let xf = if b.is_small { 1e-4 } else { x_floor_large };
                     let prev_cnt = placed.len();
-                    if !place_brick_left_gravity(
+                    let t_b = Instant::now();
+                    let ok = place_brick_left_gravity(
                         prep,
                         b,
                         bs[bi] as usize,
@@ -1985,7 +1994,10 @@ pub(crate) fn build_excavated_frontier_seed(
                         &mut lc,
                         &mut ly,
                         safe_gap,
-                    ) {
+                    );
+                    let cell = if b.is_small { &t_small } else { &t_large };
+                    cell.set(cell.get() + t_b.elapsed().as_micros());
+                    if !ok {
                         return None;
                     }
                     let mut bmx = 0.0_f64;
@@ -2002,8 +2014,15 @@ pub(crate) fn build_excavated_frontier_seed(
                 Some((cur_mx, placed, b_maxs))
             };
 
-            let (mut best_mx, mut best_placed, mut cur_bmax) =
-                eval_seq(&seq, &biases, ext_cap, cfg_id % 2 == 1)?;
+            let t_harv = Instant::now();
+            let first = eval_seq(&seq, &biases, ext_cap, cfg_id % 2 == 1);
+            if tr {
+                eprintln!(
+                    "[trace] exc_cfg n={} cfg={} start={} harvest_end={} first_end={} first_ok={} large={} small_def={}",
+                    n_target, cfg_id, ms(t_cfg), ms(t_harv), ms(Instant::now()), first.is_some(), num_large, num_small_def
+                );
+            }
+            let (mut best_mx, mut best_placed, mut cur_bmax) = first?;
             if best_mx <= sheet_l {
                 found_in_sheet.store(true, Ordering::Relaxed);
             }
@@ -2016,6 +2035,7 @@ pub(crate) fn build_excavated_frontier_seed(
             let mut cur_seq = seq;
             let mut cur_bs = biases;
             let mut cur_mx = best_mx;
+            let mut iters_done = 0usize;
             for it in 0..22usize {
                 if Instant::now() >= deadline
                     || found_in_sheet.load(Ordering::Relaxed)
@@ -2048,6 +2068,7 @@ pub(crate) fn build_excavated_frontier_seed(
                     cand_bs[c] = rng.gen_range(0..3);
                 }
                 let cap_l = (best_mx + 45.0).min(ext_cap);
+                iters_done += 1;
                 if let Some((nmx, npl, nbmax)) = eval_seq(&cand_seq, &cand_bs, cap_l, it % 2 == 1) {
                     if nmx < cur_mx + 14.0 {
                         cur_mx = nmx;
@@ -2065,6 +2086,13 @@ pub(crate) fn build_excavated_frontier_seed(
                     }
                 }
             }
+            if tr {
+                eprintln!(
+                    "[trace] exc_cfg_end n={} cfg={} iters={} end={} best_mx={:.0} small_ms={} large_ms={}",
+                    n_target, cfg_id, iters_done, ms(Instant::now()), best_mx,
+                    t_small.get() / 1000, t_large.get() / 1000
+                );
+            }
 
             if !assign_canonical_set_ids(prep, n_target, &mut best_placed) {
                 return None;
@@ -2073,7 +2101,7 @@ pub(crate) fn build_excavated_frontier_seed(
         })
         .collect();
 
-    if crate::cde::trace_enabled() {
+    if tr {
         let mut mxs: Vec<f64> = results.iter().map(|r| r.0).collect();
         mxs.sort_by(|a, b| a.total_cmp(b));
         eprintln!(

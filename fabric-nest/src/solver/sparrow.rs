@@ -1337,6 +1337,9 @@ pub fn run_stage2_portfolio(
                 }
             }
             let mut already_won_lat = cands.iter().any(|(mx, _)| *mx <= sheet_l);
+            // Trace only: shortest jostle seed and excavated-frontier outcome (`mx`, ms used, ms budget).
+            let mut js_mx = f64::NAN;
+            let mut exc_info = (f64::NAN, 0u128, 0u128);
             if use_jostle_seeds
                 && !already_won_lat
                 && Instant::now() + Duration::from_millis(120) < seed_deadline
@@ -1351,6 +1354,7 @@ pub fn run_stage2_portfolio(
                     seed_deadline,
                 );
                 already_won_lat |= js_seeds.iter().any(|(mx, _)| *mx <= sheet_l);
+                js_mx = js_seeds.iter().map(|s| s.0).fold(js_mx, f64::min);
                 cands.extend(js_seeds);
                 // V10 jostle seeds on an EXTRA slice after the V9 seed deadline (superset, never instead of V9).
                 if !already_won_lat {
@@ -1365,6 +1369,7 @@ pub fn run_stage2_portfolio(
                         v10_dl,
                     );
                     already_won_lat |= js10.iter().any(|(mx, _)| *mx <= sheet_l);
+                    js_mx = js10.iter().map(|s| s.0).fold(js_mx, f64::min);
                     cands.extend(js10);
                 }
             }
@@ -1382,18 +1387,24 @@ pub fn run_stage2_portfolio(
                 }
             }
             if total_pieces <= 1_450 && !already_won_lat && !best_instances.is_empty() {
+                // 30% (was 14%): at 14% every pcs650 call hit its deadline with only 1-4 of 6 cut configs done.
                 let exc_dl = (Instant::now()
-                    + Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.14).max(0.14)))
+                    + Duration::from_secs_f64((seed_budget.as_secs_f64() * 0.30).max(0.14)))
                 .min(deadline);
                 if Instant::now() + Duration::from_millis(120) < exc_dl {
-                    if let Some(exc_seed) = crate::solver::strip_pack::build_excavated_frontier_seed(
+                    let t_exc = Instant::now();
+                    exc_info.2 = exc_dl.saturating_duration_since(t_exc).as_millis();
+                    let exc_res = crate::solver::strip_pack::build_excavated_frontier_seed(
                         prep,
                         lattice_cells.for_aux(total_pieces),
                         &best_instances,
                         sheet_l * 1.12,
                         prep.s2_gap,
                         exc_dl,
-                    ) {
+                    );
+                    exc_info.1 = t_exc.elapsed().as_millis();
+                    if let Some(exc_seed) = exc_res {
+                        exc_info.0 = exc_seed.0;
                         cands.push(exc_seed);
                     }
                 }
@@ -1412,7 +1423,7 @@ pub fn run_stage2_portfolio(
             if trace {
                 let best_ext = ranked.iter().find(|r| r.1 >= first_ext);
                 eprintln!(
-                    "[trace] seed_vars n={} best_var={} best_var_mx={:.1} best_ext={} best_ext_mx={:.1} n_vars={} cand0_mx={:.1} cands={}",
+                    "[trace] seed_vars n={} best_var={} best_var_mx={:.1} best_ext={} best_ext_mx={:.1} n_vars={} cand0_mx={:.1} cands={} js_mx={:.1} exc_mx={:.1} exc_ms={}/{}",
                     n_target,
                     ranked.first().map_or(-1, |r| r.1 as i64),
                     ranked.first().map_or(f64::NAN, |r| r.0),
@@ -1420,7 +1431,11 @@ pub fn run_stage2_portfolio(
                     best_ext.map_or(f64::NAN, |r| r.0),
                     ranked.len(),
                     cands.first().map_or(f64::NAN, |c| c.0),
-                    cands.len()
+                    cands.len(),
+                    js_mx,
+                    exc_info.0,
+                    exc_info.1,
+                    exc_info.2
                 );
             }
             // Pre-level Simultaneous 3-DOF Dual-QP Seed Rescue (`<= 160 ms` before worker fan-out):

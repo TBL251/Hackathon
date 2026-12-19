@@ -149,6 +149,8 @@ struct LevelShared {
     /// Shortest verified `n_target - 1` layout found by Compress workers this level.
     shortest_prev: Mutex<Option<Vec<PlacedInstance>>>,
     shortest_prev_len_bits: AtomicU64,
+    /// Trace only: `(colliding pieces, min x of their AABBs, worker)` when `global_min_loss_bits` last dropped.
+    min_loss_info: Mutex<(usize, f64, String)>,
     /// Precomputed shortest extended-strip lattice seeds for `n_target` (computed once in parallel per level).
     lattice_seeds: Vec<(f64, Vec<PlacedInstance>)>,
     /// Cooperative cancellation flag set by the CLI watchdog.
@@ -213,6 +215,7 @@ impl LevelShared {
             evals: AtomicU64::new(0),
             evals_v13: AtomicU64::new(0),
             shortest_prev: Mutex::new(None),
+            min_loss_info: Mutex::new((0, f64::NAN, String::from("-"))),
             shortest_prev_len_bits: AtomicU64::new(f64::INFINITY.to_bits()),
             lattice_seeds: Vec::new(),
             cancel: None,
@@ -337,7 +340,8 @@ impl LevelShared {
     }
 
     #[inline]
-    fn report_loss(&self, raw_loss: f64) {
+    fn report_loss(&self, state: &LayoutState) {
+        let raw_loss = state.total_raw_loss;
         if !raw_loss.is_finite() {
             return;
         }
@@ -354,6 +358,17 @@ impl LevelShared {
                 Ordering::Relaxed,
             ) {
                 Ok(_) => {
+                    if crate::cde::trace_enabled() {
+                        let (mut c, mut xlo) = (0usize, f64::INFINITY);
+                        for (i, &r) in state.piece_raw.iter().enumerate() {
+                            if r > 0.0 {
+                                c += 1;
+                                xlo = xlo.min(state.instances[i].aabb.min_x);
+                            }
+                        }
+                        let who = CUR_WORKER_KIND.with(std::cell::Cell::get).map_or("?".into(), |k| format!("{k:?}"));
+                        *self.min_loss_info.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (c, xlo, who);
+                    }
                     if !prev.is_finite() || raw_loss < prev * 0.985 - 0.05 {
                         let ms = Instant::now()
                             .duration_since(self.level_start)
@@ -1674,8 +1689,9 @@ pub fn run_stage2_portfolio(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
                 .map_or(-1.0, |l| used_length(l));
+            let mli = shared.min_loss_info.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             eprintln!(
-                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | evals_v13/s={:.0} | winner={} | group={:?} | prev_len={:.1} compressed_len={:.1}",
+                "[trace] level n={} epoch={} solved={} in {:.2}s | evals/s={:.0} | evals_v13/s={:.0} | winner={} | group={:?} | prev_len={:.1} compressed_len={:.1} | min_loss={:.3} colliders={} coll_xmin={:.0} by={}",
                 n_target,
                 epoch,
                 won.is_some(),
@@ -1685,7 +1701,11 @@ pub fn run_stage2_portfolio(
                 shared.winner_label.get().map_or("-", String::as_str),
                 profile.classify_group(n_target),
                 prev_len,
-                compressed
+                compressed,
+                f64::from_bits(shared.global_min_loss_bits.load(Ordering::Relaxed)),
+                mli.0,
+                mli.1,
+                mli.2
             );
         }
         if let Some((new_insts, new_sol)) = won {
@@ -2250,7 +2270,7 @@ fn separate_loop(
         }
 
         if state.active_length <= sheet_l + 1e-9 {
-            shared.report_loss(state.total_raw_loss);
+            shared.report_loss(state);
         } else if state.active_length <= sheet_l * 1.015
             && state.total_raw_loss < shared.stagnation_loss_floor
         {
@@ -4619,7 +4639,7 @@ fn run_tail_frontier_worker(
                     return;
                 }
             }
-            shared.report_loss(state.total_raw_loss);
+            shared.report_loss(&state);
             if state.total_raw_loss + 1e-5 < best_local_raw {
                 best_local_raw = state.total_raw_loss;
                 steps_since_best = 0;

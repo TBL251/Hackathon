@@ -14,6 +14,59 @@ use crate::solver::sparrow_ng::{
 };
 use crate::solver::{PlacedInstance, PreparedProblem};
 
+/// Trace only: prints why an excavation attempt stalled (colliders, how many sit in the frozen core, their x range).
+#[allow(clippy::too_many_arguments)]
+fn trace_stall(
+    cde: &mut CdeLayout<'_>,
+    frozen_mask: &[bool],
+    phase: &str,
+    n_target: usize,
+    freed: usize,
+    max_excavate: usize,
+    tail_cut_x: f32,
+    min_repack_x: f32,
+) {
+    if !crate::cde::trace_enabled() {
+        return;
+    }
+    let (mut c, mut c_frozen, mut loss, mut c_bound, mut c_ff) = (0usize, 0usize, 0.0f64, 0usize, 0usize);
+    let (mut b_sum, mut b_max, mut c_bound_big) = (0.0f64, 0.0f32, 0usize);
+    // Density the free pieces need inside the sheet area the frozen core leaves them (`free_density` > ~0.86 = hopeless).
+    let (mut a_frozen, mut a_free) = (0.0f64, 0.0f64);
+    for i in 0..cde.len() {
+        if cde.hot[i].active {
+            let a = cde.compiled.pieces[cde.hot[i].spec_idx as usize].area;
+            if frozen_mask.get(i).copied().unwrap_or(false) { a_frozen += a } else { a_free += a }
+        }
+    }
+    let free_density = a_free / (f64::from(cde.compiled.sheet_l) * f64::from(cde.compiled.sheet_w) - a_frozen).max(1.0);
+    let (mut xlo, mut xhi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for i in 0..cde.len() {
+        let l = cde.item_loss_and_boost(i as u16, None);
+        if l > 0.0 {
+            c += 1;
+            loss += f64::from(l);
+            let fz = frozen_mask.get(i).copied().unwrap_or(false);
+            c_frozen += usize::from(fz);
+            let e = *cde.entry_of(i);
+            let b = cde.boundary_and_defect_loss(&e, cde.hot[i].tx, cde.hot[i].ty);
+            c_bound += usize::from(b > 0.0);
+            c_bound_big += usize::from(b > 0.01);
+            b_sum += f64::from(b);
+            b_max = b_max.max(b);
+            // Frozen piece with pair loss only: its overlap partner sits in the frozen core too, or the seed itself overlaps.
+            c_ff += usize::from(fz && b <= 0.0);
+            xlo = xlo.min(cde.meta[i].raw_aabb.min_x);
+            xhi = xhi.max(cde.meta[i].raw_aabb.max_x);
+        }
+    }
+    eprintln!(
+        "[trace] excavate stall n={} phase={} active_len={:.1} used_max_x={:.1} freed={}/{} tail_cut_x={:.0} min_repack_x={:.0} colliders={} frozen_colliders={} boundary={} (>0.01: {}, sum={:.4}, max={:.4}) frozen_pair={} loss={:.3} coll_x=[{:.0},{:.0}] free_density={:.3} total_util={:.3}",
+        n_target, phase, cde.active_len, cde.used_max_x(), freed, max_excavate, tail_cut_x, min_repack_x, c, c_frozen, c_bound, c_bound_big, b_sum, b_max, c_ff, loss, xlo, xhi, free_density,
+        (a_free + a_frozen) / (f64::from(cde.compiled.sheet_l) * f64::from(cde.compiled.sheet_w))
+    );
+}
+
 #[inline]
 fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::Relaxed))
@@ -180,6 +233,7 @@ pub fn excavate_seams_and_tail_for_n(
     let extra_needed = (n_target - seed_sets) * pps;
     let cap_budget = if total_target_pcs >= 650 { 88usize } else { 96usize };
     let max_excavate = cap_budget.saturating_sub(extra_needed).max(22);
+    let freed = cands_to_free.len().min(max_excavate);
     let mut frozen_mask = vec![true; cde.len()];
     let mut excavated_ids: Vec<u16> = Vec::new();
     for &(_, idx) in cands_to_free.iter().take(max_excavate) {
@@ -307,6 +361,7 @@ pub fn excavate_seams_and_tail_for_n(
         }
     }
 
+    trace_stall(&mut cde, &frozen_mask, "p0", n_target, freed, max_excavate, tail_cut_x, min_repack_x);
     // Phase 1: Optimize only the unfrozen seam + tail subproblem (`75%` of budget)
     let rem_s = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
     let sub_dl = (Instant::now() + Duration::from_secs_f64(rem_s * 0.72)).min(deadline);
@@ -326,6 +381,7 @@ pub fn excavate_seams_and_tail_for_n(
         }
     }
 
+    trace_stall(&mut cde, &frozen_mask, "p1", n_target, freed, max_excavate, tail_cut_x, min_repack_x);
     if cde.active_len <= sheet_l * 1.045 {
         if let Some(rep_fn) = report_shrink_progress {
             rep_fn(cde.active_len as f64);
@@ -356,6 +412,7 @@ pub fn excavate_seams_and_tail_for_n(
                 return Some(res);
             }
         }
+        trace_stall(&mut cde, &frozen_mask, "p2", n_target, freed, max_excavate, tail_cut_x, min_repack_x);
     }
 
     None

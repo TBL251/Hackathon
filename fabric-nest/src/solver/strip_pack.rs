@@ -1976,8 +1976,7 @@ pub(crate) fn build_excavated_frontier_seed(
                         return None;
                     }
                     let b = &bricks[bi];
-                    // Small bricks here already failed the pre-harvest scan of [0, cut_x]; rescanning the core wastes jumps.
-                    let xf = x_floor_large;
+                    let xf = if b.is_small { 1e-4 } else { x_floor_large };
                     let prev_cnt = placed.len();
                     let t_b = Instant::now();
                     let ok = place_brick_left_gravity(

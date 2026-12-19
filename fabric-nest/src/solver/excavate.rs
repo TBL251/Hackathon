@@ -550,4 +550,61 @@ mod tests {
         );
         assert!(ok.is_some(), "600x250 scaled excavation must pack set #5 without panic");
     }
+
+    #[test]
+    fn frozen_micro_edge_graze_does_not_block_subproblem_success() {
+        // C0 (report v13.5 §16): a verified seed piece flush with the sheet edge grazes `sheet_margin` in f32 and,
+        // being frozen, used to keep `total_raw > 0` forever.
+        let prob = Problem {
+            length: 600.0,
+            width: 250.0,
+            pieces: vec![PieceSpec {
+                id: "S".into(),
+                quantity: 2,
+                shape: Shape::Polygon {
+                    vertices: vec![
+                        Vec2::new(0.0, 0.0),
+                        Vec2::new(75.0, 0.0),
+                        Vec2::new(75.0, 95.0),
+                        Vec2::new(0.0, 95.0),
+                    ],
+                },
+            }],
+            constraints: Constraints::default(),
+        };
+        let prep = PreparedProblem::new(prob);
+        let compiled = CompiledProblem::compile(&prep, STAGE2_SAFE_GAP, STAGE2_SHEET_MARGIN, 64);
+        let profile = SetProfile::analyze(&prep, &compiled);
+        let insts = vec![
+            build_instance(&prep, 0, 1, RigidTransform::new(0.0, 2.0, 2.0)),
+            build_instance(&prep, 0, 1, RigidTransform::new(0.0, 2.0, 110.0)),
+            build_instance(&prep, 0, 2, RigidTransform::new(0.0, 40.0, 2.0)), // overlaps item 0
+            build_instance(&prep, 0, 2, RigidTransform::new(0.0, 300.0, 2.0)),
+        ];
+        let mut cde = instances_to_cde(&compiled, &insts, 600.0);
+        // Push frozen item 0 to graze the left edge by 0.001 mm.
+        let shift = cde.meta[0].raw_aabb.min_x - (compiled.sheet_margin - 0.001);
+        let (r, tx, ty) = (cde.hot[0].rot_idx, cde.hot[0].tx - shift, cde.hot[0].ty);
+        if r == u16::MAX {
+            let th = cde.meta[0].theta_rad;
+            cde.move_to_angle(0, th, tx, ty);
+        } else {
+            cde.move_to_rot(0, r, tx, ty);
+        }
+        assert!(!cde.is_strictly_feasible(), "fixture must start with the frozen edge graze");
+        let frozen = [true, true, false, false];
+        let ok = optimize_cde_strip(
+            &mut cde,
+            &profile,
+            &prep,
+            Some(&frozen),
+            600.0,
+            false,
+            5,
+            Instant::now() + Duration::from_secs(2),
+            None,
+        );
+        assert!(ok, "micro edge graze on a frozen item must not block success");
+        assert!(export_verified_solution(&cde, &prep, 2).is_some(), "verifier must accept the clamped export");
+    }
 }

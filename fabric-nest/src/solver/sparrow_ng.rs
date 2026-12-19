@@ -208,6 +208,50 @@ pub fn export_verified_solution(
     }
 }
 
+/// Largest boundary loss of a frozen item that `optimize_cde_strip` ignores (~0.004 mm past `sheet_margin`).
+const FROZEN_EDGE_EPS: f32 = 0.01;
+
+/// Boundary loss of frozen item `i` when it is a micro edge graze (seed pieces flush with the sheet edge, f32
+/// rounding); 0 otherwise. Frozen items cannot fix it, so it would block success forever (report v13.5 §16).
+fn frozen_edge_residue(cde: &CdeLayout<'_>, i: usize) -> f32 {
+    let e = *cde.entry_of(i);
+    let b = cde.boundary_and_defect_loss(&e, cde.hot[i].tx, cde.hot[i].ty);
+    if b <= FROZEN_EDGE_EPS {
+        b
+    } else {
+        0.0
+    }
+}
+
+/// `is_strictly_feasible`, except frozen items may keep a micro edge graze; `export_verified_solution` clamps it
+/// and `verify_solution` stays the final gate.
+fn feasible_mod_frozen_edge(cde: &mut CdeLayout<'_>, frozen_mask: Option<&[bool]>) -> bool {
+    let Some(mask) = frozen_mask else {
+        return cde.is_strictly_feasible();
+    };
+    for i in 0..cde.len() {
+        if !cde.hot[i].active {
+            continue;
+        }
+        let residue = if mask.get(i).copied().unwrap_or(false) {
+            frozen_edge_residue(cde, i)
+        } else {
+            0.0
+        };
+        let collides = if residue > 0.0 {
+            cde.item_loss_and_boost(i as u16, None) > residue
+        } else {
+            let e = *cde.entry_of(i);
+            let (tx, ty) = (cde.hot[i].tx, cde.hot[i].ty);
+            cde.collides_entry(&e, tx, ty, Some(i as u16))
+        };
+        if collides {
+            return false;
+        }
+    }
+    true
+}
+
 /// Core `Sparrow-NG` optimizer on an arbitrary `CdeLayout` (supports bounded sheets, periodic X-cylinders,
 /// frozen crystal cores via `frozen_mask`, Macro-only skeletons, and full heterogeneous sets).
 /// Returns `true` as soon as a strictly collision-free state is achieved at `cde.active_len <= target_len`.
@@ -337,7 +381,10 @@ pub fn optimize_cde_strip(
                 item_loss[i] = 0.0;
                 continue;
             }
-            let l = cde.item_loss_and_boost(i as u16, Some((&mut gls, boost_delta)));
+            let mut l = cde.item_loss_and_boost(i as u16, Some((&mut gls, boost_delta)));
+            if l > 0.0 && !is_movable(cde, i) {
+                l = (l - frozen_edge_residue(cde, i)).max(0.0);
+            }
             item_loss[i] = l;
             if l > 0.0 {
                 total_raw += l;
@@ -351,7 +398,7 @@ pub fn optimize_cde_strip(
         }
 
         // Strict feasibility reached at current `active_len`!
-        if total_raw == 0.0 && cde.is_strictly_feasible() {
+        if total_raw == 0.0 && feasible_mod_frozen_edge(cde, frozen_mask) {
             if cde.periodic_x.is_none() {
                 if frozen_mask.is_none() {
                     compact_3dof_linearized(
@@ -384,7 +431,7 @@ pub fn optimize_cde_strip(
             }
             if achieved <= target_len + 1e-3 {
                 cde.active_len = target_len;
-                if cde.is_strictly_feasible() {
+                if feasible_mod_frozen_edge(cde, frozen_mask) {
                     return true;
                 }
             }
@@ -539,7 +586,7 @@ pub fn optimize_cde_strip(
         if cde.periodic_x.is_some() {
             cde.periodic_x = Some(bf_len);
         }
-        bf_len <= target_len + 1e-3 && cde.is_strictly_feasible()
+        bf_len <= target_len + 1e-3 && feasible_mod_frozen_edge(cde, frozen_mask)
     } else {
         false
     }

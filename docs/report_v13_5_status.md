@@ -751,6 +751,33 @@ Kết luận: C2 trung tính, và `arc_hstack_rate` xác nhận nó gần như k
 
 ---
 
+## 21. Nguồn thắng theo biến thể lattice (`dd29c40`, trace) *(sửa lần 12)*
+
+Mục đích: xem các biến thể ext `22..31` (nơi C2 và C3 sửa) có tạo ra lời giải thắng hay không. `dd29c40` chỉ thêm 2 dòng trace, không đổi hành vi:
+- `s1c_var`: biến thể thắng ở mỗi lần thử `n` của Stage 1C, và lần thử đó có chạy biến thể ext không (`with_ext`).
+- `seed_vars`: ở mỗi level Stage 2, biến thể lattice tốt nhất, biến thể ext tốt nhất, và độ dài `cand0` (seed ngắn nhất, kể cả seed không phải lattice).
+
+Đo trên CI, TL 105 s, 1 lượt có trace: `strat120` run `50497249503`, `pcs650_arc` run `50497257909`. Tổng hợp bằng `bench/v13_6_src/win_src.py`; CSV từng file ở `bench/v13_6_src/`.
+
+| | `strat120` (120 file) | trong đó 36 file mảnh cong | `pcs650_arc` (46 file, đều có mảnh cong) |
+|---|---|---|---|
+| Stage 1 thắng bởi Stage 1C (lattice) | 97 | 29 | 29 |
+| Stage 1C có chạy biến thể ext | 91 | 27 | **8** |
+| Stage 1C: biến thể thắng là ext | **17** | **3** (`set_000912` var 24, `set_000760` var 26, `set_000989` var 22) | **0** |
+| Level Stage 2 giải được | 30 | 6 | 25 |
+| ... trong đó `Seed:Direct` / `LatticeSeed` | 15 / 7 | 3 / 1 | 10 / 10 |
+| Nguồn seed của các thắng đó | lattice classic 19, không phải lattice 3, **ext 0** | classic 3, không phải lattice 1 | classic 15, không phải lattice 5, **ext 0** |
+
+Cách xếp nguồn seed: `cand0` ngắn hơn biến thể lattice tốt nhất thì là seed không phải lattice (jostle, excavated-frontier hoặc QP); ngược lại xếp theo chỉ số biến thể tốt nhất. Với `LatticeSeed`, worker chọn seed xoay vòng trong `lattice_seeds`, nên nguồn chỉ là gần đúng.
+
+Kết luận:
+1. **Biến thể ext chỉ thắng ở Stage 1C, trên bài nhỏ.** Stage 1C chỉ thêm ext khi `norm_pieces ≤ 650` (`lattice.rs:5686`). Vì vậy trên `pcs650_arc` chỉ 8/46 file có chạy ext, và không file nào thắng bằng ext.
+2. **Ở Stage 2, ext không tạo ra level thắng nào** trên cả 2 bộ. Seed thắng đều là lattice classic hoặc seed không phải lattice.
+3. Vì vậy C2 chỉ có thể chạm 3/36 file mảnh cong của `strat120`, và không chạm file nào của `pcs650_arc`. Điều này khớp với `D` trong nhiễu và `arc_hstack_rate` không đổi (§20).
+4. **C3 cũng chỉ sửa nhánh extended**, nên sẽ có cùng giới hạn. Muốn C2/C3 có tác dụng trên `pcs650`, phải cho biến thể ext chạy ở Stage 1C khi `norm_pieces > 650`, hoặc cho chúng chạy sớm hơn ở Stage 2. Cả hai đều tốn thời gian của biến thể classic, nên cần đo riêng.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -770,6 +797,7 @@ Kết luận: C2 trung tính, và `arc_hstack_rate` xác nhận nó gần như k
 | `strat120` / `pcs650_arc` `1ffddaa` (v13.6 C1b-2) | Run push `50460995772`, `50460996028`, `50461005177` / `50461013508`, `50461021986`, `50461030196`; `bench/v13_6_c1b2/` |
 | `strat120` / `pcs650_arc` `426544d` (v13.6 C1a) | Run push `50469087646`, `50469090399`, `50469101759` / `50469112309`, `50469123064`, `50469135983`; `bench/v13_6_c1a/` |
 | `strat120` / `pcs650_arc` `34eb17d` (v13.6 C2) | Run push `50477466310`, `50477466899`, `50477474702` / `50477482701`, `50477490570`, `50477498518`; `bench/v13_6_c2/` |
+| Nguồn thắng theo biến thể (`dd29c40`, trace) | Run `50497249503` (`strat120`), `50497257909` (`pcs650_arc`); `bench/v13_6_src/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

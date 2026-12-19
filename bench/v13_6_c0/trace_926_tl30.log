@@ -1,0 +1,24 @@
+[trace] stage1c cells classic=80 extended=98 at 1.28s
+[trace] stage1c lattice n=30 used_max_x=5974.1 at 9.85s
+[trace] reach STAGE 1E: at 9.87s (best_n=30)
+[trace] reach STAGE 1A: at 9.87s (best_n=30)
+[trace] reach STAGE 1B: at 10.68s (best_n=30)
+[trace] reach STAGE 1D: at 11.49s (best_n=30)
+[trace] stage1 n=31 (n_max_strict=38, used_max_x=5843.8) at 12.32s
+[trace] ladder n=32 lead=[0, 4, 17, 1] done=0 best=inf in 3.82s
+[trace] level n=32 epoch=0 solved=true in 6.46s | evals/s=0 | evals_v13/s=0 | winner=Seed:Direct | group=UltraDense650 | prev_len=5811.9 compressed_len=-1.0 | min_loss=inf colliders=0 coll_xmin=NaN by=-
+[trace] ladder n=33 lead=[2, 5, 0, 4] done=1 best=6498.5 in 2.19s
+[trace] roster n=33 epoch=0 group=UltraDense650: [V12(LatticeSeed), V13Bandit, V12(TailFrontier), V12(Compress)]
+[trace] excavate stall n=33 phase=p0 active_len=6210.0 used_max_x=6206.3 freed=88/88 tail_cut_x=5250 min_repack_x=2165 colliders=314 frozen_colliders=268 boundary=184 (>0.01: 0, sum=0.3540, max=0.0029) frozen_pair=84 loss=55755.347 coll_x=[-0,6206] free_density=0.236 total_util=0.845
+[trace] excavate stall n=33 phase=p1 active_len=6210.0 used_max_x=6210.0 freed=88/88 tail_cut_x=5250 min_repack_x=2165 colliders=316 frozen_colliders=251 boundary=186 (>0.01: 0, sum=0.3540, max=0.0029) frozen_pair=67 loss=7775.265 coll_x=[-0,6210] free_density=0.236 total_util=0.845
+[trace] excavate stall n=33 phase=p0 active_len=6000.0 used_max_x=5982.8 freed=54/54 tail_cut_x=5250 min_repack_x=759 colliders=327 frozen_colliders=249 boundary=126 (>0.01: 0, sum=0.2664, max=0.0043) frozen_pair=124 loss=54115.990 coll_x=[-0,5975] free_density=0.264 total_util=0.845
+[trace] excavate stall n=33 phase=p1 active_len=6000.0 used_max_x=6000.0 freed=54/54 tail_cut_x=5250 min_repack_x=759 colliders=243 frozen_colliders=168 boundary=127 (>0.01: 0, sum=0.2664, max=0.0043) frozen_pair=43 loss=6213.074 coll_x=[-0,6000] free_density=0.264 total_util=0.845
+[trace] worker n=33 epoch=0 w=0 kind=LatticeSeed ran 4.97s
+[trace] worker n=33 epoch=0 w=3 kind=Compress ran 4.97s
+[trace] excavate stall n=33 phase=p2 active_len=6000.0 used_max_x=6000.0 freed=54/54 tail_cut_x=5250 min_repack_x=759 colliders=295 frozen_colliders=231 boundary=110 (>0.01: 0, sum=0.2276, max=0.0043) frozen_pair=122 loss=7342.859 coll_x=[-0,6000] free_density=0.264 total_util=0.845
+[trace] worker n=33 epoch=0 w=2 kind=TailFrontier ran 4.97s
+[trace] worker n=33 epoch=0 w=1 kind=V13Bandit ran 4.98s
+[trace] level n=33 epoch=0 solved=false in 9.62s | evals/s=50042 | evals_v13/s=36820 | winner=- | group=UltraDense650 | prev_len=5905.6 compressed_len=5888.0 | min_loss=666.905 colliders=40 coll_xmin=2677 by=Compress
+[trace] post_solve select_final verified_cands=3 n=32 pieces=1088 t_select_final=0.050s
+[trace] stage1_timing pre=0.18 1C=9.69 1E=0.00 1A=0.81 1A-pro=0.00 1B=0.81 1D=0.83 S2=17.69 final=0.05 total=30.06
+[trace] post_solve cli pieces=1088 t_reconcile=0.000s t_write=0.007s total_elapsed=30.092s

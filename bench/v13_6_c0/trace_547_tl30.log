@@ -1,0 +1,20 @@
+[trace] stage1c cells classic=52 extended=62 at 1.01s
+[trace] stage1c lattice n=25 used_max_x=5791.4 at 9.46s
+[trace] reach STAGE 1E: at 9.49s (best_n=25)
+[trace] reach STAGE 1A: at 9.49s (best_n=25)
+[trace] reach STAGE 1B: at 10.29s (best_n=25)
+[trace] reach STAGE 1D: at 11.10s (best_n=25)
+[trace] stage1 n=26 (n_max_strict=34, used_max_x=5982.9) at 11.95s
+[trace] ladder n=27 lead=[0, 4, 17, 1] done=4 best=6186.5 in 3.02s
+[trace] roster n=27 epoch=0 group=UltraDense650: [V12(LatticeSeed), V13Bandit, V12(TailFrontier), V12(Compress)]
+[trace] excavate stall n=27 phase=p0 active_len=6000.0 used_max_x=5993.8 freed=88/88 tail_cut_x=5250 min_repack_x=408 colliders=201 frozen_colliders=178 boundary=112 (>0.01: 0, sum=0.2078, max=0.0055) frozen_pair=67 loss=28197.056 coll_x=[-0,5833] free_density=0.181 total_util=0.784
+[trace] excavate stall n=27 phase=p1 active_len=6000.0 used_max_x=6000.0 freed=88/88 tail_cut_x=5250 min_repack_x=408 colliders=214 frozen_colliders=145 boundary=112 (>0.01: 0, sum=0.2052, max=0.0055) frozen_pair=34 loss=4227.590 coll_x=[-0,6000] free_density=0.181 total_util=0.784
+[trace] worker n=27 epoch=0 w=0 kind=LatticeSeed ran 9.44s
+[trace] worker n=27 epoch=0 w=3 kind=Compress ran 9.44s
+[trace] excavate stall n=27 phase=p2 active_len=6000.0 used_max_x=6000.0 freed=88/88 tail_cut_x=5250 min_repack_x=408 colliders=613 frozen_colliders=529 boundary=33 (>0.01: 0, sum=0.0347, max=0.0029) frozen_pair=497 loss=54573.761 coll_x=[-0,6000] free_density=0.181 total_util=0.784
+[trace] worker n=27 epoch=0 w=1 kind=V13Bandit ran 9.45s
+[trace] worker n=27 epoch=0 w=2 kind=TailFrontier ran 9.45s
+[trace] level n=27 epoch=0 solved=false in 17.26s | evals/s=46458 | evals_v13/s=53662 | winner=- | group=UltraDense650 | prev_len=5982.9 compressed_len=5924.3 | min_loss=2650.120 colliders=70 coll_xmin=4147 by=Compress
+[trace] post_solve select_final verified_cands=3 n=26 pieces=702 t_select_final=0.074s
+[trace] stage1_timing pre=0.19 1C=9.29 1E=0.00 1A=0.81 1A-pro=0.00 1B=0.81 1D=0.85 S2=18.06 final=0.07 total=30.09
+[trace] post_solve cli pieces=702 t_reconcile=0.000s t_write=0.008s total_elapsed=30.133s

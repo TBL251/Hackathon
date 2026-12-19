@@ -591,6 +591,62 @@ Util của nhóm B và D thấp một phần do hình sinh ngẫu nhiên (bộ l
 
 ---
 
+## 16. Kết quả plan v13.6 C0: vì sao nén bị kẹt *(sửa lần 7)*
+
+**Cách đo:**
+- 5 file `926`, `792`, `709`, `547`, `119`; chạy cục bộ, 4 luồng, TL 30 s, `FABRIC_NEST_TRACE=1`. Log ở `bench/v13_6_c0/`.
+- Trace mới, chỉ in khi bật trace:
+  - Dòng `level` thêm `min_loss` (loss nhỏ nhất của worker V12 trên tấm), cùng số mảnh còn va chạm, x nhỏ nhất của chúng và worker đạt mức đó.
+  - Dòng `excavate stall` in sau mỗi pha của `excavate_seams_and_tail_for_n`. Đây là arm `V13Bandit:SeamTailExcavate`, và là nơi duy nhất gọi hàm này. Các mốc:
+    - `p0`: sau khi giải phóng và đặt lại mảnh;
+    - `p1`: sau khi tối ưu vùng giải phóng;
+    - `p2`: sau khi mở băng toàn bộ.
+
+### 16.1 Số liệu
+
+| File | Level | `min_loss` V12 (mảnh va chạm, x từ) | Excavate `p1`: va chạm / đóng băng lấn biên / loss | Excavate `p2`: va chạm |
+|---|---:|---|---|---:|
+| `926` | 33 | 666,9 (40, x ≥ 2677) `Compress` | 243–316 / 127–186 / 6.213–7.775 | 295 |
+| `792` | 31 | 75,0 (97, x ≥ 0) `Compress` | 193 / 115 / 6.173 | 631 |
+| `709` | 28 | 5.137,7 (73) `Compress` | **172 / 172 / 0,349**; lần 2: 309 / 178 / 9.324 | 456 |
+| `547` | 27 | 2.650,1 (70, x ≥ 4147) `Compress` | 214 / 112 / 4.228 | 613 |
+| `119` | 16 | 48,3 (10, x ≥ 5233) `Compress` | 122 / 67 / 15.673 | 188 |
+
+- Không file nào thêm được bộ. Kết quả TL 30 s bằng hoặc thấp hơn CI TL 105 s.
+- Một lượt chạy `119` đầu tiên kéo dài 3 giờ đồng hồ (log ghi `S2 = 10.801 s`). Lượt đó bị loại khỏi bảng. Stage 1 của lượt đó bình thường, nên khả năng cao là máy ngủ giữa chừng.
+
+### 16.2 Kết luận
+
+1. **Chặn chính: mảnh đóng băng lấn biên rất nhỏ làm phase 1 không bao giờ được chấp nhận.**
+   - Trong seed (đã verify đúng), 67–186 mảnh nằm sát mép tấm, lấn `sheet_margin = 1e-4` khoảng 0,002 mm. Tổng loss biên chỉ 0,08–0,35, mỗi mảnh tối đa 0,0054.
+   - `optimize_cde_strip` chỉ coi là thành công khi `total_raw == 0.0` và `is_strictly_feasible()` (`sparrow_ng.rs:354`). Mảnh đóng băng thì không được di chuyển, nên phase 1 không bao giờ thắng.
+   - Bằng chứng: `709` lần 1 có `p1` với `frozen_pair = 0`. Mọi va chạm cặp đã được gỡ; phần loss còn lại 0,349 hoàn toàn đến từ 172 mảnh đóng băng lấn biên. Lời giải `n = 28` (hiện 27) đã bị loại oan.
+   - Điều này khớp với B1: `V13Bandit` 0/28 level thắng, dù chạy ở 195/225 level.
+2. **Mở băng các mảnh lấn biên thì tệ hơn.** Thử trên `709` và `547`, mỗi file 2 seed (`bench/v13_6_c0/*_unfreeze_edge.log`):
+   - 170+ mảnh rải khắp mép tấm bị đem ra tối ưu lại; `free_density` tăng từ 0,18–0,30 lên 0,42–0,60.
+   - Loss `p1` tăng lên 23.877–40.836.
+   - Vì vậy không chọn cách này.
+3. **Phase 2 (mở băng toàn bộ) phá lõi.**
+   - Số mảnh va chạm tăng 1,2–3,3 lần so với `p1`, chủ yếu là cặp mảnh đóng băng va nhau (`frozen_pair` 122–565).
+   - Không có lần nào phase 2 gần thành công.
+4. **`cap_budget` không phải chặn đầu tiên.**
+   - Trên các file 650+ mảnh, số mảnh giải phóng luôn chạm trần (88/88; ít hơn khi bộ mới đã chiếm phần lớn trần).
+   - Nhưng `709` vẫn gỡ hết va chạm cặp với trần 88. Nới `cap_budget` hay đổi `tail_span` trước khi sửa chặn 1 thì không đo được tác dụng.
+5. **Worker V12:**
+   - Tiến gần nhất là `Compress`. `792` đạt loss 75 với 97 mảnh; `119` đạt loss 48 với 10 mảnh, tất cả ở đuôi (x ≥ 5233).
+   - Các file `926`, `709`, `547` còn xa (loss 667–5.138).
+   - `TailFrontier` chỉ dẫn đầu ở 1 lượt (`547`, lần đo đầu).
+
+### 16.3 Tham số cho C1b (thay cho giả thuyết cũ ở plan §4 C0)
+
+- **C1b-1 (ưu tiên):** trong `optimize_cde_strip`, không tính loss biên của mảnh đóng băng nhỏ hơn một ngưỡng (ví dụ `≤ 0,01` mỗi mảnh) vào điều kiện thành công. Để `export_verified_solution`, verifier chính xác f64, quyết định.
+   - Cách khác: đẩy mảnh seed vào trong một đoạn bằng độ lấn ngay khi chuyển sang CDE (`instances_to_cde`). Nhưng đoạn đẩy (~0,002 mm) lớn hơn khoảng dư khe hở giữa `STAGE1_SAFE_GAP` và `STAGE2_SAFE_GAP` (0,0005 mm), nên dễ sinh va chạm cặp mới.
+- **C1b-2:** bỏ phase 2 của `excavate` hoặc thu ngắn nó, dồn thời gian cho thêm vòng `p1` với seed khác.
+- **Hoãn:** nới `cap_budget`, đổi `tail_span` hay `x_c`. Chỉ làm lại sau khi đo C1b-1.
+- **Rủi ro cần kiểm khi sửa:** `optimize_cde_strip` có 11 chỗ gọi. Chỗ nào truyền `frozen_mask` cũng có thể bị cùng chặn này. Ngưỡng mới phải giữ `verify_solution` là cổng cuối.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -605,6 +661,7 @@ Util của nhóm B và D thấp một phần do hình sinh ngẫu nhiên (bộ l
 | `pcs650_arc` `7d5374c` | Run `50233578368`, `50233589161`, `50233600812`; `bench/v13_5_bt1/` |
 | `strat120` / `pcs650_arc` `06faa12` (v13.6 A) | Run push `50337021625`, `50337068748`, `50337094367` / `50337122794`, `50337149103`, `50337175632`; `bench/v13_6_a/` |
 | v13.6 B (trace, `exam_edge`) | Run `50358619203`, `50358630782`, `50358645935`, `50368223032`, `50368237402`; `bench/v13_6_b/` |
+| v13.6 C0 (chẩn đoán nén kẹt) | Cục bộ 4 luồng, TL 30 s; `bench/v13_6_c0/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

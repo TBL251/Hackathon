@@ -180,7 +180,7 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Parse FABRIC_NEST_TRACE stderr files into trace_digest.csv")
     ap.add_argument("--trace-glob", type=str, help="glob matching *.trace.log files")
-    ap.add_argument("--groups", type=Path, default=root / "analysis_v13_2" / "groups.csv")
+    ap.add_argument("--groups", type=Path, default=root / "tools" / "groups.csv")
     ap.add_argument("--out-csv", type=Path, default=None)
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()

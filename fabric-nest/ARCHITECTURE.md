@@ -1,6 +1,6 @@
 # Kiến trúc mở rộng Vòng Chung kết: `fabric-nest`
 
-Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` (bản v13.4) và trạng thái thực tế của các điểm mở rộng dành cho đề thi Vòng Chung kết IT Hackathon 2026.
+Tài liệu này tóm tắt cấu trúc thư viện `fabric-nest` (bản v13.6) và trạng thái thực tế của các điểm mở rộng dành cho đề thi Vòng Chung kết IT Hackathon 2026.
 
 ## 1. Sơ đồ phân tầng
 
@@ -49,7 +49,7 @@ src/
 
 ## 2. Trạng thái hỗ trợ các ràng buộc Vòng Chung kết
 
-| Ràng buộc / chế độ | Trạng thái trong v13.3 | Vị trí mã nguồn & lưu ý khi đề chính thức công bố |
+| Ràng buộc / chế độ | Trạng thái trong v13.6 | Vị trí mã nguồn & lưu ý khi đề chính thức công bố |
 |---|---|---|
 | Vùng lỗi trên tấm vải (`defect_zones`) | Hỗ trợ đầy đủ (đọc JSON, từ chối vùng `< 3` đỉnh hoặc tọa độ không hữu hạn, né lỗi ở cả Tầng 1, Tầng 2, Fast-CDE và `verifier`) | `io.rs` (`read_problem_str`), `solver::instance_inside_sheet`, `loss::sheet_boundary_loss`, `cde::CompiledProblem`, `verifier.rs` |
 | Khe dao cắt tùy biến (`gap`) | Hỗ trợ đầy đủ trên toàn bộ pipeline Tầng 1 + Tầng 2 (`s1_gap = gap + 0.001`, `s2_gap = gap + 0.0005`, bỏ nhánh rút gọn cho `gap != 1`) | `io.rs`, `PreparedProblem` (`solver/mod.rs`), `geom/offset.rs` (`strict_upper_bound_n`); sinh bộ kiểm thử bằng `tools/gen_gap_variants.py` |

@@ -31,17 +31,22 @@ Hackathon/
 │   ├── regression_gate.py         # Cổng đối chiếu 1 lượt chạy với bảng mốc cố định
 │   ├── stat_gate.py               # Cổng hồi quy thống kê đa lượt chạy (trung vị, biên nhiễu B, kiểm định dấu)
 │   ├── trace_digest.py            # Trích xuất n_stage1, stage thắng và time-to-best theo nhóm G0–G3
+│   ├── parse_ci_log.py            # Đổi log benchmark GitHub Actions sang CSV cho stat_gate.py
+│   ├── seed_gap.py                # Tỉ lệ giải level n+1 theo độ dư seed (từ *.trace.log)
+│   ├── groups.csv                 # Nhãn nhóm G0–G3 và solver_group của 1.222 bộ (dùng bởi stat_gate/trace_digest)
 │   ├── time_policy_report.py      # Phân tích phân phối time-to-best và đường cong cắt sớm T giây
 │   └── kaggle_sharded_run.sh      # Script dự phòng chạy chia phần trên Kaggle CPU
 ├── docs/
-│   └── plan_v13_3.md              # Kế hoạch khắc phục khuyết điểm và kiểm thử thống kê v13.3
+│   ├── plan_v13_6_1.md            # Kế hoạch hiện hành (v13.6.1)
+│   ├── report_v13_6_issues.md     # Các vấn đề tồn tại của v13.6
+│   └── report_v13_5_status.md     # Nhật ký kết quả các phiên bản v13.5–v13.6 (§1–§27)
 ├── tasks/
 │   ├── plan.md                    # Kiến trúc kỹ thuật tổng thể giai đoạn đầu
 │   └── todo.md                    # Nhật ký nghiệm thu các phiên bản đầu
 └── fabric-nest/                   # Mã nguồn Rust chính
     ├── Cargo.toml
     ├── .cargo/config.toml         # Bật -C target-cpu=native
-    ├── ARCHITECTURE.md            # Kiến trúc v13.3 và trạng thái hỗ trợ các ràng buộc Vòng Chung kết
+    ├── ARCHITECTURE.md            # Kiến trúc v13.6 và trạng thái hỗ trợ các ràng buộc Vòng Chung kết
     ├── tests/
     │   ├── finals_constraints.rs  # 15 bài kiểm thử tích hợp cho ràng buộc Chung kết và đọc objective
     │   └── degenerate_fuzz.rs     # Bộ kiểm thử suy biến (đỉnh trùng, thẳng hàng, cạnh 0,05 mm, tự cắt)
@@ -222,7 +227,7 @@ $env:FABRIC_NEST_TRACE = "1"
 }
 
 # 2. Xuất báo cáo tổng hợp: dòng Provenance đầu báo cáo ghi rõ nhánh/phiên bản, mã commit, tên máy, số luồng, số lần chạy và time_limit
-python tools\floor_report.py --report --csv-glob "bench\strat120_r1.csv" --label v13.3 --runs 3 --time-limit 105 --summary-out bench\summary.md
+python tools\floor_report.py --report --csv-glob "bench\strat120_r1.csv" --label v13.6.1 --runs 3 --time-limit 105 --summary-out bench\summary.md
 
 # 3. Trích xuất n_stage1, stage thắng, time-to-best và phân tích đường cong dừng sớm
 python tools\trace_digest.py --trace-glob "bench\run1\*.trace.log" --out-csv bench\trace_digest.csv

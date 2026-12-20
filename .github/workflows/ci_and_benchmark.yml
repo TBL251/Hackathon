@@ -295,7 +295,17 @@ jobs:
           pattern: bench-shard-*
           path: /tmp/all_shards
 
+      # Always printed, so a cancelled report step below is not mistaken for missing benchmark results.
+      - name: Count benchmark rows
+        run: |
+          n=$(cat /tmp/all_shards/bench-shard-*/shard_*.csv 2>/dev/null | grep -c '\.json,' || true)
+          echo "Benchmark rows collected: ${n}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Diagnostic geometry on huge layouts (adv_03: 1,000,000 pieces) can get the step cancelled;
+      # that must not turn the whole run red. The gate result is still enforced by the last step.
       - name: Generate Floor-80% & Baseline comparison report
+        timeout-minutes: 20
+        continue-on-error: true
         run: |
           SUBSET="${{ inputs.subset }}"
           SUBSET="${SUBSET:-strat120}"
@@ -329,8 +339,8 @@ jobs:
 
           # V11 per-stratum non-regression gate. STRICT: vs V9 (64be715) measured on these same 4-vCPU runners
           # (strat120: tools/ci_reference_strat120.csv, run 49141407088; full: tools/ci_reference_full.csv,
-          # run 49149553345). The audit's v9_n came from faster hardware, so the v9_n / oracle_n / previous-version
-          # tables below are informational only.
+          # run 49149553345). The audit's v9_n is 3f0deb9 (repo Hackathon-v7v9) on the same runners, a different
+          # V9 build; the v9_n / oracle_n / previous-version tables below are informational only.
           if [ "$SUBSET" = "strat120" ]; then
             REF_CSV=tools/ci_reference_strat120.csv; PREV_COL=v11_0ci_n
           else

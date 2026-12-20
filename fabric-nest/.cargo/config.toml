@@ -1,2 +1,7 @@
 [build]
 rustflags = ["-C", "target-cpu=native"]
+
+# Each test spawns a full-width rayon pool; libtest's default (one test per core) oversubscribes the CPU
+# and makes the timing-based tests fail at random. CI passes --test-threads=2 explicitly.
+[env]
+RUST_TEST_THREADS = "4"

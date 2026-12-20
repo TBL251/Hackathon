@@ -284,7 +284,7 @@ def main() -> int:
     ap.add_argument("--before-glob", type=str, help="glob for baseline CSV runs (e.g. 'bench/v13_2_baseline/strat120_r*.csv')")
     ap.add_argument("--after-glob", type=str, help="glob for candidate CSV runs")
     ap.add_argument("--baseline", type=Path, default=root / "tools" / "oracle_baseline.csv")
-    ap.add_argument("--groups", type=Path, default=root / "analysis_v13_2" / "groups.csv")
+    ap.add_argument("--groups", type=Path, default=root / "tools" / "groups.csv")
     ap.add_argument("--noise-bound", type=float, default=None, help="override strat120 B for single-run holdout/stress")
     ap.add_argument("--scale-from-n", type=int, default=120, help="reference file count for --noise-bound scaling")
     ap.add_argument("--allow-zero-noise", action="store_true", help="allow B=0 when --before-glob matches only 1 run")

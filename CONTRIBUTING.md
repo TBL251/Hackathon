@@ -68,6 +68,13 @@ Mọi thay đổi chạm vào mã nguồn Rust trong `fabric-nest/` phải vư�
 - Không commit mật khẩu, API key, token cá nhân.
 - Chỉ cập nhật lại file binary `fabric-nest/target/release/fabric-nest.exe` khi bản build đó đã pass test và dùng đúng toolchain thống nhất của đội (`stable-x86_64-pc-windows-gnu`).
 
+## 5a. So sánh A/B bằng CI
+
+1. Chạy benchmark: `gh workflow run ci_and_benchmark.yml --ref <nhánh> -f subset=strat120 -f time_limit=105` (thêm `-f trace=true` để có file `*.trace.log` trong artifact).
+2. Đổi log sang CSV: `gh run view <run_id> --log > raw.txt` rồi `python tools/parse_ci_log.py raw.txt bench/<thư mục>/<subset>_<sha>_r<k>.csv`.
+3. So 3 lượt mỗi bên: `python tools/stat_gate.py --before-glob "<mốc>_r*.csv" --after-glob "<mới>_r*.csv"` (đặt `PYTHONIOENCODING=utf-8` trên Windows).
+4. Với lượt có trace, đo độ dư seed `n + 1`: `python tools/seed_gap.py --traces <thư mục artifact>`.
+
 ## 6. Quy trình Pull Request (`develop` -> `main`)
 
 Khi `develop` đã cải thiện rõ rệt so với `main`, tạo Pull Request trên GitHub từ `develop` sang `main` kèm đầy đủ thông tin:

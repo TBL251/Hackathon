@@ -836,6 +836,54 @@ Kết luận: revert `3b6f05a` (`2f395ea`), giữ trace. Đóng nhánh C1a: từ
 
 ---
 
+## 24. D1 `adv_02`, mốc `holdout` trước C4 và full 1.000 file (`cca6613`) *(sửa lần 15)*
+
+`cca6613` có mã solver giống `89d5a8a` (chỉ thêm trace).
+
+**D1: `adv_02_micro_triangles_mixed`**
+
+| Bản, cấu hình | Lượt | Kết quả |
+|---|---|---|
+| `cca6613`, TL 105, 4 luồng | 5 | 5/5 đạt 11.565 (18,2–22,9 s) |
+| `cca6613`, TL 105, 12 luồng | 3 | 3/3 đạt 11.565 (16,6 s) |
+| `cca6613`, TL 3–25, 1 / 2 / 4 luồng | 13 | 13/13 đạt 11.565 |
+| `cca6613`, TL 10, 12 luồng | 15 | 1 lượt 3.997 |
+| `722c09f`, TL 10, 12 luồng | 18 | 1 lượt 3.997 |
+| CI `adversarial`, TL 105 | 1 | **11.565** (17,8 s); `adv_09` = 26 |
+
+- Không phải bất định thật mà là đua với deadline. Ở TL 10, hạn đóng gói lattice của 1C là `safe_secs × 0,14 × thread_scale`, khoảng 1,35 s. Lần đóng gói đầu với 462.600 mảnh mất khoảng 1,2 s. Khi lỡ hạn, `solve_from_cells` không thử thêm biến thể nào, và Stage 1A dự phòng chỉ cho 3.997.
+- Ở TL 105, hạn này là 11,5 s, dư gần 10 lần. Không sửa mã.
+- Phát hiện phụ: ở 4 luồng với TL ≤ 10, solver chạy quá giờ (TL 5 mất 8,55 s; TL 10 mất 11,9–13,5 s), vì 14 ô `extended` không tôn trọng deadline. Ở TL 105 không lượt nào vượt (tối đa 105,26 s). Chưa sửa.
+
+**Mốc `holdout` trước C4**
+
+| Bản | Tổng `n` | File `≥ 80%` | `low_n_many_types` `≥ 80%` | Util TB `low_n_many_types` | Lâu nhất |
+|---|---:|---:|---:|---:|---:|
+| `f0a5e76` | 2.125 | 47 | 1/30 | 72,70% | 105,26 s |
+| `cca6613` r1 | 2.125 | 47 | 0/30 | 72,36% | 105,16 s |
+| `cca6613` r2 | 2.126 | 49 | 2/30 | 73,04% | 105,17 s |
+
+150/150 VALID ở cả 3 lượt. Cổng `holdout` không âm đã đạt.
+
+**Full 1.000 file** (`cca6613` so với `f0a5e76`, mỗi bên 1 lượt): **18.775** so với 18.759, `+16` (29 thắng / 12 thua), 1.000/1.000 VALID, lâu nhất 105,26 s, 0 file `> 106 s`. Ngưỡng §6 (`≥ 18.809`) còn thiếu 34.
+
+| `solver_group` | File | Tăng ròng | Thắng / thua | Còn kém Oracle (bộ / file) |
+|---|---:|---:|---|---|
+| UltraDense650 | 124 | **+12** | **13 / 1** | 40 / 36 |
+| BalancedHetero | 421 | +4 | 10 / 6 | 50 / 49 |
+| CrystalBand | 153 | +2 | 5 / 2 | 26 / 25 |
+| DeepConcave | 45 | −2 | 1 / 3 | 9 / 9 |
+| GiantMacroLowN | 257 | 0 | 0 / 0 | 5 / 5 (hơn Oracle 5 bộ ở 5 file khác) |
+
+- Lợi thật chỉ ở UltraDense650 (nhánh C1a): 11/12 file thắng thuộc tầng `pcs650`. Ở các nhóm khác, thắng / thua gần đều, 11/12 file thua là bài `≤ 650` mảnh, mỗi file mất 1 bộ: nhiễu.
+- GiantMacroLowN đứng yên và ngang Oracle, nên C4 không thêm điểm trên full. Giá trị của C4 là độ bền trên `holdout/low_n_many_types`.
+- Số thô cho thấy UltraDense650 kém V9 22 bộ, nhưng V9 (18.781) đo trên máy khác; V9 trên CI chỉ đạt 18.701 (`plan_v13_3.md:505`).
+- Phần còn kém Oracle (106 bộ) rải ở khoảng 120 file, mỗi file 1 bộ. Oracle là max của 3 phiên bản ở mỗi file nên bị nhiễu đẩy lên.
+
+Kết luận: bỏ E2 (không có điều kiện kích hoạt). Làm C4 (S5) vì độ bền `holdout`, không vì ngưỡng +50.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -858,6 +906,7 @@ Kết luận: revert `3b6f05a` (`2f395ea`), giữ trace. Đóng nhánh C1a: từ
 | Nguồn thắng theo biến thể (`dd29c40`, trace) | Run `50497249503` (`strat120`), `50497257909` (`pcs650_arc`); `bench/v13_6_src/` |
 | `strat120` / `pcs650_arc` `89d5a8a` (C1a sâu) | Run push `50505353394`, `50505353437`, `50505362203` / `50505371387`, `50505380099`, `50505388485`; `bench/v13_6_c1ap/` |
 | `strat120` / `pcs650_arc` `3b6f05a` (cấu hình `cut_x`) | Run push `50539337836`, `50539350127`, `50539353254` / `50539356321`, `50539359577`, `50539363076`; `bench/v13_6_c1ax/` |
+| `holdout` × 2, `full`, `adversarial` `cca6613`; mốc `f0a5e76` | Run `50558188535`, `50558191150` (`holdout`), `50558193826` (`full`), `50558196297` (`adversarial`); mốc `49957729938`, `49957745936`; `bench/v13_6_pre_c4/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

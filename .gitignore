@@ -11,6 +11,7 @@
 01 -*.docx
 
 # Local benchmark, visualization outputs & scratch
+/local_out/
 /ab_in/
 /ab_out*/
 /ab_*.csv

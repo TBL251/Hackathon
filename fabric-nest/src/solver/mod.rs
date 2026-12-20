@@ -2082,12 +2082,20 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
         );
         let pro_dl = (now_pro + pro_cap).min(eff_dl);
         let mut sc_budget = WorkBudget::new(28_000, pro_dl, cfg.cancel.clone());
+        let t_sc = Instant::now();
         if let Some(sc_cand) = super_tile::solve_super_column_cover(
             &prep,
             best_n,
             &mut sc_budget,
             cfg.cancel.as_deref(),
         ) {
+            if crate::cde::trace_enabled() {
+                eprintln!(
+                    "[trace] s1a_pro super_column n={} used_max_x={:.1}",
+                    sc_cand.len() / prep.pieces_per_set.max(1),
+                    layout_used_max_x(&sc_cand)
+                );
+            }
             consider_stage1_cand(
                 sc_cand,
                 &mut best_n,
@@ -2095,6 +2103,14 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 &mut best_sol,
                 &mut best_s1_rep,
                 &mut best_insts,
+            );
+        }
+        if crate::cde::trace_enabled() {
+            eprintln!(
+                "[trace] s1a_pro super_column_ms={} pro_cap_ms={} tor_time_left_ms={}",
+                t_sc.elapsed().as_millis(),
+                pro_cap.as_millis(),
+                pro_dl.saturating_duration_since(Instant::now()).as_millis()
             );
         }
         if !cfg.is_cancelled() && best_n < prep.n_max_strict && Instant::now() < pro_dl {
@@ -2112,6 +2128,13 @@ pub fn solve_problem(problem: &Problem, cfg: &SolveConfig) -> SolveOutcome {
                 })
                 .collect();
             for cand in tor_cands {
+                if crate::cde::trace_enabled() {
+                    eprintln!(
+                        "[trace] s1a_pro toroidal n={} used_max_x={:.1}",
+                        cand.len() / prep.pieces_per_set.max(1),
+                        layout_used_max_x(&cand)
+                    );
+                }
                 consider_stage1_cand(
                     cand,
                     &mut best_n,

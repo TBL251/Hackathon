@@ -884,6 +884,27 @@ Kết luận: bỏ E2 (không có điều kiện kích hoạt). Làm C4 (S5) vì
 
 ---
 
+## 25. C4 (S5 + D4) trên `holdout/low_n_many_types`: đóng *(sửa lần 16)*
+
+**Chẩn đoán** (4 file util thấp nhất: `073`, `082`, `071`, `086`; TL 105 s, 4 luồng, `cca6613`):
+- Nghiệm của nhóm này đến từ lattice 1C. Stage 2 thử `n + 1` trong 70–87 s và thất bại (`min_loss` 247–3.967, 30–108 mảnh va chạm).
+- Seed tốt nhất cho `n + 1` dài hơn L 1,5–6% (`073`: 4.263 mm, L = 4.200; `086`: 5.367 mm, L = 5.200).
+- 25/30 file sẽ vượt 80% nếu thêm được 1 bộ.
+
+**S5 không áp dụng được** (trace mới: `s1a_pro`, `toroidal`):
+- `solve_super_column_cover` chạy 2.786–2.812 ms, vượt `pro_cap` (2.750 ms), rồi trả `None` ở 4/4 file. `solve_toroidal_periodic_tiling` còn 0 ms nên không bao giờ được gọi.
+- Thử cho super-column 50% ngân sách (chỉ cục bộ): super-column vẫn `None`; toroidal thất bại 8/8 lượt (`k = 1`, 30–37 mảnh trên trụ, 95/95 vòng quét, `last_loss` 331–6.360). Không có chu vi hợp lệ nào, ngay ở mật độ xuất phát 74%. Lỗi do cấu trúc (chỉ dịch 8 hướng cộng nhảy ngẫu nhiên), không do ngân sách.
+- Vì không có khối tuần hoàn nào, nén sau khi lặp khối (S5) không có gì để nén.
+
+**D4 không có lợi** (thử cục bộ, không commit): giữ các mảnh lớn của seed tốt nhất đã nằm trong tấm, NFP-repack phần còn lại (`repack_remainder_items_nfp`), nối thành seed cuối danh sách.
+- Ngưỡng 5% diện tích bộ (theo plan) bỏ ra khoảng 150 mảnh và không xếp xong trong 3 s (khoảng 16 ms mỗi mảnh). Ngưỡng 2,5% xếp xong ở 3/4 file.
+- Seed ngắn hơn 1–82 mm (`082` 4.526 → 4.444; `071` 4.787 → 4.718; `086` 5.367 → 5.366) nhưng vẫn dài hơn L 2,6–5,8%.
+- `n` không đổi ở cả 4 file. `min_loss` cuối: `073` 247 → 247, `082` 3.967 → 4.663, `071` 1.982 → 1.962, `086` 768 → 1.857.
+
+Kết luận: đóng C4, không đổi solver. Cổng `holdout` không âm đã đạt (§24). Giữ trace `s1a_pro` (`solver/mod.rs`) và lý do thoát của toroidal (`super_tile.rs`). Việc nhỏ còn lại nếu cần: bỏ qua 1A-pro khi `≥ 10` loại mảnh và `n ≤ 12` để Stage 2 có thêm khoảng 2,8 s; phải kiểm `strat120` vì GiantMacroLowN của `train` có thể thắng nhờ super-column.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |

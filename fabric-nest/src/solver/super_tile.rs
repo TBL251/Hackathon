@@ -605,9 +605,14 @@ pub fn solve_toroidal_periodic_tiling(
     if prep.n_max_strict >= 6 && prep.pieces_per_set <= 16 && 3.0 * set_area < 0.65 * sheet_l * sheet_w {
         ks.push(3usize);
     }
+    let tr = crate::cde::trace_enabled();
     if ks.is_empty() {
+        if tr {
+            eprintln!("[trace] toroidal exit=no_k pps={} n_max={}", prep.pieces_per_set, prep.n_max_strict);
+        }
         return None;
     }
+    let t_tor = Instant::now();
 
     let mut best_torus: Option<(f64, usize, f64, Vec<PlacedInstance>)> = None;
 
@@ -624,12 +629,17 @@ pub fn solve_toroidal_periodic_tiling(
 
         let mut best_k_valid: Option<(f64, Vec<PlacedInstance>)> = None;
         let max_sweeps = if insts.len() <= 24 { 150usize } else { 95usize };
+        let pitch0 = pitch;
+        let mut sweeps_done = 0usize;
+        let mut last_loss = f64::NAN;
 
         for sweep in 0..max_sweeps {
             if is_cancelled(cancel) || !budget.consume(insts.len() as i64) {
                 break;
             }
+            sweeps_done = sweep + 1;
             let cur_tot = toroidal_total_loss(&insts, pitch, sheet_w, &gls, prep);
+            last_loss = cur_tot;
             if cur_tot <= 1e-12 {
                 best_k_valid = Some((pitch, insts.clone()));
                 if pitch <= min_pitch * 1.005 {
@@ -738,6 +748,20 @@ pub fn solve_toroidal_periodic_tiling(
             }
         }
 
+        if tr {
+            eprintln!(
+                "[trace] toroidal k={} insts={} pitch0={:.0} min_pitch={:.0} sweeps={}/{} last_loss={:.1} valid_pitch={} t={}ms",
+                k,
+                insts.len(),
+                pitch0,
+                min_pitch,
+                sweeps_done,
+                max_sweeps,
+                last_loss,
+                best_k_valid.as_ref().map_or("-".to_string(), |(vp, _)| format!("{vp:.0}")),
+                t_tor.elapsed().as_millis()
+            );
+        }
         if let Some((vp, v_insts)) = best_k_valid {
             let cyl_dens = ((k as f64) * set_area) / (vp * sheet_w.max(1.0));
             if best_torus
@@ -749,7 +773,12 @@ pub fn solve_toroidal_periodic_tiling(
         }
     }
 
-    let (_, k_win, pitch_win, unit_cell) = best_torus?;
+    let Some((_, k_win, pitch_win, unit_cell)) = best_torus else {
+        if tr {
+            eprintln!("[trace] toroidal exit=no_valid_torus t={}ms", t_tor.elapsed().as_millis());
+        }
+        return None;
+    };
 
     // Choose optimal cyclic cut phase `phase_x in [0, pitch_win)` minimizing boundary-straddling area at `x = 0`
     let mut best_phase = 0.0_f64;
@@ -806,11 +835,14 @@ pub fn solve_toroidal_periodic_tiling(
     let lo_try = target_floor_n.max(1);
 
     let mut best_unrolled: Option<Vec<PlacedInstance>> = None;
+    let mut unroll_tries = 0usize;
+    let mut last_rem = 0usize;
 
     for n_try in (lo_try..=est_max_n).rev() {
         if is_cancelled(cancel) || !budget.consume(30) {
             break;
         }
+        unroll_tries += 1;
         if best_unrolled
             .as_ref()
             .is_some_and(|b| b.len() / prep.pieces_per_set > n_try)
@@ -864,6 +896,7 @@ pub fn solve_toroidal_periodic_tiling(
             }
         }
 
+        last_rem = rem_items.len();
         let mut exact_fit = core.clone();
         if repack_remainder_items_nfp(prep, &mut exact_fit, &rem_items, sheet_l, budget, cancel)
             && exact_fit.len() == n_try * prep.pieces_per_set
@@ -899,6 +932,19 @@ pub fn solve_toroidal_periodic_tiling(
         }
     }
 
+    if tr {
+        eprintln!(
+            "[trace] toroidal unroll k={} pitch={:.0} n_range={}..={} tries={} last_rem={} result={} t={}ms",
+            k_win,
+            pitch_win,
+            lo_try,
+            est_max_n,
+            unroll_tries,
+            last_rem,
+            best_unrolled.as_ref().map_or(0, |b| b.len() / prep.pieces_per_set),
+            t_tor.elapsed().as_millis()
+        );
+    }
     best_unrolled
 }
 

@@ -905,6 +905,41 @@ Kết luận: đóng C4, không đổi solver. Cổng `holdout` không âm đã 
 
 ---
 
+## 26. Ngưỡng giải được của Stage 2 theo độ dư seed (`168ed5c`, trace) *(sửa lần 17)*
+
+**Câu hỏi:** trần điểm nằm ở đâu? Với mỗi level `n + 1` ở Stage 2, đo độ dư của seed tốt nhất (`cand0_mx`, dòng `seed_vars`) so với chiều dài tấm L, rồi xem level đó có giải được không.
+
+**Dữ liệu:** CI `strat120` (run `50582980853`) và `pcs650_arc` (run `50582983506`), TL 105 s, `trace=true`; 155 bộ test, 210 level có seed. Công cụ: `tools/seed_gap.py`; số liệu từng level: `bench/v13_6_seedgap/seed_gap_168ed5c.csv`.
+
+| Độ dư seed (% L) | Level | Giải được | Tỉ lệ |
+|---|---:|---:|---:|
+| `≤ 0` (seed đã vừa) | 27 | 27 | 100% |
+| 0–0,5% | 15 | 13 | 87% |
+| 0,5–1% | 19 | 5 | 26% |
+| 1–1,5% | 22 | 10 | 45% |
+| 1,5–2% | 12 | 1 | 8% |
+| `≥ 2%` | 115 | 0 | **0%** |
+
+| Độ dư seed (chiều dài một bộ = độ dư × n) | Level | Giải được | Tỉ lệ |
+|---|---:|---:|---:|
+| 0–0,1 | 14 | 13 | 93% |
+| 0,1–0,2 | 16 | 8 | 50% |
+| 0,2–0,3 | 13 | 3 | 23% |
+| 0,3–0,5 | 37 | 5 | 14% |
+| `≥ 0,5` | 103 | 0 | **0%** |
+
+- Đo theo chiều dài một bộ cho đường cong đơn điệu; đo theo % L thì không, vì 1% L bằng 0,1 bộ khi `n = 10` nhưng 0,35 bộ khi `n = 35`.
+- Stage 2 (khoảng 80 s, 4 vCPU) chỉ rút được khoảng 0,1–0,3 chiều dài một bộ. Không level nào có seed dư `≥ 0,5` bộ được giải.
+- Lần thử `n + 1` cuối cùng của 154/155 bộ test thất bại với seed dư: `≤ 0,3` bộ ở 19 bộ test (12%), 0,3–0,5 bộ ở 32 (21%), `≥ 0,5` bộ ở 103 (67%).
+- Nguồn thắng của 66 level giải được: `Seed:Direct` 27, `LatticeSeed` 15, `Compress` 5, `V13Bandit:SeamTailExcavate` 4, `TailFrontier` 3, `JostleLns` 1, `StripShrink` 1.
+- Nguồn của seed tốt nhất (210 level): biến thể lattice 141 (67%), seed đào rỗng 69 (33%), jostle 0. Theo nhóm: UltraDense650 lattice 71 / đào rỗng 38; BalancedHetero 29 / 15; GiantMacroLowN 22 / 12; CrystalBand 15 / 2; DeepConcave 4 / 2.
+
+**Kết luận:** trần điểm nằm ở chất lượng seed `n + 1`, không ở Stage 2. Hai phần ba bộ test cách ngưỡng `≥ 0,5` bộ, nơi mọi thay đổi chỉ ở Stage 2 (roster, bandit, tinh chỉnh GLS) không thể tạo điểm. Độ dư seed tính theo chiều dài một bộ trở thành thước đo nhanh cho mọi thay đổi về seed, không cần đợi `n` đổi. Plan v13.6.1 đổi ưu tiên theo kết quả này.
+
+Giới hạn: mẫu nghiêng về nhóm dày đặc (85/210 level là UltraDense650); 1 lượt chạy; các khoảng có 12–16 level còn dao động lớn.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -928,6 +963,7 @@ Kết luận: đóng C4, không đổi solver. Cổng `holdout` không âm đã 
 | `strat120` / `pcs650_arc` `89d5a8a` (C1a sâu) | Run push `50505353394`, `50505353437`, `50505362203` / `50505371387`, `50505380099`, `50505388485`; `bench/v13_6_c1ap/` |
 | `strat120` / `pcs650_arc` `3b6f05a` (cấu hình `cut_x`) | Run push `50539337836`, `50539350127`, `50539353254` / `50539356321`, `50539359577`, `50539363076`; `bench/v13_6_c1ax/` |
 | `holdout` × 2, `full`, `adversarial` `cca6613`; mốc `f0a5e76` | Run `50558188535`, `50558191150` (`holdout`), `50558193826` (`full`), `50558196297` (`adversarial`); mốc `49957729938`, `49957745936`; `bench/v13_6_pre_c4/` |
+| Ngưỡng độ dư seed `168ed5c` (trace) | Run `50582980853` (`strat120`), `50582983506` (`pcs650_arc`); `tools/seed_gap.py`; `bench/v13_6_seedgap/` |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

@@ -2,6 +2,7 @@
 
 - Ngày lập: 20/12/2026. Bản gốc: `feat/v13.5` @ `c1465f5` (solver giống `89d5a8a`).
 - Đầu vào: [report_v13_6_issues.md](report_v13_6_issues.md) (26 vấn đề, mã A1–F4). Plan này dùng lại các mã đó.
+- **Sửa lần 1 (sau báo cáo §26):** đo trên 210 level cho thấy Stage 2 chỉ gỡ được seed dư khoảng 0,1–0,3 chiều dài một bộ, và 67% bộ test có seed `n + 1` dư `≥ 0,5` bộ. Trọng tâm chuyển từ Stage 2 sang **chất lượng seed `n + 1`** (P2 mới); các thay đổi roster Stage 2 hạ xuống tùy chọn.
 - Luật đội giữ nguyên: không commit `fabric-nest.exe` từ bản build thử; chỉ chạy cục bộ 4 luồng; chạy máy 20 luồng chỉ khi CI đạt ngưỡng (trừ khi đội quyết khác ở P5); mỗi thay đổi solver một commit, có A/B trên CI.
 
 ## 0. Mục tiêu và nguyên tắc
@@ -12,6 +13,7 @@
 | An toàn thời gian ở mọi TL | `adv_02` và 72 bộ `stress` + `adversarial`: thời gian `≤ TL + 0,5 s` ở TL 5 / 10 / 105, 4 và 12 luồng |
 | Không lỗi đua deadline | `adv_02` TL 10, 12 luồng: 20/20 lượt `≥ 11.565` |
 | Tái lập được phân tích | Clone sạch chạy được `stat_gate.py` có bảng G0–G3 và script đổi log CI sang CSV |
+| Seed `n + 1` gần tấm hơn | Theo `tools/seed_gap.py` trên `strat120` + `pcs650_arc` có trace: số level dư `≤ 0,3` bộ tăng từ 43 lên `≥ 60` (trên 210); số bộ test kẹt ở `≥ 0,5` bộ giảm từ 103 xuống `≤ 85` |
 | Tăng chất lượng | `strat120` × 3 `D > B` so với `f0a5e76`; `holdout/low_n_many_types ≥ 4/30` bộ `≥ 80%`; full không giảm |
 | Tài liệu đúng phiên bản | README, ARCHITECTURE.md ghi v13.6.1; báo cáo §26 trở đi |
 
@@ -23,12 +25,12 @@ Nguyên tắc: (1) sửa an toàn và tái lập trước, tối ưu điểm sau
 |---|---|---|---|---|
 | **P0** | Dọn repo, công cụ, test, tài liệu (không đổi solver) | A1, C7, D3, D4, D5, F2, F3, F4 | 3–4 h | CI xanh; clone sạch chạy `stat_gate` đủ nhóm |
 | **P1** | An toàn thời gian Stage 1 | C1, C2, C3, C6, phần thời gian của B3 | 4–6 h | Mục 0 hàng 2–3; `strat120` × 3 không âm |
-| **P2** | Nhóm ít bộ nhiều loại mảnh, roster Stage 2 | B2, B3, B5 | 5–8 h | `low_n_many_types ≥ 4/30`; `strat120` không âm |
-| **P3** | Chất lượng nhóm dày đặc và phần kém Oracle | B1, B4 | 6–10 h, có điểm dừng | `strat120` × 3 `D > B`; `pcs650_arc` không âm |
+| **P2** | **Chất lượng seed `n + 1` (trọng tâm)**; nhóm ít bộ nhiều loại mảnh | B1, B2, B3, B4, B5 | 8–14 h | Hàng "Seed" ở §0; `strat120` × 3 không âm, sau đó `D > B` |
+| **P3** | Hạng mục tùy chọn, chỉ làm khi P2 chưa đạt cổng: `eval_seq` tăng dần, roster Stage 2 | B4, B5 | 4–8 h, có điểm dừng | `pcs650_arc` × 3 không âm |
 | **P4** | Ràng buộc Chung kết, ngưỡng theo tấm | E1, E2, E3, C5 | 3–5 h | `exam_edge`, gap 1,5 / 2,0 100% VALID |
 | **P5** | Kiểm định cuối, quyết định ngưỡng, merge | A2, C4, D1, D2, F1 | 4–6 h CI | Bảng §7 |
 
-Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file) → P3 → P5.
+Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file) → P3 (tùy chọn) → P5.
 
 ---
 
@@ -100,38 +102,49 @@ Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file
 
 ---
 
-## 4. P2: nhóm ít bộ nhiều loại mảnh, roster Stage 2
+## 4. P2: chất lượng seed `n + 1` (trọng tâm)
 
-### P2.1 Bỏ 1A-pro khi chắc không có ích (B3)
-- Điều kiện: `low_n_high_types` (`mod.rs:2157`, `norm_sets ≤ 9` và `≥ 10` loại mảnh) **và** `pieces_per_set > 28`.
-- Thay đổi: bỏ khối 1A-pro (super-column + toroidal, `mod.rs` ~2066–2120) cho bài thỏa điều kiện; khoảng 2,8 s dồn sang Stage 2.
-- Trước khi sửa: dùng trace `s1a_pro` (đã có) đo trên **toàn bộ** 30 bộ `low_n_many_types` và 257 bộ GiantMacroLowN của `train` xem 1A-pro có lần nào thắng. Chỉ sửa nếu 0 lần thắng.
+Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0,1` chiều dài một bộ, 50% ở 0,1–0,2, 23% ở 0,2–0,3, 14% ở 0,3–0,5 và 0/103 khi `≥ 0,5`. Seed tốt nhất đến từ biến thể lattice (67%) hoặc seed đào rỗng (33%), jostle 0%. Vậy muốn thêm bộ phải kéo seed vào vùng `≤ 0,3` bộ trước khi Stage 2 bắt đầu.
 
-### P2.2 Roster cho GiantMacroLowN nhiều loại mảnh (B5, B2)
-- Hiện trạng: roster 4 luồng là `LatticeSeed, V13Bandit, JostleLns, TailFrontier/Compress`; bandit thắng 2/55 level trên toàn bộ dữ liệu đo.
-- Thí nghiệm A: thay slot `V13Bandit` bằng một `JostleLns` thứ hai (seed khác) khi nhóm là GiantMacroLowN và `≥ 10` loại mảnh (`plan_stage2_roster`, `router.rs` `should_route_worker_to_v13_bandit`).
-- Thí nghiệm B: đưa seed tốt nhất làm điểm xuất phát cho cả 2 worker GLS, nhưng xáo thứ tự mảnh nhỏ khác nhau.
-- Chạy cục bộ 30 bộ `low_n_many_types`, TL 105, 4 luồng (khoảng 53 phút một lượt); giữ thí nghiệm có số bộ `≥ 80%` cao hơn.
+**Thước đo cho mọi hạng mục P2:** độ dư seed theo chiều dài một bộ (`overhang × n`, cột `sets` của `tools/seed_gap.py`). Mỗi thay đổi chạy trước 1 lượt `strat120` + `pcs650_arc` có trace (khoảng 1 h CI), so phân bố độ dư với `bench/v13_6_seedgap/seed_gap_168ed5c.csv`. Chỉ chạy A/B 3 lượt khi phân bố dịch rõ về phía 0.
 
-### P2.3 Đo lại nút thắt của nhóm (B2)
-- Với 30 bộ, ghi: seed tốt nhất cho `n + 1`, phần dư so với L, `min_loss` và số va chạm cuối Stage 2.
-- Nếu P2.1 + P2.2 không đạt cổng: ghi kết quả âm, giữ cổng `holdout` không âm, không mở hướng mới trong v13.6.1.
+### P2.0 Mẫu đại diện
+- Chạy 1 lượt full 1.000 bộ có trace (CI, `trace=true`) để có phân bố độ dư cho mọi nhóm (mẫu §26 nghiêng về UltraDense650: 85/210 level).
+- Lập bảng theo nhóm: số bộ test ở mỗi khoảng `≤ 0,3`, 0,3–0,5, `≥ 0,5` bộ; nguồn seed tốt nhất; chiều dài nghiệm `n` (`prev_len` trong dòng `level`) so với L.
+- Kết quả quyết định thứ tự P2.1–P2.4 theo số bộ test có thể kéo vào vùng `≤ 0,3`.
 
-**Đo P2:** `holdout` × 3 (theo dõi riêng `low_n_many_types`) + `strat120` × 3. Cổng: `low_n_many_types ≥ 4/30`, `holdout` tổng không âm, `strat120` không âm.
+### P2.1 Đánh bóng seed trước Stage 2 (B1)
+- Hiện trạng: chỉ có bước QP 3 bậc tự do cho tối đa 2 seed dư `≤ 115 mm`, ngân sách 160 ms (`sparrow.rs:1445–1458`).
+- Thay đổi: với các seed dư 0,2–0,8 bộ, chạy nén ngắn (QP 3 bậc tự do, `compact_valid_layout_left`, hoặc `Compress` có giới hạn) trên top-3 seed, tổng ngân sách 1–2 s (khoảng 1–2% thời gian Stage 2); seed sau khi nén thay vào danh sách nếu ngắn hơn.
+- Đo: phân bố độ dư trước và sau bước đánh bóng, trên cùng lượt chạy (trace in cả hai giá trị).
+
+### P2.2 Rút ngắn nghiệm `n` trước khi dựng seed `n + 1` (B1, B4)
+- Seed đào rỗng dựng từ nghiệm `n` (`build_excavated_frontier_seed(…, base_insts = best_instances, …)`, `strip_pack.rs:1836`): nghiệm `n` càng ngắn thì phần đuôi trống càng dài.
+- Kiểm trước: tương quan giữa `prev_len / L` và độ dư seed đào rỗng trong trace P2.0.
+- Thay đổi (nếu tương quan rõ): trước khi dựng seed `n + 1`, chạy `Compress` trên nghiệm `n` một khoảng cố định (ví dụ 3–5% thời gian còn lại); dùng nghiệm ngắn nhất làm `base_insts`.
+
+### P2.3 Seed lai lattice + đào rỗng (B1)
+- Lattice cho phần thân dày đặc, đào rỗng cho đuôi đang là hai nguồn riêng. Thử: lấy seed lattice tốt nhất cho `n + 1`, cắt phần đuôi vượt tấm, rồi dùng bộ đào rỗng (pre-harvest + đặt khối) để xếp lại các mảnh ở đuôi.
+- Điểm dừng: nếu trên 10 bộ test UltraDense650 và BalancedHetero độ dư trung vị không giảm `≥ 0,1` bộ, dừng.
+
+### P2.4 Nhóm ít bộ nhiều loại mảnh (B2, B3)
+- Bỏ 1A-pro khi `low_n_high_types` (`mod.rs:2157`) và `pieces_per_set > 28`, sau khi trace `s1a_pro` trên 30 bộ `low_n_many_types` và 257 bộ GiantMacroLowN của `train` xác nhận 1A-pro chưa lần nào thắng; khoảng 2,8 s dồn cho bước đánh bóng P2.1.
+- Theo §25, 4 bộ test đo được có seed dư 1,5–5,8% L, tức 0,07–0,3 bộ (`n = 4–7`): đã nằm trong vùng §26 cho tỉ lệ giải 14–93%, nhưng cả 4 đều thất bại. Nhóm này kẹt ở Stage 2 nhiều hơn ở seed (nhiều loại mảnh, mỗi bộ lớn); cần đo cả 30 bộ ở P2.0 trước khi chọn giữa P2.1 và P3.2.
+
+**Đo P2:** sau mỗi hạng mục qua thước đo: `strat120` × 3 + `pcs650_arc` × 3 (+ `holdout` × 3 cho P2.4). Cổng: không âm; sau toàn bộ P2: `strat120` `D > B`, `low_n_many_types ≥ 4/30`.
 
 ---
 
-## 5. P3: nhóm dày đặc và phần kém Oracle (có điểm dừng)
+## 5. P3: hạng mục tùy chọn (chỉ khi P2 chưa đạt cổng)
 
-### P3.1 Phân tích 124 bộ test kém Oracle (B1)
-- Chạy bản sau P2 có trace trên 124 bộ (CI 1 lượt, subset tự tạo từ danh sách bộ thua), ghi stage cho nghiệm cuối, seed cho `n + 1`, phần dư, nhóm.
-- Phân loại theo nguyên nhân: (a) thiếu biến thể lattice phù hợp, (b) seed tốt nhưng GLS không gỡ được, (c) hết giờ. Chỉ làm tiếp nhánh có `≥ 20` bộ cùng nguyên nhân.
-
-### P3.2 `eval_seq` tăng dần trong seed đào rỗng (B4)
+### P3.1 `eval_seq` tăng dần trong seed đào rỗng (B4)
 - Nút thắt: một lần `eval_seq` 150–650 ms trên bài khoảng 700 mảnh, chỉ 1–5 vòng tìm kiếm cục bộ.
 - Thiết kế: lưu trạng thái (lưới, skyline, danh sách đã đặt) tại các mốc mỗi 16 khối; khi đột biến ở vị trí `p`, khôi phục từ mốc gần nhất trước `p` và chỉ xếp lại phần sau.
-- Điểm dừng: nếu cục bộ trên 5 bộ (`317`, `725`, `945`, `547`, `214`) số vòng tìm kiếm không tăng `≥ 3` lần, dừng nhánh, không chạy CI.
-- Cổng CI: `pcs650_arc` × 3 không âm, `strat120` × 3 không âm; không có bộ test thua ổn định (cả 3 lượt) mà không có bộ thắng bù.
+- Điểm dừng: trên 5 bộ (`317`, `725`, `945`, `547`, `214`), số vòng không tăng `≥ 3` lần hoặc độ dư seed đào rỗng không giảm, thì dừng.
+
+### P3.2 Roster Stage 2 cho GiantMacroLowN nhiều loại mảnh (B5)
+- Thay slot `V13Bandit` bằng `JostleLns` thứ hai khi GiantMacroLowN và `≥ 10` loại mảnh.
+- Trần thấp: §26 cho thấy Stage 2 chỉ gỡ được 0,1–0,3 bộ; chỉ làm khi P2 đã đưa nhiều bộ test của nhóm vào vùng này.
 
 ---
 
@@ -187,11 +200,11 @@ Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file
 |---|---|---|---|---|
 | A1 binary cũ | P0.1, P5 | | C5 `stress_36` | P4.4 |
 | A2 ngưỡng 20 luồng | P5.1, P5.2 | | C6 seed đào rỗng Stage 1 | P1.4 |
-| B1 chỉ nhóm dày đặc, kém Oracle | P3.1 | | C7 test nhạy thời gian | P0.2 |
-| B2 `low_n_many_types` | P2.2, P2.3 | | D1, D2 mốc 1 lượt | P5.1 |
-| B3 1A-pro lãng phí | P1.5, P2.1 | | D3 script log CI | P0.3 |
-| B4 C1a bão hòa | P3.2 | | D4 dữ liệu ngoài git | P0.4 |
-| B5 bandit ít thắng | P2.2 | | D5 CI dễ nhầm | P0.5 |
+| B1 chỉ nhóm dày đặc, kém Oracle | P2.0–P2.3 | | C7 test nhạy thời gian | P0.2 |
+| B2 `low_n_many_types` | P2.4 | | D1, D2 mốc 1 lượt | P5.1 |
+| B3 1A-pro lãng phí | P1.5, P2.4 | | D3 script log CI | P0.3 |
+| B4 C1a bão hòa | P2.2, P3.1 | | D4 dữ liệu ngoài git | P0.4 |
+| B5 bandit ít thắng | P3.2 | | D5 CI dễ nhầm | P0.5 |
 | C1 quá giờ TL ngắn | P1.1, P1.2 | | E1 ngưỡng theo tấm | P4.1 |
 | C2 đua deadline `adv_02` | P1.3 | | E2 gap ≠ 1 | P4.2 |
 | C3 bất thường theo luồng | P1.1 | | E3 mục tiêu có trọng số | P4.3 |
@@ -204,14 +217,15 @@ Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file
 |---|---|---|
 | P0 | 1 push | khoảng 1 h |
 | P1 | `strat120` × 3, `pcs650_arc` × 3, `adversarial`, `stress` | khoảng 3 h |
-| P2 | `holdout` × 3, `strat120` × 3 | khoảng 3 h |
-| P3 | 1 subset 124 bộ, `strat120` × 3, `pcs650_arc` × 3 (nếu qua điểm dừng) | khoảng 4 h |
+| P2 | full × 1 có trace; mỗi hạng mục 1 lượt `strat120` + `pcs650_arc` có trace; A/B `strat120` × 3, `pcs650_arc` × 3, `holdout` × 3 | khoảng 8–10 h |
+| P3 | `pcs650_arc` × 3 (chỉ khi qua điểm dừng) | khoảng 1,5 h |
 | P4 | gap 1,5 / 2,0 × 1, `stress` TL 105, `holdout` × 1 | khoảng 2 h |
 | P5 | full × 6, `holdout` × 2 | khoảng 10 h |
 
 ## 10. Rủi ro
 
 - P1.2 thêm kiểm deadline vào vòng nóng của `pack_lattice_for_n` có thể làm chậm 1C: kiểm theo dải, không theo mảnh; đo bằng `stage1_timing`.
-- P2.2 đổi roster có thể làm giảm GiantMacroLowN trên `train` (đang ngang Oracle): giới hạn đúng điều kiện `≥ 10` loại mảnh và kiểm `strat120`.
+- P2.1 / P2.2 lấy thời gian của Stage 2 (1–5%): seed gần tấm hơn nhưng GLS có ít giờ hơn; luôn đo cả phân bố độ dư lẫn `n`.
+- P3.2 đổi roster có thể làm giảm GiantMacroLowN trên `train` (đang ngang Oracle): giới hạn đúng điều kiện `≥ 10` loại mảnh và kiểm `strat120`.
 - P4.1 đổi ngưỡng chạm tới lattice golden: bắt buộc chạy `classic_variants_match_v9_golden --ignored` (khoảng 5 phút).
 - Ngân sách CI P5 lớn; nếu giới hạn phút CI, ưu tiên full × 2 cho bản cuối trước.

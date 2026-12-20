@@ -3,6 +3,7 @@
 - Ngày lập: 20/12/2026. Bản gốc: `feat/v13.5` @ `c1465f5` (solver giống `89d5a8a`).
 - Đầu vào: [report_v13_6_issues.md](report_v13_6_issues.md) (26 vấn đề, mã A1–F4). Plan này dùng lại các mã đó.
 - **Sửa lần 1 (sau báo cáo §26):** đo trên 210 level cho thấy Stage 2 chỉ gỡ được seed dư khoảng 0,1–0,3 chiều dài một bộ, và 67% bộ test có seed `n + 1` dư `≥ 0,5` bộ. Trọng tâm chuyển từ Stage 2 sang **chất lượng seed `n + 1`** (P2 mới); các thay đổi roster Stage 2 hạ xuống tùy chọn.
+- **Sửa lần 2 (sau báo cáo §27):** lattice 1C của `3f0deb9` (repo `Hackathon-v7v9`, cùng GitHub CI) một mình đạt `n` cuối cao hơn lattice của nhánh hiện tại 1–4 bộ trên 6/6 bộ UltraDense650 đo được, trong một nửa thời gian. Thêm P2.L (so và chuyển lattice) làm hạng mục đầu tiên của P2.
 - Luật đội giữ nguyên: không commit `fabric-nest.exe` từ bản build thử; chỉ chạy cục bộ 4 luồng; chạy máy 20 luồng chỉ khi CI đạt ngưỡng (trừ khi đội quyết khác ở P5); mỗi thay đổi solver một commit, có A/B trên CI.
 
 ## 0. Mục tiêu và nguyên tắc
@@ -25,7 +26,7 @@ Nguyên tắc: (1) sửa an toàn và tái lập trước, tối ưu điểm sau
 |---|---|---|---|---|
 | **P0** | Dọn repo, công cụ, test, tài liệu (không đổi solver) | A1, C7, D3, D4, D5, F2, F3, F4 | 3–4 h | CI xanh; clone sạch chạy `stat_gate` đủ nhóm |
 | **P1** | An toàn thời gian Stage 1 | C1, C2, C3, C6, phần thời gian của B3 | 4–6 h | Mục 0 hàng 2–3; `strat120` × 3 không âm |
-| **P2** | **Chất lượng seed `n + 1` (trọng tâm)**; nhóm ít bộ nhiều loại mảnh | B1, B2, B3, B4, B5 | 8–14 h | Hàng "Seed" ở §0; `strat120` × 3 không âm, sau đó `D > B` |
+| **P2** | **Chất lượng seed `n + 1` (trọng tâm)**: P2.L lattice từ `3f0deb9` trước, rồi P2.0–P2.4 | B1, B2, B3, B4, B5 | 12–20 h | Hàng "Seed" ở §0; `strat120` × 3 không âm, sau đó `D > B` |
 | **P3** | Hạng mục tùy chọn, chỉ làm khi P2 chưa đạt cổng: `eval_seq` tăng dần, roster Stage 2 | B4, B5 | 4–8 h, có điểm dừng | `pcs650_arc` × 3 không âm |
 | **P4** | Ràng buộc Chung kết, ngưỡng theo tấm | E1, E2, E3, C5 | 3–5 h | `exam_edge`, gap 1,5 / 2,0 100% VALID |
 | **P5** | Kiểm định cuối, quyết định ngưỡng, merge | A2, C4, D1, D2, F1 | 4–6 h CI | Bảng §7 |
@@ -107,6 +108,19 @@ Thứ tự bắt buộc: P0 → P1 → (P2, P4 song song được vì khác file
 Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0,1` chiều dài một bộ, 50% ở 0,1–0,2, 23% ở 0,2–0,3, 14% ở 0,3–0,5 và 0/103 khi `≥ 0,5`. Seed tốt nhất đến từ biến thể lattice (67%) hoặc seed đào rỗng (33%), jostle 0%. Vậy muốn thêm bộ phải kéo seed vào vùng `≤ 0,3` bộ trước khi Stage 2 bắt đầu.
 
 **Thước đo cho mọi hạng mục P2:** độ dư seed theo chiều dài một bộ (`overhang × n`, cột `sets` của `tools/seed_gap.py`). Mỗi thay đổi chạy trước 1 lượt `strat120` + `pcs650_arc` có trace (khoảng 1 h CI), so phân bố độ dư với `bench/v13_6_seedgap/seed_gap_168ed5c.csv`. Chỉ chạy A/B 3 lượt khi phân bố dịch rõ về phía 0.
+
+### P2.L So và chuyển lattice 1C từ `3f0deb9` (làm trước tiên)
+
+Cơ sở (báo cáo §27): trên 6 bộ UltraDense650 mà `3f0deb9` thắng, lattice 1C của `3f0deb9` đạt 34 / 34 / 28 / 29 / 35 / 36 bộ trong 4,3–8,7 s; lattice của nhánh hiện tại đạt 30 / 31 / 27 / 25 / 33 / 35 trong 13,4–14,7 s. Stage 2 của `3f0deb9` không thêm bộ nào ở các bộ test này, nên toàn bộ lợi thế nằm ở lattice.
+
+1. **Đo trên toàn nhóm (không sửa mã):** build `3f0deb9` (worktree riêng, `CARGO_TARGET_DIR` riêng), chạy cả hai bản trên 124 bộ UltraDense650 với `FABRIC_NEST_TRACE=1`, chỉ lấy kết quả Stage 1C (dừng sớm, ví dụ TL 30, vì lattice xong trong 15 s). So `n` và `used_max_x` của lattice từng bộ test. Chạy trên CI bằng subset tự tạo, hoặc cục bộ 4 luồng (khoảng 2 × 124 × 30 s).
+2. **Đọc diff `lattice.rs`:** gốc chung `42aae49`; `3f0deb9` chỉ sửa 307 dòng. Xác định ba điểm: cách chọn ô lưới cho từng loại mảnh (`best_cells_for_spec_multi`), thứ tự và tập biến thể được thử, cách ghép cặp mảnh đối xứng (`pair.rs` +422 dòng ở `3f0deb9`). Ghi vào báo cáo trước khi sửa.
+3. **Cách chuyển, an toàn với test vàng:** không đổi biến thể classic 0..21 (khóa bởi `classic_variants_match_v9_golden`). Thêm cách dựng của `3f0deb9` thành nhóm biến thể mới (ví dụ 32..) hoặc thành một ứng viên lattice riêng ở 1C; `solve_from_cells` chọn theo (`n`, `used_max_x`) như hiện nay.
+4. **Thời gian:** lattice `3f0deb9` xong trong 4–9 s; nếu thêm như ứng viên song song thì kiểm `stage1_timing` để 1C không vượt hạn (liên quan P1.2).
+5. **Tốc độ GLS (phụ):** `3f0deb9` đạt 220.000–390.000 `evals/s`, nhánh hiện tại 100.000–290.000 trên cùng bộ test. Đo riêng ảnh hưởng của rút gọn đa giác Visvalingam–Whyatt (`15627fd`) trước khi chuyển; chỉ chuyển nếu 100% VALID giữ nguyên.
+
+- Nghiệm thu từng bước: (1) bảng lattice 124 bộ; (3) lattice 1C của nhánh không thua `3f0deb9` ở `≥ 90%` bộ UltraDense650, test vàng pass; CI `pcs650_arc` × 3 và `strat120` × 3 `D > B` so với `168ed5c`, full 1 lượt không âm ở GiantMacroLowN (nơi nhánh hiện tại đang hơn `3f0deb9` 25 bộ).
+- Điểm dừng: nếu bước 1 cho thấy lattice `3f0deb9` chỉ hơn ở `< 15` bộ trong 124, ghi kết quả và chuyển sang P2.0.
 
 ### P2.0 Mẫu đại diện
 - Chạy 1 lượt full 1.000 bộ có trace (CI, `trace=true`) để có phân bố độ dư cho mọi nhóm (mẫu §26 nghiêng về UltraDense650: 85/210 level).
@@ -200,7 +214,7 @@ Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0
 |---|---|---|---|---|
 | A1 binary cũ | P0.1, P5 | | C5 `stress_36` | P4.4 |
 | A2 ngưỡng 20 luồng | P5.1, P5.2 | | C6 seed đào rỗng Stage 1 | P1.4 |
-| B1 chỉ nhóm dày đặc, kém Oracle | P2.0–P2.3 | | C7 test nhạy thời gian | P0.2 |
+| B1 chỉ nhóm dày đặc, kém Oracle | **P2.L**, P2.0–P2.3 | | C7 test nhạy thời gian | P0.2 |
 | B2 `low_n_many_types` | P2.4 | | D1, D2 mốc 1 lượt | P5.1 |
 | B3 1A-pro lãng phí | P1.5, P2.4 | | D3 script log CI | P0.3 |
 | B4 C1a bão hòa | P2.2, P3.1 | | D4 dữ liệu ngoài git | P0.4 |
@@ -208,7 +222,7 @@ Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0
 | C1 quá giờ TL ngắn | P1.1, P1.2 | | E1 ngưỡng theo tấm | P4.1 |
 | C2 đua deadline `adv_02` | P1.3 | | E2 gap ≠ 1 | P4.2 |
 | C3 bất thường theo luồng | P1.1 | | E3 mục tiêu có trọng số | P4.3 |
-| C4 phụ thuộc phần cứng | P5.3 | | F1 nhánh chưa merge | P5.4 |
+| C4 chưa đo trên máy thi | P5.3 | | F1 nhánh chưa merge | P5.4 |
 | | | | F2–F4 tài liệu, file rời, dung lượng | P0.6 |
 
 ## 9. Ngân sách CI ước lượng
@@ -217,7 +231,7 @@ Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0
 |---|---|---|
 | P0 | 1 push | khoảng 1 h |
 | P1 | `strat120` × 3, `pcs650_arc` × 3, `adversarial`, `stress` | khoảng 3 h |
-| P2 | full × 1 có trace; mỗi hạng mục 1 lượt `strat120` + `pcs650_arc` có trace; A/B `strat120` × 3, `pcs650_arc` × 3, `holdout` × 3 | khoảng 8–10 h |
+| P2 | P2.L: subset 124 bộ × 2 bản (Stage 1C), `pcs650_arc` × 3, `strat120` × 3, full × 1; full × 1 có trace; mỗi hạng mục 1 lượt `strat120` + `pcs650_arc` có trace; A/B `strat120` × 3, `pcs650_arc` × 3, `holdout` × 3 | khoảng 8–10 h |
 | P3 | `pcs650_arc` × 3 (chỉ khi qua điểm dừng) | khoảng 1,5 h |
 | P4 | gap 1,5 / 2,0 × 1, `stress` TL 105, `holdout` × 1 | khoảng 2 h |
 | P5 | full × 6, `holdout` × 2 | khoảng 10 h |
@@ -225,6 +239,7 @@ Cơ sở (báo cáo §26): level `n + 1` giải được 93% khi seed dư `≤ 0
 ## 10. Rủi ro
 
 - P1.2 thêm kiểm deadline vào vòng nóng của `pack_lattice_for_n` có thể làm chậm 1C: kiểm theo dải, không theo mảnh; đo bằng `stage1_timing`.
+- P2.L chạm `lattice.rs`, mô-đun lớn nhất (6.613 dòng) và có test vàng: chỉ thêm biến thể mới, không sửa biến thể classic.
 - P2.1 / P2.2 lấy thời gian của Stage 2 (1–5%): seed gần tấm hơn nhưng GLS có ít giờ hơn; luôn đo cả phân bố độ dư lẫn `n`.
 - P3.2 đổi roster có thể làm giảm GiantMacroLowN trên `train` (đang ngang Oracle): giới hạn đúng điều kiện `≥ 10` loại mảnh và kiểm `strat120`.
 - P4.1 đổi ngưỡng chạm tới lattice golden: bắt buộc chạy `classic_variants_match_v9_golden --ignored` (khoảng 5 phút).

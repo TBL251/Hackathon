@@ -19,7 +19,7 @@
 | v13.5 có tốt hơn v13.4a-rc trên `strat120` không | **Ngang nhau.** `f0a5e76` → `7d5374c`: `D = 0` (`B = 3`); `f0a5e76` → `a33484d`: `D = −1` (`B = 3`). Không thụt lùi, cũng chưa tăng vượt nhiễu. |
 | v13.5 tốt hơn ở đâu | **D1 (`stress_36`)**: 4 → 8 bộ trên 4 luồng (cục bộ, TL 10–30 s) ở `722c09f` và `7d5374c`; trên CI (3 s/file) 4 → 6. Tổng 52 file `stress` ở 3 s: 1.662 → 1.674 (`7d5374c`). Độ bền: chế độ `--dir`, công cụ đo hình học, trace theo worker. |
 | v13.4 so với V9 trên cùng CI | **v13.4 hơn có ý nghĩa thống kê:** `strat120` `D = +14 > B = 11`, 15 file thắng / 1 thua. Full 1.000 file: +58 bộ (18.759 so với 18.701). |
-| Khoảng cách tới mục tiêu | Mục tiêu sau P4: ≥ 18.880 (bằng Oracle). Còn thiếu **121 bộ** so với 18.759. Chưa có số full mới. Lưu ý: Oracle gộp cả lợi thế phần cứng của kho V9 audit và nhiễu dương qua 3 bản, nên đây là mốc lạc quan cho CI 4 vCPU (§10). |
+| Khoảng cách tới mục tiêu | Mục tiêu sau P4: ≥ 18.880 (bằng Oracle). Còn thiếu **121 bộ** so với 18.759. Chưa có số full mới. Lưu ý: Oracle gộp nhiễu dương khi lấy max qua 3 bản, nên đây là mốc lạc quan (§10). *(Đính chính §27: kho V9 audit chạy trên cùng GitHub CI, không có lợi thế phần cứng.)* |
 | Lỗi mới phát hiện | **`TailFrontier` tràn deadline** (từ `7d5374c`): số lượt `> 105,2 s` trên `strat120` tăng từ 2/360 lên 61/360 (`7d5374c`) và 68/360 (`a33484d`); trên `pcs650_arc` từ 1/138 lên 60/138. Gốc: worker chỉ kiểm `should_stop()` 32 vòng/lần; `smart_insert_set_into_layout` không kiểm deadline trong vòng quét góc (§4.4). **Đã sửa ở `78de7d2`** (sửa lần 5): còn 1/360 và 1/138 (§14). |
 | Điểm yếu ngoài `train/` | `holdout` (150 file, L/W thay đổi, có mảnh tròn): util TB 77,77%, chỉ 47/150 file `≥ 80%`. Nhóm `low_n_many_types` (D4): 1/30 file `≥ 80%`, util TB 72,70% (§3.1). v13.5 chưa đo lại `holdout`. |
 | Hướng đi của v13.5 | 4 commit đổi solver (`722c09f`, `7d5374c`, `3d0b1a1`, `a33484d`) chưa tăng `strat120`. Các đầu mục sinh điểm (BT1 bước 2, P2-S0, P2-S3, P2-S5) chưa làm. |
@@ -116,7 +116,7 @@ Chưa có số của v13.5. Bảng dưới là số đã chốt ở các báo c�
 | V11.3_CI | 18.736 | 80,61% | 415 | 41 / 941 / 18 | +23 | 7.944 | 6.313 | 4.479 |
 | V13_CI | 18.745 | 80,63% | 411 | 26 / 962 / 12 | +14 | 7.950 | 6.312 | 4.483 |
 | **v13.4a-rc (`f0a5e76`)** | **18.759** | **80,70%** | **403** | — | 0 | **7.951** | **6.320** | **4.488** |
-| V9 audit (máy khác, không cùng phần cứng) | 18.781 | 80,65% | 406 | 86 / 813 / 101 | −22 | 7.952 | 6.309 | 4.520 |
+| V9 audit (`3f0deb9`, repo `Hackathon-v7v9`, cùng GitHub CI; xem §27) | 18.781 | 80,65% | 406 | 86 / 813 / 101 | −22 | 7.952 | 6.309 | 4.520 |
 | Oracle (`max(V7, V9, V10)` từng file) | 18.881 | 81,12% | 359 | 21 / 843 / 136 | −122 | 7.999 | 6.347 | 4.535 |
 | Cận diện tích có khe `n_gap` | 22.147 | 95,89% | 0 | — | −3.388 | 9.430 | 7.548 | 5.169 |
 
@@ -426,7 +426,7 @@ Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mả
 | *(Thêm)* Thời gian TB (tie-break) | 105,04 s | không có trong plan | không có trong plan | Không đổi. `--early-stop` chưa đo. |
 
 **Về mốc 18.880 (sửa lần 1).**
-- Oracle là `max(V7, V9, V10)` lấy từng file. Mốc này gộp hai thứ: lợi thế phần cứng của kho V9 audit (máy khác, 18.781 so với V9_CI 18.701), và nhiễu dương ±1 khi lấy max qua 3 bản.
+- Oracle là `max(V7, V9, V10)` lấy từng file, nên gộp nhiễu dương ±1 khi lấy max qua 3 bản. *(Đính chính §27: 18.781 và 18.701 là hai commit V9 khác nhau, cùng chạy trên GitHub CI; không phải chênh lệch phần cứng.)*
 - Chưa đo trên cùng code `f0a5e76` thì 4 vCPU thua 20 luồng bao nhiêu bộ. M-D (12 luồng, 18 file) cho thấy 4/7 file D2 tăng 1 bộ.
 - Vì vậy, dùng 18.880 trên CI 4 vCPU làm điều kiện "đột phá" có thể đặt kỳ vọng quá cao. Nên tách mục tiêu cho CI 4 vCPU khỏi mục tiêu cho máy thi 20 luồng sau khi đo được độ chênh phần cứng.
 - `7d5374c` chỉ đổi nhánh ≤ 5 worker, nên **không có tác dụng trên máy thi 20 luồng**. Ngược lại, `a33484d` đổi roster ở 12 / 20 luồng nhưng chưa đo lượt nào ở các mức đó.
@@ -438,7 +438,7 @@ Khi `w2` không chạy `JostleLns` hay `PeriodicBlock` (ví dụ bài > 540 mả
 | Mã | Mô tả | Trạng thái |
 |---|---|---|
 | D2 / S6 | Hạt giống `n+1` dài hơn tấm 0,06–3% nhưng Stage 2 không nén được (`926`: +3,7 mm; `792`: +14,3 mm) | BT1 bước 1 xong; bước 2 (nới ngưỡng 650 cho `build_excavated_frontier_seed`, nâng `excavate.rs`) chưa làm |
-| D3 | Thua kho V9 audit 22 bộ | Trên cùng CI, v13.4 hơn V9 (`D = +14`). Nhiều khả năng do phần cứng; cần máy 20 luồng (hoãn) |
+| D3 | Thua kho V9 audit 22 bộ | Kho V9 audit là `3f0deb9` trên cùng GitHub CI (§27), nên chênh lệch là do thuật toán, không do phần cứng |
 | D5 | Đua song song ở Stage 2: worker khóa trước thắng | Lớp 3 chưa làm |
 | S0 | Mảnh cong `H_stack` trong extended `22..31` | P2-S0 chưa làm |
 | S3a / S3b | Dải trần mảnh cong; khe mép khớp `W` | Chưa làm |
@@ -877,7 +877,7 @@ Kết luận: revert `3b6f05a` (`2f395ea`), giữ trace. Đóng nhánh C1a: từ
 
 - Lợi thật chỉ ở UltraDense650 (nhánh C1a): 11/12 file thắng thuộc tầng `pcs650`. Ở các nhóm khác, thắng / thua gần đều, 11/12 file thua là bài `≤ 650` mảnh, mỗi file mất 1 bộ: nhiễu.
 - GiantMacroLowN đứng yên và ngang Oracle, nên C4 không thêm điểm trên full. Giá trị của C4 là độ bền trên `holdout/low_n_many_types`.
-- Số thô cho thấy UltraDense650 kém V9 22 bộ, nhưng V9 (18.781) đo trên máy khác; V9 trên CI chỉ đạt 18.701 (`plan_v13_3.md:505`).
+- UltraDense650 kém V9 audit (`3f0deb9`) 22 bộ. *(Đính chính §27: V9 audit chạy trên cùng GitHub CI, nên khoảng chênh này là thật.)*
 - Phần còn kém Oracle (106 bộ) rải ở khoảng 120 file, mỗi file 1 bộ. Oracle là max của 3 phiên bản ở mỗi file nên bị nhiễu đẩy lên.
 
 Kết luận: bỏ E2 (không có điều kiện kích hoạt). Làm C4 (S5) vì độ bền `holdout`, không vì ngưỡng +50.
@@ -940,6 +940,48 @@ Giới hạn: mẫu nghiêng về nhóm dày đặc (85/210 level là UltraDense
 
 ---
 
+## 27. So với repo `Hackathon-v7v9` (`3f0deb9`) và đính chính "lợi thế phần cứng" *(sửa lần 18)*
+
+**Đính chính.** Kho "V9 audit" (18.781 bộ, `output_web/results_1000_Hackathon-v7v9`, cột `v9_n` của `tools/oracle_baseline.csv`) là lượt CI `49089080198` của repo `trinhhao-ui/Hackathon-v7v9`, commit `3f0deb9`, chạy GitHub Actions `ubuntu-latest`, TL 105, seed 42: khớp 1000/1000 bộ với `v9_n`. Đây **cùng loại máy** với CI của mình. Mức "V9_CI 18.701" là một commit V9 khác. Mọi chỗ ghi "V9 audit chạy máy khác", "lợi thế phần cứng", "cùng mã V9 chênh 80 bộ" là sai, gồm: `report_v13_4a_ci.md:60`, `report_v13_4_full_test_defects.md:30, 87, 90–94, 278`, `report_v13_5_p0.md:208`, và các dòng đã sửa tại chỗ trong báo cáo này (bảng §2, §10, §11 D3, §24) và `report_v13_6_issues.md` C4.
+
+**`3f0deb9` là gì:** gốc chung `42aae49` (V7, 13/12/2026) cộng 3 commit: `15627fd` (rút gọn đa giác Visvalingam–Whyatt, đánh giá cặp thô, nén nhiều worker), `23422b6` (CI), `3f0deb9` (cặp mảnh đối xứng V9, skyline jostle, tail-box appender; `lattice.rs` +307 dòng). Nhánh `feat/v13.5` đi thêm 117 commit từ cùng gốc.
+
+**Full 1.000 bộ, cùng GitHub CI** (`3f0deb9` 1 lượt, `cca6613` 1 lượt):
+
+| Nhóm | Bộ test | `cca6613` | `3f0deb9` | `3f0deb9` hơn | Thắng `3f0deb9` / `cca6613` | Thời gian TB `cca6613` / `3f0deb9` |
+|---|---:|---:|---:|---:|---|---|
+| UltraDense650 | 124 | 3.682 | 3.704 | **+22** | 31 / 13 | 105,1 / 77,9 s |
+| DeepConcave | 45 | 811 | 816 | +5 | 8 / 3 | 105,0 / 71,9 s |
+| BalancedHetero | 421 | 7.739 | 7.741 | +2 | 38 / 37 | 105,1 / 72,2 s |
+| CrystalBand | 153 | 4.015 | 4.017 | +2 | 16 / 15 | 105,0 / 76,3 s |
+| GiantMacroLowN | 257 | 2.528 | 2.503 | −25 | 2 / 27 | 105,1 / 60,0 s |
+| **Tổng** | 1.000 | **18.775** | **18.781** | +6 | | 105,05 / 70,4 s |
+
+- Bộ test `< 80%`: 398 (`cca6613`) so với 406. 100% VALID cả hai; `3f0deb9` lâu nhất 105,09 s.
+- `3f0deb9` dừng sớm khi bế tắc: 494 bộ test xong dưới 60 s, trong đó 425 cho cùng `n` với `cca6613`, nên thắng tie-break thời gian ở các bộ đó.
+- Nhánh mới hơn của họ (`0348a9b`, `feat/v12-superset-sota`, run `49323307774`): 18.752, thua `main` của họ 29 bộ.
+
+**Vì sao `3f0deb9` thắng nhóm dày đặc** (chạy cục bộ TL 105, 4 luồng, seed 42, 6 bộ test `3f0deb9` thắng):
+
+| Bộ test | `3f0deb9`: lattice 1C | `3f0deb9`: `n` cuối (thời gian) | `cca6613`: lattice 1C (thời gian 1C) | `cca6613`: Stage 1 → `n` cuối |
+|---|---|---|---|---|
+| `set_000823` | **34** (5.990,7 mm, 8,7 s) | 34 (72,4 s) | 30 (5.745,2 mm, 13,4 s) | 31 → 33 |
+| `set_000926` | **34** (7,0 s) | 34 (88,0 s) | 31 (13,5 s) | 31 → 33 |
+| `set_000719` | **28** (5,8 s) | 28 | 27 (14,5 s) | 27 → 27 |
+| `set_000547` | **29** (6,0 s) | 29 | 25 (13,5 s) | 27 → 27 |
+| `set_000308` | **35** (5,4 s) | 35 (52,6 s) | 33 (13,4 s) | 34 → 34 |
+| `set_000070` | **36** (4,3 s) | 36 (50,2 s) | 35 (13,6 s) | 35 → 35 |
+
+- Ở cả 6 bộ test, **lattice 1C của `3f0deb9` một mình đã đạt `n` cuối cùng**, cao hơn lattice của `cca6613` 1–4 bộ, trong một nửa thời gian. Stage 2 của `3f0deb9` không thêm bộ nào ở 6 bộ test này.
+- Stage 2 của `cca6613` gỡ lại được 0–2 bộ nhưng không bắt kịp.
+- Tốc độ GLS (`evals/s`) của `3f0deb9`: 220.000–390.000; `cca6613`: 100.000–290.000 trên cùng bộ test (rút gọn đa giác VW có thể là một nguyên nhân; chưa đo riêng).
+
+**Kết luận.** Khoảng chênh ở nhóm dày đặc nằm ở **lattice 1C**, khớp với §26 (lattice là nguồn seed tốt nhất ở 67% level). Lattice của nhánh `feat/v13.5` (biến thể classic khóa theo golden V9, cộng biến thể extended) dựng kém hơn lattice của `3f0deb9` trên các bộ này. Bước tiếp theo cần làm: so sánh `lattice.rs` của `3f0deb9` với nhánh hiện tại (ô lưới được chọn, thứ tự biến thể, cách ghép cặp đối xứng) và đo lattice 1C của cả hai trên 124 bộ UltraDense650.
+
+Giới hạn: 6 bộ test, 1 lượt cục bộ mỗi bản; số full mỗi bản 1 lượt.
+
+---
+
 ## 13. Nguồn số liệu
 
 | Dữ liệu | Nguồn |
@@ -964,6 +1006,7 @@ Giới hạn: mẫu nghiêng về nhóm dày đặc (85/210 level là UltraDense
 | `strat120` / `pcs650_arc` `3b6f05a` (cấu hình `cut_x`) | Run push `50539337836`, `50539350127`, `50539353254` / `50539356321`, `50539359577`, `50539363076`; `bench/v13_6_c1ax/` |
 | `holdout` × 2, `full`, `adversarial` `cca6613`; mốc `f0a5e76` | Run `50558188535`, `50558191150` (`holdout`), `50558193826` (`full`), `50558196297` (`adversarial`); mốc `49957729938`, `49957745936`; `bench/v13_6_pre_c4/` |
 | Ngưỡng độ dư seed `168ed5c` (trace) | Run `50582980853` (`strat120`), `50582983506` (`pcs650_arc`); `tools/seed_gap.py`; `bench/v13_6_seedgap/` |
+| Repo `Hackathon-v7v9` (`3f0deb9`, `0348a9b`) | Run `49089080198`, `49323307774` (repo `trinhhao-ui/Hackathon-v7v9`); `bench/v7v9_ref/`; 6 bộ test chạy cục bộ |
 | `pcs650_arc` V6 / `5fc68b0` | Run `50138472988` … `50138538398` ([report_v13_5_p0.md](report_v13_5_p0.md) §7) |
 | `stress` 3 s | Run push `50138447924`, `50203580016`, `50233531080`, `50248910545` |
 | Lệnh kiểm định | `PYTHONIOENCODING=utf-8 python tools/stat_gate.py --before-glob '<before>' --after-glob '<after>'` |

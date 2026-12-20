@@ -8,7 +8,7 @@ Ngày lập: 20/12/2026. Nguồn: số liệu CI và trace cục bộ trong `doc
 |---|---:|---|
 | Nghiêm trọng | 2 | File `fabric-nest.exe` trong git là bản v13.2; chưa đạt ngưỡng mở máy thi (full thiếu 34 bộ) |
 | Cao | 5 | Lợi chỉ ở nhóm dày đặc; nhóm ít bộ nhiều loại kẹt; 1A-pro lãng phí giờ; nhánh C1a bão hòa |
-| Trung bình | 7 | Quá giờ ở TL ngắn; đua deadline `adv_02`; phụ thuộc phần cứng; test nhạy thời gian |
+| Trung bình | 7 | Quá giờ ở TL ngắn; đua deadline `adv_02`; chưa đo trên máy thi; test nhạy thời gian |
 | Đo lường, quy trình | 5 | Mốc 1 lượt; công cụ và dữ liệu phân tích nằm ngoài git |
 | Kiến trúc, mã | 3 | Ngưỡng gắn với tấm 6000×1500; mục tiêu có trọng số đi đường riêng |
 | Repo, tài liệu | 4 | Nhánh hơn `main` 124 commit; tài liệu ghi phiên bản cũ |
@@ -74,8 +74,9 @@ Số liệu hiện tại (CI 4 vCPU, TL 105 s): full 1.000 bộ **18.775** (util
 ### C3. Hiệu năng bất thường theo số luồng
 - `adv_02` Stage 1C: 4 luồng mất 17 s (TL 105), 2 luồng khoảng 9 s, 12 luồng 3,3 s. 4 luồng chậm hơn 2 luồng chưa được giải thích.
 
-### C4. Phụ thuộc phần cứng
-- Cùng mã V9: 18.781 (máy không rõ) so với 18.701 (CI), chênh 80 bộ, lớn hơn toàn bộ tiến bộ từ V9_CI đến nay.
+### C4. Chưa đo trên phần cứng thi *(sửa sau báo cáo §27)*
+- Bản trước ghi "cùng mã V9 chênh 80 bộ do phần cứng" là **sai**: 18.781 là `3f0deb9` (repo `Hackathon-v7v9`) chạy trên GitHub CI, 18.701 là một commit V9 khác cũng trên CI. Chưa có bằng chứng nào về chênh lệch do phần cứng.
+- So với `3f0deb9` trên cùng CI: tổng +6 cho `3f0deb9` (trong nhiễu), nhưng UltraDense650 +22 và thời gian trung bình 70,4 s so với 105,05 s (báo cáo §27).
 - Chưa chạy máy 20 luồng (luật đội: chỉ chạy khi CI đạt ngưỡng), nên chưa biết điểm thật trên phần cứng thi.
 
 ### C5. `stress_36` trên CI

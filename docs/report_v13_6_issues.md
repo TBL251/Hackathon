@@ -63,7 +63,7 @@ Số liệu hiện tại (CI 4 vCPU, TL 105 s): full 1.000 bộ **18.775** (util
 ## C. Trung bình (thời gian, độ bền)
 
 ### C1. Quá giờ ở giới hạn thời gian ngắn (4 luồng)
-- `adv_02`: TL 5 chạy 8,55 s; TL 10 chạy 11,9–13,5 s. Nguyên nhân: 14 ô lattice `extended` không tôn trọng deadline (TL 3 bỏ qua chúng và xong ở 4,3 s).
+- `adv_02`: TL 5 chạy 8,55 s; TL 10 chạy 11,9–13,5 s. Nguyên nhân (đọc mã, chưa đo trace): `pack_lattice_for_n` chỉ kiểm deadline ở đầu hàm (`lattice.rs:3908`), một probe 462.600 mảnh chạy liền 1–2 s; hạn đóng gói 1C nhân `thread_scale = 8 / số luồng` (`mod.rs:1485`), nên ở 4 luồng tìm nhị phân chạy nhiều probe hơn.
 - Ở TL 105 không vi phạm (tối đa 105,26 s). Rủi ro nếu máy chấm dùng TL ngắn hơn hoặc đo thời gian khác.
 
 ### C2. `adv_02` đua deadline ở Stage 1C
@@ -116,5 +116,5 @@ Số liệu hiện tại (CI 4 vCPU, TL 105 s): full 1.000 bộ **18.775** (util
 2. D3, D4: đưa script parse log CI vào `tools/`; đưa `groups.csv` (nhỏ) vào git hoặc cho `stat_gate.py` tự tính nhóm.
 3. F2: cập nhật README và ARCHITECTURE.md lên v13.6.
 4. B3: bỏ qua 1A-pro khi `≥ 10` loại mảnh và `n ≤ 12` (thêm khoảng 2,8 s cho Stage 2), kiểm `strat120` × 3.
-5. C1, C2: cho 14 ô `extended` tôn trọng deadline; cho `solve_from_cells` một lần thử dự phòng khi probe đầu lỡ hạn.
+5. C1, C2: cho probe lattice tôn trọng deadline bên trong vòng xếp; cho `solve_from_cells` một lần thử dự phòng khi probe đầu lỡ hạn. Chi tiết: [plan_v13_6_1.md](plan_v13_6_1.md).
 6. A2: quyết định giữ ngưỡng +50 hay chạy đủ 3 lượt full mỗi bên để dùng ngưỡng +30.
